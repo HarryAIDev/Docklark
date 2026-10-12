@@ -22,6 +22,30 @@ actual="$(bash "$repo/scripts/version.sh")"
 [[ "$actual" == '0.2.1_2026.10.12' ]]
 [[ "$(TZ=Pacific/Honolulu bash "$repo/scripts/version.sh")" == "$actual" ]]
 [[ "$(bash "$repo/scripts/version.sh")" == "$actual" ]]
+# Exercise the real macOS binary with an incompatible date ahead of it in PATH.
+# Keep the shim outside the fixture repo so dirty-input checks remain meaningful.
+if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
+  shadow="$work/shadow date"
+  mkdir -p "$shadow"
+  cat > "$shadow/date" <<'SH'
+#!/bin/bash
+printf 'Unexpected PATH date invocation: %s\n' "$*" >&2
+exit 97
+SH
+  chmod +x "$shadow/date"
+  [[ "$(PATH="$shadow:$PATH" /bin/bash -c 'command -v date')" == "$shadow/date" ]]
+  for version_format in --display --numeric --metadata; do
+    expected="$(/bin/bash "$repo/scripts/version.sh" "$version_format")"
+    received="$(PATH="$shadow:$PATH" /bin/bash "$repo/scripts/version.sh" "$version_format")"
+    [[ "$received" == "$expected" ]] || {
+      printf 'Version output changed with a shadowed date (%s).\n' "$version_format" >&2
+      exit 1
+    }
+  done
+  printf 'PASS macOS system date: shadowed PATH date cannot affect display, numeric or metadata output.\n'
+else
+  printf 'SKIP macOS PATH date regression: requires native macOS /bin/date.\n'
+fi
 printf 'docs\n' >> "$repo/README.md"; git -C "$repo" add README.md; commit 'docs-only commit'
 [[ "$(bash "$repo/scripts/version.sh" --numeric)" == '0.2.2' ]]
 commit 'empty commit'; [[ "$(bash "$repo/scripts/version.sh" --numeric)" == '0.2.3' ]]

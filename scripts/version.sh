@@ -28,7 +28,9 @@ patch=$((patch_base + increment))
 numeric="$major.$minor.$patch"
 epoch="$(git -C "$root" show -s --format=%ct HEAD)"
 case "$(uname -s)" in
-  Darwin) day="$(TZ=Asia/Shanghai date -r "$epoch" +%Y.%m.%d)" ;;
+  # GNU date may shadow BSD date in PATH (for example, Homebrew coreutils/gnubin).
+  # Its -r option expects a file, not an epoch; always use the macOS system binary.
+  Darwin) day="$(TZ=Asia/Shanghai /bin/date -r "$epoch" +%Y.%m.%d)" ;;
   Linux) day="$(TZ=Asia/Shanghai date -d "@$epoch" +%Y.%m.%d)" ;;
   *) fail 'Only macOS and Linux version checks are supported.' ;;
 esac
