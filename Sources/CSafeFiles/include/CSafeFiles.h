@@ -1,6 +1,7 @@
 #ifndef XS_SAFE_FILES_H
 #define XS_SAFE_FILES_H
 #include <stdint.h>
+#include "AskPassValidation.h"
 int xs_open_read(const char *path, int64_t *size);
 int xs_open_directory(const char *path);
 int xs_create_at(int directory, const char *name);
