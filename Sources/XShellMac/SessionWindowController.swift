@@ -8,11 +8,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private var selectedID: UUID?
     private var closingIDs = Set<UUID>()
     private var runningState: [UUID: Bool] = [:]
+    private var reconnectingIDs = Set<UUID>()
+    private var searchController: TerminalSearchController?
     private var closeAfterExit = false
     private let favoriteBar = HorizontalBar()
     private let tabBar = HorizontalBar(height: 34)
     private let quickBar = HorizontalBar()
-    private let terminalContainer = NSView()
+    private let terminalContainer = TerminalBackgroundView(frame: .zero)
     private let status = label("未连接", small: true)
     private let target = label("仅当前会话", small: true)
     private let transferLabel = label("拖拽文件到终端上传；远端 sz 下载。", small: true)
@@ -39,22 +41,28 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
 
     init(store: CatalogStore) {
         self.store = store
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+        let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "XShellMac · 运维工作台"; window.minSize = NSSize(width: 850, height: 500)
-        window.isReleasedWhenClosed = false; window.delegate = self; window.appearance = NSAppearance(named: .darkAqua)
+        window.title = "Docklark · 运维工作台"; window.minSize = NSSize(width: 850, height: 500)
+        window.isReleasedWhenClosed = false; window.delegate = self
         buildInterface(); reloadCatalog(); renderTabs(); refreshStatus(); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     func createConnection() {
         if let profile = editConnection() { store.upsert(profile); open(profile) }
     }
-    func open(_ profile: ConnectionProfile, startImmediately: Bool = true) {
+    func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
         do {
             let next = try SSHSession(profile: profile)
             next.ownerWindow = window
+            next.terminal.onReconnect = { [weak self, weak next] in if let id = next?.id { self?.reconnect(id) } }
+            next.terminal.onDisconnect = { [weak self, weak next] in if let id = next?.id { self?.disconnect(id) } }
+            next.terminal.onFind = { [weak self, weak next] in
+                guard let self, let next else { return }
+                self.activateSearchResult(next.id); self.showSearch()
+            }
             next.onChanged = { [weak self, weak next] in
                 guard let self, let next, self.sessions.contains(where: { $0 === next }) else { return }
                 if self.runningState[next.id] != next.isRunning {
@@ -64,11 +72,20 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             }
             next.onFinished = { [weak self, weak next] in
                 guard let self, let next else { return }
+                if self.reconnectingIDs.remove(next.id) != nil, !self.closeAfterExit {
+                    let index = self.sessions.firstIndex(where: { $0.id == next.id })
+                    let name = next.displayName, profile = next.profile
+                    self.removeSession(next.id)
+                    self.open(profile, at: index)
+                    self.selected?.displayName = name
+                }
                 if self.closingIDs.remove(next.id) != nil { self.removeSession(next.id) }
                 self.renderTabs(); self.refreshStatus(); self.onSessionChanged?()
                 if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
             }
-            sessions.append(next); select(next.id)
+            if let insertionIndex, insertionIndex <= sessions.count { sessions.insert(next, at: insertionIndex) }
+            else { sessions.append(next) }
+            select(next.id)
             if startImmediately { next.start() }
             onSessionChanged?()
         } catch { message("不能打开连接", error.localizedDescription) }
@@ -111,7 +128,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
         for row in [transferRow, quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
-        terminalContainer.wantsLayer = true; terminalContainer.layer?.backgroundColor = NSColor.black.cgColor
         let views: [NSView] = [favoriteBar, toolbar, tabBar, terminalContainer, footer, status]
         for view in views { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
@@ -127,7 +143,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func reloadCatalog() {
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
             let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
-            button.toolTip = "\(profile.group) · \(profile.kind.title) · \(profile.username)@\(profile.host):\(profile.port)"
+            button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"
             return button
         }
         favoriteBar.replace([label("★ 收藏", small: true)] + (favorites.isEmpty ? [label("通过连接管理添加收藏", small: true)] : favorites))
@@ -165,7 +181,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         for (index, session) in sessions.enumerated() {
             let button = ActionButton("\(session.isRunning ? "●" : "○") \(index + 1) \(session.displayName)") { [weak self] in self?.select(session.id) }
             button.setButtonType(.toggle); button.state = session.id == selectedID ? .on : .off
-            button.toolTip = "\(session.profile.kind.title) · \(session.configuration.endpointLabel)\n标签 ID：\(session.id.uuidString)"
+            button.toolTip = "\(session.configuration.endpointLabel)\n标签 ID：\(session.id.uuidString)"
             let close = ActionButton("×") { [weak self] in self?.closeTab(session.id) }; close.toolTip = "关闭此标签"
             let row = NSStackView(views: [button, close]); row.spacing = 0; buttons.append(row)
         }
@@ -173,7 +189,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         tabBar.replace(buttons)
         if sessions.isEmpty {
             terminalContainer.subviews.forEach { $0.removeFromSuperview() }
-            let hint = NSTextField(wrappingLabelWithString: "XShellMac\n\n从顶部收藏打开连接，或点击“新建连接”。\n\n同一入口可打开多个标签；⌘N 新建独立窗口。\n进入目标主机后拖拽文件上传，使用 sz 文件名下载。")
+            let hint = NSTextField(wrappingLabelWithString: "Docklark\n\n从顶部收藏打开连接，或点击“新建连接”。\n\n同一入口可打开多个标签；⌘N 新建独立窗口。\n进入目标主机后拖拽文件上传，使用 sz 文件名下载。")
             hint.textColor = .secondaryLabelColor; hint.font = .systemFont(ofSize: 16)
             pin(hint, to: terminalContainer, inset: 30)
         }
@@ -184,7 +200,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             target.stringValue = "仅当前会话"; composer.string = ""; stagedTarget = nil
             [disconnectButton, reconnectButton, uploadButton, cancelButton, sendButton, executeButton].forEach { $0?.isEnabled = false }
             shell.state = .off; shell.isEnabled = false; progress.doubleValue = 0; transferLabel.stringValue = "拖拽文件到终端上传；远端 sz 下载。"
-            window?.title = "XShellMac · 运维工作台"; return
+            window?.title = "Docklark · 运维工作台"; return
         }
         let dimensions = s.terminal.terminalDimensions
         status.stringValue = "\(s.configuration.endpointLabel)  |  \(s.statusText)  |  \(dimensions.cols)×\(dimensions.rows)  |  \(sessions.count) 个标签"
@@ -193,11 +209,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         transferLabel.toolTip = transferLabel.stringValue
         progress.doubleValue = s.transferFraction; cancelButton.isEnabled = s.isTransferring
         disconnectButton.isEnabled = s.isRunning && !s.isClosing
-        reconnectButton.isEnabled = !s.isRunning
+        reconnectButton.isEnabled = !s.isClosing
         uploadButton.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing
         shell.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing; shell.state = s.shellConfirmed ? .on : .off
         sendButton.isEnabled = s.canSendCommands; executeButton.isEnabled = s.canSendCommands
-        window?.title = "\(s.displayName) · XShellMac"
+        window?.title = "\(s.displayName) · Docklark"
     }
     private func useCommand(_ command: QuickCommand) {
         guard let s = selected, s.canSendCommands else { message("请先确认输入位置", "完成登录并进入目标主机 shell 后，勾选工具栏“已进入 Shell”。文件传输期间不能发送命令。"); return }
@@ -216,15 +232,31 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard selectedID == id, s.canSendCommands else { message("会话状态已变化，未发送"); return }
         s.sendCommand(text, execute: execute)
     }
-    func disconnectSelected() {
-        guard let s = selected, s.isRunning,
-              confirm("断开“\(s.displayName)”？", "只断开这个标签。若正在传输，部分文件将被清理，且不会恢复传输。", accept: "断开") else { return }
+    func showSearch() {
+        if searchController == nil { searchController = TerminalSearchController(workspace: self) }
+        searchController?.present(prefill: selected?.terminal.getSelection())
+    }
+    func activateSearchResult(_ id: UUID) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        if selectedID != id { select(id) }
+    }
+    func disconnectSelected() { if let id = selectedID { disconnect(id) } }
+    private func disconnect(_ id: UUID) {
+        guard let s = sessions.first(where: { $0.id == id }), s.isRunning,
+              confirm("断开“\(s.displayName)”？", "只断开这个标签。传输中的临时文件将清理。", accept: "断开") else { return }
         s.disconnect(); refreshStatus()
     }
-    func reconnectSelected() {
-        guard let old = selected, !old.isRunning else { return }
-        let profile = old.profile
-        removeSession(old.id); open(profile)
+    func reconnectSelected() { if let id = selectedID { reconnect(id) } }
+    private func reconnect(_ id: UUID) {
+        guard let old = sessions.first(where: { $0.id == id }), !old.isClosing else { return }
+        if old.isRunning {
+            guard confirm("重新连接“\(old.displayName)”？", "将断开此标签并重新登录；正在进行的任务和传输不会自动恢复。其他标签不受影响。", accept: "重新连接") else { return }
+            reconnectingIDs.insert(id); old.disconnect()
+        } else {
+            let index = sessions.firstIndex(where: { $0.id == id }), name = old.displayName
+            removeSession(id); open(old.profile, at: index); selected?.displayName = name
+            renderTabs(); refreshStatus()
+        }
     }
     func renameSelected() {
         guard let s = selected else { return }
@@ -260,7 +292,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let index = sessions.firstIndex(where: { $0.id == selectedID }) ?? 0
         select(sessions[(index + delta + sessions.count) % sessions.count].id)
     }
-    func stopSession() { sessions.forEach { $0.disconnect() } }
+    func stopSession() { reconnectingIDs.removeAll(); sessions.forEach { $0.disconnect() } }
     func windowDidBecomeKey(_ notification: Notification) { onFocused?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
@@ -268,5 +300,5 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard confirm("关闭此窗口的全部连接？", "此窗口的 \(sessions.count) 个标签将关闭；其他窗口不受影响。传输中的文件不会自动恢复。", accept: "断开并关闭") else { return false }
         closeAfterExit = true; stopSession(); return false
     }
-    func windowWillClose(_ notification: Notification) { onClosed?() }
+    func windowWillClose(_ notification: Notification) { searchController?.window?.close(); onClosed?() }
 }

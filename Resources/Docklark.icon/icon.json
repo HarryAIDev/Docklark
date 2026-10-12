@@ -1,0 +1,53 @@
+{
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "mark.svg",
+          "name": "Terminal and lark",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.83137255,0.93725490,0.52941176,1.00000000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.07843137,0.12549020,0.08235294,1.00000000"
+              }
+            }
+          ],
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.09411765,0.13725490,0.12156863,1.00000000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.92941176,0.94117647,0.90980392,1.00000000"
+      }
+    }
+  ]
+}

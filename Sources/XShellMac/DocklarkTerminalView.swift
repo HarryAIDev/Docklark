@@ -1,0 +1,149 @@
+import AppKit
+import SwiftTerm
+import SessionCore
+
+/// All menu actions remain bound to this terminal/session, never the most recently focused tab.
+@MainActor
+final class DocklarkTerminalView: TerminalView {
+    var canPaste: () -> Bool = { false }
+    var canUpload: () -> Bool = { false }
+    var canReconnect: () -> Bool = { true }
+    var canDisconnect: () -> Bool = { false }
+    var onReconnect: (() -> Void)?
+    var onDisconnect: (() -> Void)?
+    var onUpload: (() -> Void)?
+    var onFind: (() -> Void)?
+    var sessionLabel: () -> String = { "当前会话" }
+    // Injectable for offline tests; production asks only for multiline paste.
+    var approveMultilinePaste: ((String) -> Bool)?
+    var onPasteText: ((String) -> Void)?
+    private var localControlClick = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        applyTerminalAppearance()
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTerminalAppearance()
+    }
+    func applyTerminalAppearance() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        nativeBackgroundColor = dark ? NSColor(calibratedWhite: 0.06, alpha: 1) : .white
+        nativeForegroundColor = dark ? NSColor(calibratedWhite: 0.92, alpha: 1) : NSColor(calibratedWhite: 0.1, alpha: 1)
+    }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            localControlClick = true; showContextMenu(event); return
+        }
+        localControlClick = false
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        if localControlClick { localControlClick = false; return }
+        super.mouseUp(with: event)
+        copyUserSelection()
+    }
+    /// Called only after a user selection gesture, never by remote output or search highlights.
+    func copyUserSelection() {
+        guard let text = getSelection(), !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    override func copy(_ sender: Any) { copyUserSelection() }
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 { paste(self) } else { super.otherMouseDown(with: event) }
+    }
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber != 2 { super.otherMouseUp(with: event) }
+    }
+    override func otherMouseDragged(with event: NSEvent) {
+        if event.buttonNumber != 2 { super.otherMouseDragged(with: event) }
+    }
+    override func rightMouseDown(with event: NSEvent) { showContextMenu(event) }
+    override func rightMouseUp(with event: NSEvent) {} // Do not send an unmatched release to a remote mouse application.
+    override func rightMouseDragged(with event: NSEvent) {}
+    private func showContextMenu(_ event: NSEvent) {
+        window?.makeFirstResponder(self)
+        NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
+    }
+    func makeContextMenu() -> NSMenu {
+        let menu = NSMenu(title: "终端"); menu.autoenablesItems = false
+        func item(_ title: String, _ action: Selector, _ enabled: Bool, key: String = "") {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            entry.target = self; entry.isEnabled = enabled
+            if !key.isEmpty { entry.keyEquivalentModifierMask = [.control, .shift] }
+        }
+        item("重新连接", #selector(reconnectAction), canReconnect(), key: "r")
+        item("断开连接", #selector(disconnectAction), canDisconnect())
+        menu.addItem(.separator())
+        item("复制", #selector(copy(_:)), !(getSelection() ?? "").isEmpty, key: "c")
+        item("粘贴", #selector(paste(_:)), canPaste() && NSPasteboard.general.string(forType: .string) != nil, key: "v")
+        item("全选", #selector(selectAllAction), true)
+        item("取消选择", #selector(clearSelectionAction), selectionActive)
+        menu.addItem(.separator())
+        item("查找…", #selector(findAction), true, key: "f")
+        item("上传文件到当前目录…", #selector(uploadAction), canUpload())
+        return menu
+    }
+    override func paste(_ sender: Any) {
+        guard canPaste(), let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        do {
+            if try TerminalPastePolicy.needsConfirmation(text) {
+                let permitted = approveMultilinePaste?(text) ?? confirm("粘贴多行文本到“\(sessionLabel())”？",
+                    "文本含换行，可能执行多条命令。只粘贴到本终端，不追加回车。\n\n\(text.prefix(600))", accept: "确认粘贴")
+                guard permitted else { return }
+            }
+            guard canPaste() else { return } // A file transfer or disconnection may start while the dialog was open.
+            window?.makeFirstResponder(self)
+            if let onPasteText { onPasteText(text) } else { pasteText(text) }
+        } catch { message("未粘贴", error.localizedDescription) }
+    }
+    func handleShortcut(_ event: NSEvent, fromKeyWindow: Bool) -> Bool {
+        guard fromKeyWindow, event.type == .keyDown, let window, window.firstResponder === self else {
+            return false
+        }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == [.control, .shift] {
+            switch key {
+            case "c": copy(self)
+            case "v": paste(self)
+            case "f": findAction()
+            case "r": reconnectAction()
+            default: return false
+            }
+            return true
+        }
+        if flags == .command, key == "f" { findAction(); return true }
+        return false
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) { return canPaste() }
+        return super.validateUserInterfaceItem(item)
+    }
+    @objc private func reconnectAction() { if canReconnect() { onReconnect?() } }
+    @objc private func disconnectAction() { if canDisconnect() { onDisconnect?() } }
+    @objc private func uploadAction() { if canUpload() { onUpload?() } }
+    @objc private func findAction() { onFind?() }
+    @objc private func selectAllAction() { selectAll(); copyUserSelection() }
+    @objc private func clearSelectionAction() { selectNone() }
+}
+
+/// SwiftTerm deliberately keeps performKeyEquivalent non-open. Intercept at the owning
+/// NSWindow instead of patching/swizzling the dependency or installing global key hooks.
+@MainActor
+final class DocklarkWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if routeShortcut(event, isKeyWindow: isKeyWindow) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+    /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
+    /// routing branches testable without requesting focus from a headless CI WindowServer.
+    func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
+        guard isKeyWindow, let terminal = firstResponder as? DocklarkTerminalView else { return false }
+        return terminal.handleShortcut(event, fromKeyWindow: isKeyWindow)
+    }
+}

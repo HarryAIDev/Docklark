@@ -28,3 +28,11 @@ CI 中的 Ubuntu lrzsz 包是独立测试对端；只安装在临时测试环境
 使用目标 Mac 自带的 `/usr/bin/ssh` 与 Apple 框架，不把它们复制进仓库或单独打包。构建脚本使用本地 ad-hoc 签名，并不代表完成 Developer ID 公证。
 
 项目自身的对外分发许可尚未确定；本文件不擅自为整个项目选择开源许可。
+
+## DMG Finder 布局生成器（仅开发工具）
+
+固定布局数据由 `ds-store 1.3.3` / `mac-alias 2.2.3` 生成并读回验证；这些 MIT 项目不作为应用运行时或普通构建依赖打包。重现脚本：`scripts/dev/make-dmg-layout.py`，元数据：`Resources/DMG/layout.json`。普通构建只使用 macOS 系统工具解压模板、制作镜像。
+
+## Docklark 官网品牌资源
+
+应用图标复用同一用户的 `13361663234/Docklark_site` 仓库，固定提交 `16cb495528dc738750bc9b6ca36eefc334af97e2` 的 `src/components.ts` 和 `scripts/favicons.ts`。保留原始路径与颜色，不引入第三方图标或字体。详见 `Resources/Brand/README.md`。构建仅调用 Apple 随 Xcode 提供的图标工具，不在运行时下载资源。

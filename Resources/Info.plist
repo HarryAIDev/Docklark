@@ -2,12 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.harry.xshellmac.prototype</string>
-<key>CFBundleName</key><string>XShellMac</string>
-<key>CFBundleDisplayName</key><string>XShellMac</string>
-<key>CFBundleExecutable</key><string>XShellMac</string>
+<key>CFBundleName</key><string>Docklark</string>
+<key>CFBundleDisplayName</key><string>Docklark</string>
+<key>CFBundleExecutable</key><string>Docklark</string>
+<key>CFBundleIconName</key><string>Docklark</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleIconFile</key><string>Docklark.icns</string>
 </dict></plist>

@@ -9,7 +9,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     let id = UUID()
     let profile: ConnectionProfile
     let configuration: SSHLaunchConfiguration
-    let terminal = TerminalView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
+    let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     let view = FileDropView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     weak var ownerWindow: NSWindow?
     var displayName: String
@@ -32,6 +32,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     var onChanged: (() -> Void)?
     var onFinished: (() -> Void)?
     var isTransferring: Bool { isRunning && transfer.isBusy && !transfer.hasFailed }
+    var canAcceptInput: Bool { isRunning && !disconnecting && !transfer.isBusy }
     var canSendCommands: Bool { isRunning && !disconnecting && !transfer.isBusy && shellConfirmed }
     var isClosing: Bool { disconnecting }
 
@@ -39,7 +40,12 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         self.profile = profile; configuration = try profile.configuration(); displayName = profile.name
         super.init()
         terminal.terminalDelegate = self
-        terminal.nativeBackgroundColor = .black; terminal.nativeForegroundColor = .white
+        terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
+        terminal.canUpload = { [weak self] in self?.canAcceptInput == true }
+        terminal.canReconnect = { [weak self] in self?.isClosing == false }
+        terminal.canDisconnect = { [weak self] in self?.isRunning == true && self?.isClosing == false }
+        terminal.sessionLabel = { [weak self] in self?.displayName ?? "当前会话" }
+        terminal.onUpload = { [weak self] in self?.requestUpload() }
         terminal.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         terminal.unregisterDraggedTypes()
         terminal.frame = view.bounds; terminal.autoresizingMask = [.width, .height]
@@ -155,6 +161,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
             transferText = "\(name)  \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
             if Date().timeIntervalSince(lastProgressUpdate) < 0.08 && bytes < total { return }
             lastProgressUpdate = Date()
+        case let .completionNotice(text): transferText += " · " + text
         case let .saved(name): transferText = "已保存：\(name)"
         case let .completed(files, skipped):
             transferFraction = 1; transferText = "传输完成：\(files) 个文件；跳过 \(skipped) 个"

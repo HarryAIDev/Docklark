@@ -1,15 +1,7 @@
 name: Native macOS build and core tests
 on:
   push:
-    branches: [main, work/v1-batch]
-    paths:
-      - 'Sources/**'
-      - 'Tests/**'
-      - 'Package.swift'
-      - 'Package.resolved'
-      - 'Resources/**'
-      - 'scripts/**'
-      - '.github/workflows/native-build.yml'
+    branches: [main, work/v1-batch, "work/docklark-*"]
 permissions:
   contents: read
 concurrency:
@@ -22,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Toolchain
         run: |
@@ -29,7 +22,7 @@ jobs:
           uname -m
           xcodebuild -version
           xcrun swift --version
-      - name: Test, build and ad-hoc sign (no server connections)
+      - name: Test, build, sign and verify drag-install DMG (no server connections)
         env:
           XSHELL_UI_EVIDENCE: ${{ github.workspace }}/build/ui
         run: bash scripts/build-and-run.sh --build-only
@@ -40,8 +33,21 @@ jobs:
           name: native-build-evidence
           path: |
             build/build.log
+            build/package-info.txt
+            build/icon-info.plist
+            build/icon-assets.json
             build/ui
             Package.resolved
+          retention-days: 7
+      - name: Keep verified installer
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Docklark-macOS-arm64
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+            build/package-info.txt
           retention-days: 7
   interop:
     runs-on: ubuntu-latest
@@ -50,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Independent test peer (CI only, never installed by app)
         run: |
@@ -58,6 +65,7 @@ jobs:
           dpkg-query -W lrzsz
       - name: Core tests and independent binary interoperability
         run: |
+          bash scripts/test-version.sh
           swift test
           swift build -c release --product ZModemProbe
           ZMODEM_PROBE="$PWD/.build/release/ZModemProbe" INTEROP_LARGE_MIB=100 python3 scripts/test-zmodem-interop.py

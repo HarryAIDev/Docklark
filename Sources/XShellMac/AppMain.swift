@@ -12,6 +12,7 @@ struct AppMain {
 }
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+    private let appearanceSettings = AppearanceSettings()
     private let store = CatalogStore()
     private var controllers: [SessionWindowController] = []
     private weak var focused: SessionWindowController?
@@ -19,6 +20,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var commands: CatalogManagerController?
     private var quitPending = false
     func applicationDidFinishLaunching(_ notification: Notification) {
+        appearanceSettings.apply(appearanceSettings.mode)
         buildMenu()
         store.onChange = { [weak self] in
             guard let self else { return }
@@ -65,8 +67,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func nextTab(_ sender: Any?) { workspace()?.selectRelative(1) }
     @objc private func previousTab(_ sender: Any?) { workspace()?.selectRelative(-1) }
+    @objc private func about(_ sender: Any?) {
+        let alert = NSAlert(); alert.messageText = AppIdentity.name
+        alert.informativeText = AppIdentity.aboutText
+        let site = ActionButton("访问 docklark.com") { NSWorkspace.shared.open(AppIdentity.website) }
+        site.frame.size = NSSize(width: 210, height: 30); alert.accessoryView = site
+        alert.addButton(withTitle: "关闭"); alert.runModal()
+    }
+    @objc private func find(_ sender: Any?) { workspace()?.showSearch() }
+    @objc private func reconnect(_ sender: Any?) { workspace()?.reconnectSelected() }
     @objc private func help(_ sender: Any?) {
-        message("XShellMac 0.1.0 · 联合验收版",
+        message("Docklark \(AppIdentity.version) · 使用说明",
             "顶部收藏 → 多标签终端 → 传输状态 → 快捷命令。\n⌘N 新窗口；⌘T 连接管理；⌘W 关闭标签。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。密码/验证码只在终端输入，不保存；不支持云同步、SFTP 浏览器、断点续传或目录拖拽。\n\n配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -91,10 +102,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             let item = sub.addItem(withTitle: title, action: action, keyEquivalent: key)
             item.target = self; item.keyEquivalentModifierMask = modifiers
         }
-        let app = submenu("XShellMac")
-        own("关于 / 使用说明", #selector(help(_:)), "", in: app)
+        let app = submenu("Docklark")
+        own("关于 Docklark", #selector(about(_:)), "", in: app)
         app.addItem(.separator())
-        app.addItem(withTitle: "退出 XShellMac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "退出 Docklark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("会话")
         own("新建独立窗口", #selector(newWindow(_:)), "n", in: file)
         own("连接管理 / 打开新标签", #selector(manageConnections(_:)), "t", in: file)
@@ -106,7 +117,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         for (title, action, key) in [("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
             edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        own("查找…", #selector(find(_:)), "f", in: edit)
+        own("重新连接", #selector(reconnect(_:)), "r", in: edit, modifiers: [.control, .shift])
         own("管理快捷命令", #selector(manageCommands(_:)), ",", in: edit)
+        let view = submenu("外观")
+        let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
+        theme.submenu = appearanceSettings.makeMenu(); view.addItem(theme)
         let window = submenu("窗口")
         own("下一个标签", #selector(nextTab(_:)), "]", in: window, modifiers: [.command, .shift])
         own("上一个标签", #selector(previousTab(_:)), "[", in: window, modifiers: [.command, .shift])

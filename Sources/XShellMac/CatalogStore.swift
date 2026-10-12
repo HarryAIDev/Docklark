@@ -46,9 +46,6 @@ func editConnection(_ existing: ConnectionProfile? = nil) -> ConnectionProfile? 
     let port = NSTextField(string: String(current.port)), user = NSTextField(string: current.username)
     let group = NSTextField(string: current.group), key = NSTextField(string: current.identityFile)
     key.isEditable = false; key.placeholderString = "未选择；密码/验证码在终端中输入"
-    let kind = NSPopUpButton(frame: .zero, pullsDown: false)
-    kind.addItems(withTitles: ConnectionKind.allCases.map(\.title))
-    kind.selectItem(at: ConnectionKind.allCases.firstIndex(of: current.kind) ?? 0)
     let favorite = NSButton(checkboxWithTitle: "显示在顶部收藏栏", target: nil, action: nil)
     favorite.state = current.favorite ? .on : .off
     let pick = ActionButton("选择私钥") {
@@ -59,21 +56,21 @@ func editConnection(_ existing: ConnectionProfile? = nil) -> ConnectionProfile? 
     let clear = ActionButton("清除") { key.stringValue = "" }
     let keys = NSStackView(views: [key, pick, clear]); keys.orientation = .horizontal; keys.spacing = 5
     let grid = NSGridView(views: [
-        [label("名称"), name], [label("方式"), kind], [label("主机"), host], [label("端口"), port],
+        [label("名称"), name], [label("主机"), host], [label("端口"), port],
         [label("用户名"), user], [label("分组"), group], [label("私钥"), keys], [label("收藏"), favorite]
     ])
     grid.rowSpacing = 8; grid.columnSpacing = 12; grid.column(at: 0).xPlacement = .trailing
     grid.frame = NSRect(x: 0, y: 0, width: 540, height: 280)
     name.widthAnchor.constraint(greaterThanOrEqualToConstant: 390).isActive = true
     let alert = NSAlert(); alert.messageText = existing == nil ? "新建连接" : "编辑连接"
-    alert.informativeText = "JumpServer 填 SSH 入口；登录后仍使用原有资产菜单。这里只保存连接资料，不保存密码。"
+    alert.informativeText = "统一 SSH 连接：填写服务器或堡垒机的 SSH 地址和端口。连接后按服务端提示登录，无需选择连接类型。这里只保存连接资料，不保存密码。"
     alert.accessoryView = grid; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
     while alert.runModal() == .alertFirstButtonReturn {
         do {
             let config = try SSHLaunchConfiguration(host: host.stringValue, port: port.stringValue,
                                                     username: user.stringValue, identityFile: key.stringValue)
             let next = ConnectionProfile(id: current.id, name: name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                kind: ConnectionKind.allCases[max(0, kind.indexOfSelectedItem)], host: config.host, port: config.port,
+                kind: current.kind, host: config.host, port: config.port,
                 username: config.username, identityFile: config.identityFile ?? "", group: group.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
                 favorite: favorite.state == .on)
             try next.validate(); return next

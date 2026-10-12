@@ -11,6 +11,8 @@ public enum ZTransferEvent: Sendable {
     case progress(name: String, bytes: Int64, total: Int64)
     case saved(String)
     case completed(files: Int, skipped: Int)
+    /// Files passed CRC/length checks and ZFIN, but the optional final OO was absent.
+    case completionNotice(String)
     /// The host MUST close this SSH session after failure: residual bytes must never reach a shell.
     case failed(String)
 }
@@ -42,6 +44,8 @@ public final class ZModemTransfer {
     private var lastActivity = Date()
     private var pendingSince = Date()
     private var awaitingDecision = false
+    private var finishStarted = Date.distantPast
+    private var finishReplies = 0
     public var onWire: (([UInt8]) -> Void)?
     public var onTerminal: (([UInt8]) -> Void)?
     public var onEvent: ((ZTransferEvent) -> Void)?
@@ -93,6 +97,13 @@ public final class ZModemTransfer {
             return
         }
         guard phase != .failed else { return }
+        // Payload completion and shell restoration are different phases. Once every
+        // file is committed and peer ZFIN is validated, missing OO cannot corrupt files.
+        if phase == .waitOO, now.timeIntervalSince(finishStarted) > 2 {
+            completeDownloadWithoutOO()
+            processBuffered()
+            return
+        }
         if phase == .waitInit, now.timeIntervalSince(pendingSince) > 20 {
             fail("未等到 rz -E 的有效握手：请检查是否已进入目标主机 shell、远端命令和上传权限。")
         } else if awaitingDecision, now.timeIntervalSince(pendingSince) > 120 {
@@ -151,12 +162,28 @@ public final class ZModemTransfer {
                 }
             }
             if phase == .waitOO {
-                while let first = buffer.first, [UInt8(13), 10, 138, 17, 19].contains(first) { buffer.removeFirst() }
+                // Some lrzsz/PTY/JumpServer peers repeat ZFIN or restore the shell
+                // without sending OO. Never inject Return/Ctrl-C or kill SSH here.
+                while let first = buffer.first, [UInt8(13), 10, 138, 17, 19, 145, 147].contains(first) { buffer.removeFirst() }
                 guard !buffer.isEmpty else { return }
-                guard buffer[0] == 79 else { fail("下载结束标记无效。"); return }
-                guard buffer.count >= 2 else { return }
-                guard buffer[1] == 79 else { fail("下载结束标记不完整。"); return }
-                buffer.removeFirst(2); complete(); continue
+                if buffer[0] == 42 {
+                    switch ZCodec.parseHeader(buffer) {
+                    case .incomplete: return
+                    case let .value(header, used) where header.type == ZFrame.fin.rawValue:
+                        buffer.removeFirst(used)
+                        if finishReplies < 3 { finishReplies += 1; send(.fin) }
+                        continue
+                    default: break
+                    }
+                }
+                if buffer[0] == 79 {
+                    guard buffer.count >= 2 else { return }
+                    if buffer[1] == 79 { buffer.removeFirst(2); complete(); continue }
+                }
+                // Ordinary post-transfer output is replayed unchanged. Remote output
+                // goes only to the renderer, never back to the shell input queue.
+                completeDownloadWithoutOO()
+                continue
             }
             // Eight CAN bytes are standard; five consecutive CAN bytes are sufficient.
             if buffer.count >= 5, buffer.prefix(5).allSatisfy({ $0 == 24 }) {
@@ -217,7 +244,7 @@ public final class ZModemTransfer {
                 } catch { fail(error.localizedDescription) }
             case .fin:
                 guard sink == nil, offered == nil else { fail("文件尚未完成，远端提前结束会话。"); return }
-                phase = .waitOO; send(.fin)
+                phase = .waitOO; finishStarted = Date(); finishReplies = 0; send(.fin)
             case .freecnt: send(.ack, position: UInt32.max)
             default: fail("当前下载状态不支持帧 \(h.type)。")
             }
@@ -325,6 +352,11 @@ public final class ZModemTransfer {
     }
     private func send(_ type: ZFrame, position: UInt32 = 0) { onWire?(ZCodec.header(ZHeader(type, position: position))) }
     private func sendRInit() { send(.rinit, position: 0x63000000) } // CANFDX|CANOVIO|CANFC32|ESCCTL
+    private func completeDownloadWithoutOO() {
+        guard phase == .waitOO, sink == nil, offered == nil else { return }
+        complete()
+        onEvent?(.completionNotice("文件已完整保存；远端结束确认不完整，已恢复终端。必要时手动按回车，不需重连。"))
+    }
     private func complete() {
         let files = completedCount, skipped = skippedCount
         phase = .idle; payload = nil; sink = nil; offered = nil; sources = []
