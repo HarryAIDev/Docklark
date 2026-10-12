@@ -49,6 +49,9 @@ final class HorizontalBar: NSScrollView {
         drawsBackground = false; hasHorizontalScroller = true; hasVerticalScroller = false
         autohidesScrollers = true; borderType = .noBorder
         row.orientation = .horizontal; row.spacing = 4; row.alignment = .centerY
+        // The default gravity-area distribution spreads tab groups across the whole
+        // viewport. Keep items adjacent and let only the final spacer consume slack.
+        row.distribution = .fill
         row.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
         row.translatesAutoresizingMaskIntoConstraints = false
         documentView = row
@@ -61,7 +64,19 @@ final class HorizontalBar: NSScrollView {
     required init?(coder: NSCoder) { fatalError("Use init") }
     func replace(_ views: [NSView]) {
         for view in row.arrangedSubviews { row.removeArrangedSubview(view); view.removeFromSuperview() }
-        views.forEach { row.addArrangedSubview($0) }
+        for view in views {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+            row.addArrangedSubview(view)
+        }
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        let preferEmpty = spacer.widthAnchor.constraint(equalToConstant: 0)
+        preferEmpty.priority = NSLayoutConstraint.Priority(1)
+        preferEmpty.isActive = true
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        row.addArrangedSubview(spacer)
     }
 }
 @MainActor

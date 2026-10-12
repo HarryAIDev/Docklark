@@ -97,22 +97,29 @@ public struct Catalog: Codable, Equatable, Sendable {
 
 /// One application process owns this file. Corrupt/newer files are never silently replaced.
 public final class CatalogFile {
+    private static let maximumFileBytes = 8 * 1024 * 1024
     public let url: URL
     public init(url: URL) { self.url = url }
     public func load() throws -> Catalog {
         if !FileManager.default.fileExists(atPath: url.path) { return Catalog() }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= 8 * 1024 * 1024 else { throw ConfigurationError("配置文件超过 8 MiB，请先检查文件。") }
+        guard size <= Self.maximumFileBytes else { throw ConfigurationError("配置文件超过 8 MiB，请先检查文件。") }
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
         try catalog.validate(); return catalog
     }
     public func save(_ catalog: Catalog) throws {
         try catalog.validate()
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(catalog)
+        // A successful save must remain readable on the next launch. Check BEFORE replacing
+        // the existing file, rather than discovering the size limit during the next load.
+        guard data.count <= Self.maximumFileBytes else {
+            throw ConfigurationError("配置保存后将超过 8 MiB，请减少命令数量或内容长度；原配置未修改。")
+        }
         let parent = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(catalog).write(to: url, options: [.atomic])
+        try data.write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
