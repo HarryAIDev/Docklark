@@ -50,7 +50,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     func createConnection() {
-        if let profile = editConnection() { store.upsert(profile); open(profile) }
+        if let edit = editConnection(), store.upsert(edit) { open(edit.profile) }
     }
     func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
@@ -204,7 +204,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         }
         let dimensions = s.terminal.terminalDimensions
         status.stringValue = "\(s.configuration.endpointLabel)  |  \(s.statusText)  |  \(dimensions.cols)×\(dimensions.rows)  |  \(sessions.count) 个标签"
-        target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))  |  密码 / 验证码请直接在终端输入"
+        let authenticationNote = s.configuration.authentication == .password ? "SSH 密码 / 验证码通过图形提示确认" : "密码 / 验证码按终端提示输入"
+        target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))  |  \(authenticationNote)"
         transferLabel.stringValue = s.transferText.isEmpty ? "拖拽文件到此终端上传；目标主机和当前目录以终端为准。" : s.transferText
         transferLabel.toolTip = transferLabel.stringValue
         progress.doubleValue = s.transferFraction; cancelButton.isEnabled = s.isTransferring

@@ -4,79 +4,102 @@ import SessionCore
 @MainActor
 final class CatalogStore {
     let file: CatalogFile
+    private let passwords: any PasswordVault
     private(set) var value = Catalog()
     private(set) var loadError: String?
+    private(set) var lockedByAnotherInstance = false
     private var fileLock: CatalogLock?
     var onChange: (() -> Void)?
-    init(url: URL? = nil) {
+    // Injectable reporting/credential storage keeps unit tests out of the real login keychain.
+    var reportError: (String, String) -> Void = { message($0, $1) }
+    init(url: URL? = nil, passwords: any PasswordVault = KeychainPasswords()) {
+        self.passwords = passwords
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        // Keep the existing directory so upgrading does not discard saved connections.
         file = CatalogFile(url: url ?? support.appendingPathComponent("XShellMac/catalog.json"))
         do {
             fileLock = try CatalogLock(url: file.url.deletingLastPathComponent().appendingPathComponent("catalog.lock"))
             value = try file.load()
-        } catch { loadError = error.localizedDescription }
-    }
-    func modify(_ body: (inout Catalog) -> Void) {
-        guard loadError == nil else {
-            message("配置为只读状态", "\(loadError ?? "")\n请先备份并修复：\(file.url.path)"); return
+        } catch {
+            lockedByAnotherInstance = (error as? CatalogLockError) == .alreadyInUse
+            loadError = error.localizedDescription
         }
-        var next = value; body(&next)
-        do { try file.save(next); value = next; onChange?() }
-        catch { message("保存失败，原配置保持不变", error.localizedDescription) }
     }
-    func upsert(_ profile: ConnectionProfile) {
+    private func canWrite() -> Bool {
+        guard loadError == nil else {
+            reportError("配置为只读状态", "\(loadError ?? "")\n请先备份并修复：\(file.url.path)"); return false
+        }
+        return true
+    }
+    private func didSave(_ next: Catalog) {
+        let previous = value
+        value = next
+        // Delete only credentials whose connection was removed, changed endpoint, or left password mode.
+        let retained = Set(next.connections.filter { $0.authenticationMethod == .password }.map(\.credentialAccount))
+        for old in previous.connections where old.authenticationMethod == .password && !retained.contains(old.credentialAccount) {
+            do { try passwords.remove(account: old.credentialAccount) }
+            catch { reportError("连接已保存，但旧密码清理失败", error.localizedDescription) }
+        }
+        onChange?()
+    }
+    @discardableResult
+    func modify(_ body: (inout Catalog) -> Void) -> Bool {
+        guard canWrite() else { return false }
+        var next = value; body(&next)
+        do { try file.save(next); didSave(next); return true }
+        catch { reportError("保存失败，原配置保持不变", error.localizedDescription); return false }
+    }
+    @discardableResult
+    func upsert(_ edit: ConnectionEdit) -> Bool {
+        guard canWrite() else { return false }
+        let profile = edit.profile
+        var next = value
+        if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
+        else { next.connections.append(profile) }
+        do {
+            try next.validate()
+            var previousPassword: String?
+            let changesPassword = profile.authenticationMethod == .password && edit.password != nil
+            if profile.authenticationMethod == .password {
+                previousPassword = try passwords.password(account: profile.credentialAccount)
+                if let password = edit.password {
+                    try SSHPasswordPolicy.validate(password)
+                    try passwords.save(password, account: profile.credentialAccount)
+                } else if previousPassword == nil {
+                    throw ConfigurationError("该连接没有已保存的密码，请编辑连接并输入密码。")
+                }
+            }
+            do { try file.save(next) }
+            catch {
+                if changesPassword {
+                    do {
+                        if let previousPassword { try passwords.save(previousPassword, account: profile.credentialAccount) }
+                        else { try passwords.remove(account: profile.credentialAccount) }
+                    } catch {
+                        reportError("配置保存失败，密码回滚也未完成", "原连接配置未更新；请重新编辑连接并设置密码。\n\(error.localizedDescription)")
+                        return false
+                    }
+                }
+                throw error
+            }
+            didSave(next); return true
+        } catch { reportError("连接未保存", error.localizedDescription); return false }
+    }
+    @discardableResult
+    func upsert(_ profile: ConnectionProfile) -> Bool {
         modify { catalog in
             if let i = catalog.connections.firstIndex(where: { $0.id == profile.id }) { catalog.connections[i] = profile }
             else { catalog.connections.append(profile) }
         }
     }
-    func upsert(_ command: QuickCommand) {
+    @discardableResult
+    func upsert(_ command: QuickCommand) -> Bool {
         modify { catalog in
             if let i = catalog.commands.firstIndex(where: { $0.id == command.id }) { catalog.commands[i] = command }
             else { catalog.commands.append(command) }
         }
     }
-}
-
-@MainActor
-func editConnection(_ existing: ConnectionProfile? = nil) -> ConnectionProfile? {
-    let current = existing ?? ConnectionProfile()
-    let name = NSTextField(string: current.name), host = NSTextField(string: current.host)
-    let port = NSTextField(string: String(current.port)), user = NSTextField(string: current.username)
-    let group = NSTextField(string: current.group), key = NSTextField(string: current.identityFile)
-    key.isEditable = false; key.placeholderString = "未选择；密码/验证码在终端中输入"
-    let favorite = NSButton(checkboxWithTitle: "显示在顶部收藏栏", target: nil, action: nil)
-    favorite.state = current.favorite ? .on : .off
-    let pick = ActionButton("选择私钥") {
-        let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true; panel.message = "只保存路径，不保存私钥内容。"
-        if panel.runModal() == .OK, let url = panel.url { key.stringValue = url.path }
-    }
-    let clear = ActionButton("清除") { key.stringValue = "" }
-    let keys = NSStackView(views: [key, pick, clear]); keys.orientation = .horizontal; keys.spacing = 5
-    let grid = NSGridView(views: [
-        [label("名称"), name], [label("主机"), host], [label("端口"), port],
-        [label("用户名"), user], [label("分组"), group], [label("私钥"), keys], [label("收藏"), favorite]
-    ])
-    grid.rowSpacing = 8; grid.columnSpacing = 12; grid.column(at: 0).xPlacement = .trailing
-    grid.frame = NSRect(x: 0, y: 0, width: 540, height: 280)
-    name.widthAnchor.constraint(greaterThanOrEqualToConstant: 390).isActive = true
-    let alert = NSAlert(); alert.messageText = existing == nil ? "新建连接" : "编辑连接"
-    alert.informativeText = "统一 SSH 连接：填写服务器或堡垒机的 SSH 地址和端口。连接后按服务端提示登录，无需选择连接类型。这里只保存连接资料，不保存密码。"
-    alert.accessoryView = grid; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
-    while alert.runModal() == .alertFirstButtonReturn {
-        do {
-            let config = try SSHLaunchConfiguration(host: host.stringValue, port: port.stringValue,
-                                                    username: user.stringValue, identityFile: key.stringValue)
-            let next = ConnectionProfile(id: current.id, name: name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                kind: current.kind, host: config.host, port: config.port,
-                username: config.username, identityFile: config.identityFile ?? "", group: group.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                favorite: favorite.state == .on)
-            try next.validate(); return next
-        } catch { message("请检查连接资料", error.localizedDescription) }
-    }
-    return nil
 }
 
 @MainActor

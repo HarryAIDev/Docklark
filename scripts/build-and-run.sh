@@ -1,6 +1,8 @@
 #!/bin/bash
 # Compile, test, stamp a commit-derived version, sign locally, package and open a drag-install DMG.
 set -euo pipefail
+# Prefer macOS tools even when Homebrew GNU utilities are ahead of them in the interactive PATH.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo 'This build requires an Apple Silicon Mac running a native terminal.' >&2; exit 2
 fi
@@ -13,6 +15,10 @@ mkdir -p build
 log="$root/build/build.log"
 exec > >(tee "$log") 2>&1
 trap 'echo "Build stopped. Log: $log" >&2' ERR
+stage=""
+cleanup() { if [[ -n "$stage" && -d "$stage" ]]; then rm -rf -- "$stage"; fi; }
+trap cleanup EXIT
+bash scripts/cleanup-build-apps.sh "$root"
 /usr/bin/xcodebuild -version
 os_major="$(/usr/bin/sw_vers -productVersion | cut -d. -f1)"
 [[ "$os_major" -ge 27 ]] || { echo 'macOS 27 or later is required for this build.' >&2; exit 1; }
@@ -29,12 +35,14 @@ printf 'Building Docklark %s (%s)\n' "$DISPLAY_VERSION" "$COMMIT_SHA"
 export MACOSX_DEPLOYMENT_TARGET=27.0
 export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 bash scripts/test-version.sh
+bash scripts/test-build-cleanup.sh
 /usr/bin/xcrun swift test --arch arm64
 /usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
 bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
 binary="$bin_dir/XShellMac"
 [[ -x "$binary" ]] || { echo 'Expected executable was not produced.' >&2; exit 1; }
-stage="$(mktemp -d "$root/build/stage.XXXXXX")"
+mkdir -p "$root/.build/packaging.noindex"
+stage="$(mktemp -d "$root/.build/packaging.noindex/stage.XXXXXX")"
 app="$stage/Docklark.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/ThirdPartyNotices"
 cp "$binary" "$app/Contents/MacOS/Docklark"
@@ -61,10 +69,12 @@ done
 /usr/bin/file "$app/Contents/MacOS/Docklark"
 bash scripts/package-dmg.sh "$app"
 dmg="$root/dist/Docklark_${DISPLAY_VERSION}_arm64.dmg"
-printf '\nLocal app: %s\nDMG: %s\n' "$app" "$dmg"
+printf '\nDMG: %s\n' "$dmg"
 echo 'Local ad-hoc signature only; this package is not Developer ID notarized.'
+echo 'Drag Docklark to Applications, choose Replace when upgrading, then eject the installer.'
 case "$mode" in
   --build-only) ;;
-  --run-app) /usr/bin/open "$app" ;;
+  # Keep the temporary bundle only while this foreground development run is alive.
+  --run-app) "$app/Contents/MacOS/Docklark" ;;
   *) /usr/bin/open "$dmg" ;;
 esac

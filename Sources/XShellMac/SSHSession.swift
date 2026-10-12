@@ -14,6 +14,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     weak var ownerWindow: NSWindow?
     var displayName: String
     private var process: LocalProcess?
+    private var askPassContext: SSHAskPassContext?
     private let transfer = ZModemTransfer()
     private var timer: Timer?
     private var outgoing: [[UInt8]] = []
@@ -60,6 +61,12 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     }
     func start() {
         guard process == nil, !isRunning else { return }
+        do {
+            if configuration.authentication == .password { askPassContext = try SSHAskPassContext(profile: profile) }
+        } catch {
+            updateStatus("无法准备图形认证")
+            message("未启动 SSH 连接", error.localizedDescription); return
+        }
         let child = LocalProcess(delegate: self, dispatchQueue: .main, directDelivery: false)
         process = child; isRunning = true; disconnecting = false
         updateStatus("SSH 进程运行中；登录及目标主机以终端为准")
@@ -69,6 +76,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
             "USER=\(NSUserName())", "LOGNAME=\(NSUserName())"
         ]
         if let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"], !socket.isEmpty { environment.append("SSH_AUTH_SOCK=\(socket)") }
+        environment += askPassContext?.environment ?? []
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.transfer.tick() }
         }
@@ -77,6 +85,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     func disconnect() {
         guard isRunning, !disconnecting else { return }
         disconnecting = true; shellConfirmed = false; generation = UUID()
+        askPassContext?.close(); askPassContext = nil
         outgoing = []; queuedBytes = 0; writing = false
         chooser?.cancel(nil); chooser = nil
         timer?.invalidate(); timer = nil; transfer.connectionClosed()
@@ -213,6 +222,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         ended("已断开（\(exitCode.map { "退出码 \($0)" } ?? "进程被终止")）")
     }
     private func ended(_ detail: String) {
+        askPassContext?.close(); askPassContext = nil
         isRunning = false; disconnecting = false; shellConfirmed = false; generation = UUID()
         outgoing = []; queuedBytes = 0; writing = false
         chooser?.cancel(nil); chooser = nil; timer?.invalidate(); timer = nil

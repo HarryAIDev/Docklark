@@ -20,10 +20,10 @@ dependencies.append(.package(
 products.append(.executable(name: "XShellMac", targets: ["XShellMac"]))
 targets.append(.executableTarget(
     name: "XShellMac",
-    dependencies: ["SessionCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
-    linkerSettings: [.linkedFramework("AppKit")]
+    dependencies: ["SessionCore", "CSafeFiles", .product(name: "SwiftTerm", package: "SwiftTerm")],
+    linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Security")]
 ))
-targets.append(.testTarget(name: "XShellMacTests", dependencies: ["XShellMac", "SessionCore"]))
+targets.append(.testTarget(name: "XShellMacTests", dependencies: ["XShellMac", "SessionCore", "CSafeFiles"]))
 #endif
 
 let package = Package(

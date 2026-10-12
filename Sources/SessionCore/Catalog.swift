@@ -21,14 +21,24 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var identityFile: String
     public var group: String
     public var favorite: Bool
+    // Optional for backward-compatible decoding of schema-1 catalogs.
+    public var authentication: SSHAuthenticationMethod?
+    public var authenticationMethod: SSHAuthenticationMethod {
+        authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
+    }
+    public var credentialAccount: String {
+        SSHCredentialKey.account(id: id, host: host, port: port, username: username)
+    }
     public init(id: UUID = UUID(), name: String = "", kind: ConnectionKind = .jumpServer,
                 host: String = "", port: Int = 22, username: String = "", identityFile: String = "",
-                group: String = "默认", favorite: Bool = true) {
+                group: String = "默认", favorite: Bool = true, authentication: SSHAuthenticationMethod? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port
         self.username = username; self.identityFile = identityFile; self.group = group; self.favorite = favorite
+        self.authentication = authentication
     }
     public func configuration() throws -> SSHLaunchConfiguration {
-        try SSHLaunchConfiguration(host: host, port: String(port), username: username, identityFile: identityFile)
+        try SSHLaunchConfiguration(host: host, port: String(port), username: username,
+                                   identityFile: identityFile, authentication: authenticationMethod)
     }
     public func validate() throws {
         try validateLabel(name, field: "连接名称")
@@ -124,6 +134,17 @@ public final class CatalogFile {
     }
 }
 
+public enum CatalogLockError: LocalizedError, Equatable {
+    case alreadyInUse
+    case unavailable(Int32)
+    public var errorDescription: String? {
+        switch self {
+        case .alreadyInUse: "另一份 Docklark 正在使用配置。请退出其他副本后重新打开；无需删除配置文件。"
+        case .unavailable(let code): "无法锁定 Docklark 配置目录（系统错误 \(code)）。请检查目录权限，原配置未被覆盖。"
+        }
+    }
+}
+
 /// Prevent separate development app copies from overwriting one another's catalog.
 public final class CatalogLock {
     private let fd: Int32
@@ -131,7 +152,11 @@ public final class CatalogLock {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         fd = xs_catalog_lock(url.path)
-        guard fd >= 0 else { throw ConfigurationError("另一份 XShellMac 正在使用配置，或配置目录不可写。请退出其他副本后重新打开。") }
+        guard fd >= 0 else {
+            let code = errno
+            if code == EWOULDBLOCK || code == EAGAIN { throw CatalogLockError.alreadyInUse }
+            throw CatalogLockError.unavailable(code)
+        }
     }
     deinit { close(fd) }
 }

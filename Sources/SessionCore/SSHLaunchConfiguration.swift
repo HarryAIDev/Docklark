@@ -12,9 +12,11 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
     public let port: Int
     public let username: String
     public let identityFile: String?
+    public let authentication: SSHAuthenticationMethod
     public let executable = "/usr/bin/ssh"
 
-    public init(host: String, port: String, username: String, identityFile: String = "") throws {
+    public init(host: String, port: String, username: String, identityFile: String = "",
+                authentication: SSHAuthenticationMethod? = nil) throws {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let portText = port.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,14 +44,22 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
                 throw ConfigurationError("私钥必须是本机绝对路径，请通过“选择私钥”指定；不要填入私钥内容。")
             }
         }
+        let method = authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
+        if method == .privateKey && identityFile.isEmpty {
+            throw ConfigurationError("私钥认证需要选择本机私钥文件。")
+        }
+        if method == .password && !identityFile.isEmpty {
+            throw ConfigurationError("密码认证不能同时指定私钥。")
+        }
         self.host = host
         self.port = portValue
         self.username = username
         self.identityFile = identityFile.isEmpty ? nil : identityFile
+        self.authentication = method
     }
 
     /// Argument array for exec, NEVER a shell command assembled with interpolation.
-    /// Ignore local SSH configuration for this probe, including Match exec / ProxyCommand.
+    /// Ignore local SSH configuration, including Match exec / ProxyCommand.
     public var arguments: [String] {
         var result = [
             "-F", "/dev/null", "-tt",
@@ -61,6 +71,11 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
             "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
             "-p", String(port), "-l", username
         ]
+        if authentication == .password {
+            result += ["-o", "PreferredAuthentications=password,keyboard-interactive",
+                       "-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no",
+                       "-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=yes"]
+        }
         if let identityFile {
             result += ["-o", "IdentitiesOnly=yes", "-i", identityFile]
         }

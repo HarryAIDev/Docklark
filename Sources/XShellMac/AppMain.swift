@@ -1,12 +1,17 @@
 import AppKit
+import Darwin
 
 @main
 @MainActor
 struct AppMain {
     static func main() {
+        // OpenSSH invokes the same signed executable in accessory mode, before catalog/singleton setup.
+        if SSHAskPass.isInvocation { Darwin.exit(SSHAskPass.run()) }
         let application = NSApplication.shared
+        application.setActivationPolicy(.regular)
+        guard ApplicationStartup.prepare() else { return }
         let delegate = ApplicationDelegate()
-        application.setActivationPolicy(.regular); application.delegate = delegate
+        application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
     }
 }
@@ -20,6 +25,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var commands: CatalogManagerController?
     private var quitPending = false
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if store.lockedByAnotherInstance {
+            message("已有 Docklark 副本正在运行", "请先退出旧副本，再从应用程序打开 Docklark。原配置未被覆盖，也不需要删除 catalog.json。")
+            NSApp.terminate(nil); return
+        }
         appearanceSettings.apply(appearanceSettings.mode)
         buildMenu()
         store.onChange = { [weak self] in
@@ -78,7 +87,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func reconnect(_ sender: Any?) { workspace()?.reconnectSelected() }
     @objc private func help(_ sender: Any?) {
         message("Docklark \(AppIdentity.version) · 使用说明",
-            "顶部收藏 → 多标签终端 → 传输状态 → 快捷命令。\n⌘N 新窗口；⌘T 连接管理；⌘W 关闭标签。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。密码/验证码只在终端输入，不保存；不支持云同步、SFTP 浏览器、断点续传或目录拖拽。\n\n配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
+            "顶部收藏 → 多标签终端 → 传输状态 → 快捷命令。\n⌘N 新窗口；⌘T 连接管理；⌘W 关闭标签。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n不支持云同步、SFTP 浏览器、断点续传或目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if controllers.isEmpty { newWindow(nil) }; return true
