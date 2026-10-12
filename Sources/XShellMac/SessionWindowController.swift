@@ -50,7 +50,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func createConnection() {
         if let profile = editConnection() { store.upsert(profile); open(profile) }
     }
-    func open(_ profile: ConnectionProfile) {
+    func open(_ profile: ConnectionProfile, startImmediately: Bool = true) {
         guard !closeAfterExit else { return }
         do {
             let next = try SSHSession(profile: profile)
@@ -68,7 +68,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
                 self.renderTabs(); self.refreshStatus(); self.onSessionChanged?()
                 if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
             }
-            sessions.append(next); select(next.id); next.start(); onSessionChanged?()
+            sessions.append(next); select(next.id)
+            if startImmediately { next.start() }
+            onSessionChanged?()
         } catch { message("不能打开连接", error.localizedDescription) }
     }
     private func buildInterface() {

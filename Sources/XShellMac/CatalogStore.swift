@@ -8,10 +8,10 @@ final class CatalogStore {
     private(set) var loadError: String?
     private var fileLock: CatalogLock?
     var onChange: (() -> Void)?
-    init() {
+    init(url: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        file = CatalogFile(url: support.appendingPathComponent("XShellMac/catalog.json"))
+        file = CatalogFile(url: url ?? support.appendingPathComponent("XShellMac/catalog.json"))
         do {
             fileLock = try CatalogLock(url: file.url.deletingLastPathComponent().appendingPathComponent("catalog.lock"))
             value = try file.load()

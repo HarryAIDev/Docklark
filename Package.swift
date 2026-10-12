@@ -23,6 +23,7 @@ targets.append(.executableTarget(
     dependencies: ["SessionCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
     linkerSettings: [.linkedFramework("AppKit")]
 ))
+targets.append(.testTarget(name: "XShellMacTests", dependencies: ["XShellMac", "SessionCore"]))
 #endif
 
 let package = Package(

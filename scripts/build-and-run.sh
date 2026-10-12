@@ -19,15 +19,15 @@ trap 'echo "Build stopped. Log: $log" >&2' ERR
 /usr/bin/xcodebuild -version
 os_major="$(/usr/bin/sw_vers -productVersion | cut -d. -f1)"
 if [[ "$os_major" -lt 27 ]]; then
-  echo 'This prototype currently targets macOS 27 or later; older systems are not validated.' >&2
+  echo 'This build currently targets macOS 27 or later; older systems are not validated.' >&2
   exit 1
 fi
 export MACOSX_DEPLOYMENT_TARGET=27.0
 export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
-echo 'Running core tests and compiling the native app…'
+echo 'Running core and offline AppKit tests, then compiling the optimized native app…'
 /usr/bin/xcrun swift test --arch arm64
-/usr/bin/xcrun swift build --arch arm64 --configuration debug --product XShellMac
-bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration debug --show-bin-path)"
+/usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
+bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
 binary="$bin_dir/XShellMac"
 [[ -x "$binary" ]] || { echo 'Expected executable was not produced.' >&2; exit 1; }
 # Create a fresh, project-local app bundle. Never delete/overwrite an installed app.

@@ -30,6 +30,8 @@ jobs:
           xcodebuild -version
           xcrun swift --version
       - name: Test, build and ad-hoc sign (no server connections)
+        env:
+          XSHELL_UI_EVIDENCE: ${{ github.workspace }}/build/ui
         run: bash scripts/build-and-run.sh --build-only
       - name: Capture build evidence
         if: always()
@@ -38,5 +40,24 @@ jobs:
           name: native-build-evidence
           path: |
             build/build.log
+            build/ui
             Package.resolved
           retention-days: 7
+  interop:
+    runs-on: ubuntu-latest
+    container: swift:6.2.1-jammy
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Independent test peer (CI only, never installed by app)
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends lrzsz python3
+          dpkg-query -W lrzsz
+      - name: Core tests and independent binary interoperability
+        run: |
+          swift test
+          swift build -c release --product ZModemProbe
+          ZMODEM_PROBE="$PWD/.build/release/ZModemProbe" INTEROP_LARGE_MIB=100 python3 scripts/test-zmodem-interop.py
