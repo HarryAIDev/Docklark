@@ -1,0 +1,130 @@
+import Foundation
+import CSafeFiles
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+public enum ConnectionKind: String, Codable, CaseIterable, Sendable {
+    case direct, jumpServer
+    public var title: String { self == .direct ? "直连 SSH" : "JumpServer SSH 入口" }
+}
+
+public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var kind: ConnectionKind
+    public var host: String
+    public var port: Int
+    public var username: String
+    public var identityFile: String
+    public var group: String
+    public var favorite: Bool
+    public init(id: UUID = UUID(), name: String = "", kind: ConnectionKind = .jumpServer,
+                host: String = "", port: Int = 22, username: String = "", identityFile: String = "",
+                group: String = "默认", favorite: Bool = true) {
+        self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port
+        self.username = username; self.identityFile = identityFile; self.group = group; self.favorite = favorite
+    }
+    public func configuration() throws -> SSHLaunchConfiguration {
+        try SSHLaunchConfiguration(host: host, port: String(port), username: username, identityFile: identityFile)
+    }
+    public func validate() throws {
+        try validateLabel(name, field: "连接名称")
+        try validateLabel(group, field: "分组")
+        _ = try configuration()
+    }
+    public func matches(_ query: String) -> Bool {
+        query.isEmpty || [name, group, host, username, kind.title].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+}
+
+public enum CommandMode: String, Codable, CaseIterable, Sendable {
+    case preview, send, execute
+    public var title: String {
+        switch self { case .preview: "先预览"; case .send: "发送不回车"; case .execute: "发送并执行" }
+    }
+}
+public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var group: String
+    public var text: String
+    public var mode: CommandMode
+    public var dangerous: Bool
+    public init(id: UUID = UUID(), name: String = "", group: String = "常用", text: String = "",
+                mode: CommandMode = .preview, dangerous: Bool = false) {
+        self.id = id; self.name = name; self.group = group; self.text = text
+        self.mode = mode; self.dangerous = dangerous
+    }
+    public func validate() throws {
+        try validateLabel(name, field: "命令名称"); try validateLabel(group, field: "命令分组")
+        guard !text.isEmpty, text.utf8.count <= 65536 else { throw ConfigurationError("命令内容必须为 1～65536 字节。") }
+        guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })
+        else { throw ConfigurationError("命令不能含有 ESC、NUL、回车或其他隐藏控制字符。") }
+        if mode == .send && text.contains("\n") {
+            throw ConfigurationError("“发送不回车”仅允许单行，避免换行使命令意外执行。")
+        }
+    }
+}
+private func validateLabel(_ value: String, field: String) throws {
+    guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf8.count <= 256,
+          !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+        throw ConfigurationError("\(field)不能为空、超过 256 字节或包含控制字符。")
+    }
+}
+
+public struct Catalog: Codable, Equatable, Sendable {
+    public var schemaVersion = 1
+    public var connections: [ConnectionProfile] = []
+    public var commands: [QuickCommand] = []
+    public init() {}
+    public func validate() throws {
+        guard schemaVersion == 1 else { throw ConfigurationError("配置版本不受支持，请先备份，不要覆盖原文件。") }
+        guard connections.count <= 10000, commands.count <= 10000 else { throw ConfigurationError("配置数量超过上限。") }
+        guard Set(connections.map(\.id)).count == connections.count, Set(commands.map(\.id)).count == commands.count
+        else { throw ConfigurationError("配置中存在重复 ID。") }
+        try connections.forEach { try $0.validate() }; try commands.forEach { try $0.validate() }
+    }
+    public static func moved<T>(_ values: [T], from index: Int, by delta: Int) -> [T] {
+        var result = values
+        let to = index + delta
+        if result.indices.contains(index), result.indices.contains(to) { result.swapAt(index, to) }
+        return result
+    }
+}
+
+/// One application process owns this file. Corrupt/newer files are never silently replaced.
+public final class CatalogFile {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+    public func load() throws -> Catalog {
+        if !FileManager.default.fileExists(atPath: url.path) { return Catalog() }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= 8 * 1024 * 1024 else { throw ConfigurationError("配置文件超过 8 MiB，请先检查文件。") }
+        let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
+        try catalog.validate(); return catalog
+    }
+    public func save(_ catalog: Catalog) throws {
+        try catalog.validate()
+        let parent = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(catalog).write(to: url, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+/// Prevent separate development app copies from overwriting one another's catalog.
+public final class CatalogLock {
+    private let fd: Int32
+    public init(url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        fd = xs_catalog_lock(url.path)
+        guard fd >= 0 else { throw ConfigurationError("另一份 XShellMac 正在使用配置，或配置目录不可写。请退出其他副本后重新打开。") }
+    }
+    deinit { close(fd) }
+}

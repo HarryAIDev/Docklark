@@ -6,78 +6,113 @@ struct AppMain {
     static func main() {
         let application = NSApplication.shared
         let delegate = ApplicationDelegate()
-        application.setActivationPolicy(.regular)
-        application.delegate = delegate
+        application.setActivationPolicy(.regular); application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
     }
 }
-
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+    private let store = CatalogStore()
     private var controllers: [SessionWindowController] = []
+    private weak var focused: SessionWindowController?
+    private var connections: CatalogManagerController?
+    private var commands: CatalogManagerController?
     private var quitPending = false
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
-        newWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        store.onChange = { [weak self] in
+            guard let self else { return }
+            self.controllers.forEach { $0.reloadCatalog() }; self.connections?.reload(); self.commands?.reload()
+        }
+        newWindow(nil); NSApp.activate(ignoringOtherApps: true)
+        if let error = store.loadError { message("未覆盖原配置", "\(error)\n配置处于只读保护状态。\n\(store.file.url.path)") }
     }
-
+    private func workspace() -> SessionWindowController? { focused ?? controllers.first }
     @objc private func newWindow(_ sender: Any?) {
         guard !quitPending else { return }
-        let controller = SessionWindowController()
-        controller.onClosed = { [weak self, weak controller] in
-            self?.controllers.removeAll { $0 === controller }
-        }
+        let controller = SessionWindowController(store: store)
+        controller.onClosed = { [weak self, weak controller] in self?.controllers.removeAll { $0 === controller } }
+        controller.onFocused = { [weak self, weak controller] in self?.focused = controller }
         controller.onSessionChanged = { [weak self] in self?.finishQuitIfReady() }
-        controllers.append(controller)
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
+        controller.onNewWindow = { [weak self] in self?.newWindow(nil) }
+        controller.onManageConnections = { [weak self] in self?.manageConnections(nil) }
+        controller.onManageCommands = { [weak self] in self?.manageCommands(nil) }
+        controllers.append(controller); focused = controller
+        controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
     }
-
+    @objc private func newConnection(_ sender: Any?) {
+        if workspace() == nil { newWindow(nil) }; workspace()?.createConnection()
+    }
+    @objc private func manageConnections(_ sender: Any?) {
+        if connections == nil {
+            let controller = CatalogManagerController(kind: .connections, store: store)
+            controller.onConnect = { [weak self] profile in
+                guard let self else { return }
+                if self.workspace() == nil { self.newWindow(nil) }
+                self.workspace()?.open(profile); self.workspace()?.window?.makeKeyAndOrderFront(nil)
+            }
+            connections = controller
+        }
+        connections?.reload(); connections?.showWindow(nil); connections?.window?.makeKeyAndOrderFront(nil)
+    }
+    @objc private func manageCommands(_ sender: Any?) {
+        if commands == nil { commands = CatalogManagerController(kind: .commands, store: store) }
+        commands?.reload(); commands?.showWindow(nil); commands?.window?.makeKeyAndOrderFront(nil)
+    }
+    @objc private func closeTab(_ sender: Any?) {
+        if NSApp.keyWindow === workspace()?.window { workspace()?.closeSelected() }
+        else { NSApp.keyWindow?.performClose(nil) }
+    }
+    @objc private func nextTab(_ sender: Any?) { workspace()?.selectRelative(1) }
+    @objc private func previousTab(_ sender: Any?) { workspace()?.selectRelative(-1) }
+    @objc private func help(_ sender: Any?) {
+        message("XShellMac 0.1.0 · 联合验收版",
+            "顶部收藏 → 多标签终端 → 传输状态 → 快捷命令。\n⌘N 新窗口；⌘T 连接管理；⌘W 关闭标签。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。密码/验证码只在终端输入，不保存；不支持云同步、SFTP 浏览器、断点续传或目录拖拽。\n\n配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if controllers.isEmpty { newWindow(nil) }; return true
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard controllers.contains(where: { $0.hasRunningSession }) else { return .terminateNow }
         if quitPending { return .terminateLater }
-        let alert = NSAlert()
-        alert.messageText = "退出并断开所有本应用的连接？"
-        alert.informativeText = "只处理本应用创建的 SSH 进程，不终止其他终端中的 SSH。"
-        alert.addButton(withTitle: "断开并退出")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
-        quitPending = true
-        controllers.forEach { $0.stopSession() }
+        guard confirm("退出并断开全部工作窗口？", "本应用的 SSH 和文件传输会结束。不会终止其他终端的 SSH。", accept: "断开并退出") else { return .terminateCancel }
+        quitPending = true; controllers.forEach { $0.stopSession() }
         return .terminateLater
     }
-
     private func finishQuitIfReady() {
-        if quitPending && !controllers.contains(where: { $0.hasRunningSession }) {
-            NSApp.reply(toApplicationShouldTerminate: true)
-        }
+        if quitPending && !controllers.contains(where: { $0.hasRunningSession }) { NSApp.reply(toApplicationShouldTerminate: true) }
     }
-
     private func buildMenu() {
         let menu = NSMenu()
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "XShellMac")
-        appMenu.addItem(withTitle: "退出 XShellMac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu; menu.addItem(appItem)
-        let fileItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "文件")
-        let newItem = fileMenu.addItem(withTitle: "新建连接窗口", action: #selector(newWindow(_:)), keyEquivalent: "n")
-        newItem.target = self
-        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fileItem.submenu = fileMenu; menu.addItem(fileItem)
-        let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        for (title, action, key) in [("复制", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
-            editMenu.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem(); let sub = NSMenu(title: title); item.submenu = sub; menu.addItem(item); return sub
         }
-        editItem.submenu = editMenu; menu.addItem(editItem)
-        let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowItem.submenu = windowMenu; menu.addItem(windowItem)
-        NSApp.windowsMenu = windowMenu
+        func own(_ title: String, _ action: Selector, _ key: String, in sub: NSMenu, modifiers: NSEvent.ModifierFlags = .command) {
+            let item = sub.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self; item.keyEquivalentModifierMask = modifiers
+        }
+        let app = submenu("XShellMac")
+        own("关于 / 使用说明", #selector(help(_:)), "", in: app)
+        app.addItem(.separator())
+        app.addItem(withTitle: "退出 XShellMac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = submenu("会话")
+        own("新建独立窗口", #selector(newWindow(_:)), "n", in: file)
+        own("连接管理 / 打开新标签", #selector(manageConnections(_:)), "t", in: file)
+        own("新建连接配置", #selector(newConnection(_:)), "n", in: file, modifiers: [.command, .shift])
+        own("关闭当前标签", #selector(closeTab(_:)), "w", in: file)
+        let close = file.addItem(withTitle: "关闭当前窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        close.keyEquivalentModifierMask = [.command, .shift]
+        let edit = submenu("编辑")
+        for (title, action, key) in [("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        own("管理快捷命令", #selector(manageCommands(_:)), ",", in: edit)
+        let window = submenu("窗口")
+        own("下一个标签", #selector(nextTab(_:)), "]", in: window, modifiers: [.command, .shift])
+        own("上一个标签", #selector(previousTab(_:)), "[", in: window, modifiers: [.command, .shift])
+        window.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        NSApp.windowsMenu = window
+        let helpMenu = submenu("帮助"); own("功能范围与操作说明", #selector(help(_:)), "", in: helpMenu)
         NSApp.mainMenu = menu
     }
 }

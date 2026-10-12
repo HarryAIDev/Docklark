@@ -3,177 +3,268 @@ import SessionCore
 
 @MainActor
 final class SessionWindowController: NSWindowController, NSWindowDelegate {
-    private let kind = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let host = NSTextField(string: "")
-    private let port = NSTextField(string: "22")
-    private let username = NSTextField(string: "")
-    private let identity = NSTextField(string: "")
-    private let status = NSTextField(labelWithString: "未连接")
-    private let terminalContainer = NSView()
-    private var connectButton: NSButton!
-    private var disconnectButton: NSButton!
-    private var keyButton: NSButton!
-    private(set) var session: SSHSession?
+    let store: CatalogStore
+    private(set) var sessions: [SSHSession] = []
+    private var selectedID: UUID?
+    private var closingIDs = Set<UUID>()
+    private var runningState: [UUID: Bool] = [:]
     private var closeAfterExit = false
+    private let favoriteBar = HorizontalBar()
+    private let tabBar = HorizontalBar(height: 34)
+    private let quickBar = HorizontalBar()
+    private let terminalContainer = NSView()
+    private let status = label("未连接", small: true)
+    private let target = label("仅当前会话", small: true)
+    private let transferLabel = label("拖拽文件到终端上传；远端 sz 下载。", small: true)
+    private let progress = NSProgressIndicator()
+    private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
+    private let shell = NSButton(checkboxWithTitle: "已进入 Shell", target: nil, action: nil)
+    private var cancelButton: NSButton!
+    private var disconnectButton: NSButton!
+    private var reconnectButton: NSButton!
+    private var uploadButton: NSButton!
+    private var sendButton: NSButton!
+    private var executeButton: NSButton!
+    private var stagedTarget: UUID?
+    private var stagedDanger = false
+    var onNewWindow: (() -> Void)?
+    var onManageConnections: (() -> Void)?
+    var onManageCommands: (() -> Void)?
     var onClosed: (() -> Void)?
+    var onFocused: (() -> Void)?
     var onSessionChanged: (() -> Void)?
-    var hasRunningSession: Bool { session?.isRunning == true }
+    var selected: SSHSession? { sessions.first { $0.id == selectedID } }
+    var hasRunningSession: Bool { sessions.contains { $0.isRunning } }
 
-    init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1150, height: 780),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
+    init(store: CatalogStore) {
+        self.store = store
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "XShellMac · 连接原型"
-        window.minSize = NSSize(width: 760, height: 520)
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        buildInterface()
-        window.center()
+        window.title = "XShellMac · 运维工作台"; window.minSize = NSSize(width: 850, height: 500)
+        window.isReleasedWhenClosed = false; window.delegate = self; window.appearance = NSAppearance(named: .darkAqua)
+        buildInterface(); reloadCatalog(); renderTabs(); refreshStatus(); window.center()
     }
-    required init?(coder: NSCoder) { fatalError("Use init()") }
-
-    private func buildInterface() {
-        guard let content = window?.contentView else { return }
-        kind.addItems(withTitles: ["JumpServer SSH 入口", "直连 SSH"])
-        host.placeholderString = "堡垒机 SSH 地址或服务器地址（不含端口）"
-        username.placeholderString = "SSH 登录用户名"
-        identity.placeholderString = "可选：选择本机私钥；密码在终端中输入"
-        identity.isEditable = false
-        host.widthAnchor.constraint(greaterThanOrEqualToConstant: 350).isActive = true
-        port.widthAnchor.constraint(equalToConstant: 90).isActive = true
-        let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "连接方式"), kind],
-            [NSTextField(labelWithString: "主机地址"), host],
-            [NSTextField(labelWithString: "SSH 端口"), port],
-            [NSTextField(labelWithString: "用户名"), username],
-            [NSTextField(labelWithString: "私钥"), identity]
-        ])
-        grid.rowSpacing = 7
-        grid.columnSpacing = 12
-        grid.column(at: 0).xPlacement = .trailing
-        connectButton = NSButton(title: "连接", target: self, action: #selector(connect))
-        disconnectButton = NSButton(title: "断开", target: self, action: #selector(disconnect))
-        disconnectButton.isEnabled = false
-        keyButton = NSButton(title: "选择／清除私钥", target: self, action: #selector(chooseKey))
-        let buttons = NSStackView(views: [connectButton, disconnectButton, keyButton])
-        buttons.orientation = .horizontal
-        buttons.spacing = 10
-        let note = NSTextField(wrappingLabelWithString:
-            "此原型仅验证 SSH / JumpServer 连接。密码、口令、验证码请在终端输入。暂不支持 rz/sz、拖拽上传、会话保存或快捷命令。⌘N 新建独立窗口。")
-        note.textColor = .secondaryLabelColor
-        let form = NSStackView(views: [grid, buttons, note])
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 10
-        form.translatesAutoresizingMaskIntoConstraints = false
-        note.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
-        terminalContainer.translatesAutoresizingMaskIntoConstraints = false
-        terminalContainer.wantsLayer = true
-        terminalContainer.layer?.backgroundColor = NSColor.black.cgColor
-        status.translatesAutoresizingMaskIntoConstraints = false
-        status.lineBreakMode = .byTruncatingMiddle
-        content.addSubview(form)
-        content.addSubview(terminalContainer)
-        content.addSubview(status)
-        NSLayoutConstraint.activate([
-            form.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            form.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            form.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            terminalContainer.topAnchor.constraint(equalTo: form.bottomAnchor, constant: 12),
-            terminalContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            terminalContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            terminalContainer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -8),
-            terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
-            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8)
-        ])
+    required init?(coder: NSCoder) { fatalError("Use init(store:)") }
+    func createConnection() {
+        if let profile = editConnection() { store.upsert(profile); open(profile) }
     }
-
-    @objc private func chooseKey() {
-        if !identity.stringValue.isEmpty { identity.stringValue = ""; return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.message = "选择 SSH 私钥文件；不会把文件内容写入项目或日志。"
-        if panel.runModal() == .OK, let url = panel.url { identity.stringValue = url.path }
-    }
-
-    @objc private func connect() {
-        guard !hasRunningSession else { return }
+    func open(_ profile: ConnectionProfile) {
+        guard !closeAfterExit else { return }
         do {
-            let config = try SSHLaunchConfiguration(host: host.stringValue, port: port.stringValue,
-                                                    username: username.stringValue, identityFile: identity.stringValue)
-            if let path = config.identityFile {
-                let values = try URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey])
-                guard values.isRegularFile == true, FileManager.default.isReadableFile(atPath: path) else {
-                    throw ConfigurationError("选中的私钥不是可读取的普通文件。")
+            let next = try SSHSession(profile: profile)
+            next.ownerWindow = window
+            next.onChanged = { [weak self, weak next] in
+                guard let self, let next, self.sessions.contains(where: { $0 === next }) else { return }
+                if self.runningState[next.id] != next.isRunning {
+                    self.runningState[next.id] = next.isRunning; self.renderTabs()
                 }
-            }
-            let next = SSHSession(configuration: config)
-            session = next
-            terminalContainer.subviews.forEach { $0.removeFromSuperview() }
-            next.terminal.frame = terminalContainer.bounds
-            next.terminal.autoresizingMask = [.width, .height]
-            terminalContainer.addSubview(next.terminal)
-            next.terminal.unregisterDraggedTypes()
-            next.onStatus = { [weak self, weak next] message in
-                guard let self, self.session === next else { return }
-                self.status.stringValue = "\(config.endpointLabel)  |  \(message)"
+                self.refreshStatus()
             }
             next.onFinished = { [weak self, weak next] in
-                guard let self, self.session === next else { return }
-                self.setFormEnabled(true)
-                self.onSessionChanged?()
-                if self.closeAfterExit { self.window?.performClose(nil) }
+                guard let self, let next else { return }
+                if self.closingIDs.remove(next.id) != nil { self.removeSession(next.id) }
+                self.renderTabs(); self.refreshStatus(); self.onSessionChanged?()
+                if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
             }
-            setFormEnabled(false)
-            window?.title = "\(kind.titleOfSelectedItem ?? "SSH") · \(config.endpointLabel)"
-            next.start()
-            window?.makeFirstResponder(next.terminal)
-            onSessionChanged?()
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "暂时无法连接"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
+            sessions.append(next); select(next.id); next.start(); onSessionChanged?()
+        } catch { message("不能打开连接", error.localizedDescription) }
+    }
+    private func buildInterface() {
+        guard let content = window?.contentView else { return }
+        let new = ActionButton("＋ 新建连接") { [weak self] in self?.createConnection() }
+        let manage = ActionButton("连接管理") { [weak self] in self?.onManageConnections?() }
+        let newWindow = ActionButton("新窗口") { [weak self] in self?.onNewWindow?() }
+        disconnectButton = ActionButton("断开") { [weak self] in self?.disconnectSelected() }
+        reconnectButton = ActionButton("重连") { [weak self] in self?.reconnectSelected() }
+        uploadButton = ActionButton("上传文件") { [weak self] in self?.selected?.requestUpload() }
+        let rename = ActionButton("重命名标签") { [weak self] in self?.renameSelected() }
+        shell.target = self; shell.action = #selector(toggleShell)
+        shell.toolTip = "人工确认当前输入位置。登录、JumpServer 菜单、vim 等状态不要启用。只影响快捷命令，不会自动判断远端身份。"
+        let toolbar = NSStackView(views: [new, manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename, shell])
+        toolbar.orientation = .horizontal; toolbar.spacing = 6
+        toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
+        groups.target = self; groups.action = #selector(groupChanged)
+        groups.widthAnchor.constraint(equalToConstant: 125).isActive = true
+        let editCommands = ActionButton("管理命令") { [weak self] in self?.onManageCommands?() }
+        let quickRow = NSStackView(views: [groups, quickBar, editCommands]); quickRow.spacing = 6
+        quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progress.isIndeterminate = false; progress.minValue = 0; progress.maxValue = 1
+        progress.style = .bar; progress.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        cancelButton = ActionButton("取消传输") { [weak self] in self?.selected?.cancelTransfer() }
+        let transferRow = NSStackView(views: [transferLabel, progress, cancelButton]); transferRow.spacing = 8
+        transferLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        composer.isRichText = false; composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
+        composer.isVerticallyResizable = true; composer.autoresizingMask = [.width]
+        let composeScroll = NSScrollView(); composeScroll.documentView = composer
+        composeScroll.hasVerticalScroller = true; composeScroll.borderType = .bezelBorder
+        composeScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        composeScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        sendButton = ActionButton("发送不回车") { [weak self] in self?.sendComposer(execute: false) }
+        executeButton = ActionButton("执行 ⏎") { [weak self] in self?.sendComposer(execute: true) }
+        let composeRow = NSStackView(views: [composeScroll, sendButton, executeButton]); composeRow.spacing = 6
+        let footer = NSStackView(views: [transferRow, quickRow, target, composeRow])
+        footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
+        footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
+        for row in [transferRow, quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
+        terminalContainer.wantsLayer = true; terminalContainer.layer?.backgroundColor = NSColor.black.cgColor
+        let views: [NSView] = [favoriteBar, toolbar, tabBar, terminalContainer, footer, status]
+        for view in views { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+        NSLayoutConstraint.activate([
+            favoriteBar.topAnchor.constraint(equalTo: content.topAnchor), favoriteBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), favoriteBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
+            tabBar.topAnchor.constraint(equalTo: toolbar.bottomAnchor), tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            terminalContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), terminalContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor), terminalContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            terminalContainer.bottomAnchor.constraint(equalTo: footer.topAnchor), terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor), footer.trailingAnchor.constraint(equalTo: content.trailingAnchor), footer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3),
+            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10), status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6)
+        ])
+    }
+    func reloadCatalog() {
+        let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
+            let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
+            button.toolTip = "\(profile.group) · \(profile.kind.title) · \(profile.username)@\(profile.host):\(profile.port)"
+            return button
+        }
+        favoriteBar.replace([label("★ 收藏", small: true)] + (favorites.isEmpty ? [label("通过连接管理添加收藏", small: true)] : favorites))
+        let previous = groups.titleOfSelectedItem
+        let all = ["全部命令"] + Array(Set(store.value.commands.map(\.group))).sorted()
+        groups.removeAllItems(); groups.addItems(withTitles: all)
+        if let previous, all.contains(previous) { groups.selectItem(withTitle: previous) }
+        renderCommands()
+    }
+    private func renderCommands() {
+        let group = groups.indexOfSelectedItem == 0 ? nil : groups.titleOfSelectedItem
+        let values = store.value.commands.filter { group == nil || $0.group == group }
+        let buttons: [NSView] = values.map { command in
+            let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
+            button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
+        }
+        quickBar.replace(buttons.isEmpty ? [label("点击“管理命令”添加底部按钮", small: true)] : buttons)
+    }
+    @objc private func groupChanged() { renderCommands() }
+    @objc private func toggleShell() {
+        guard let selected, !selected.isTransferring else { shell.state = .off; return }
+        selected.shellConfirmed = shell.state == .on; refreshStatus()
+    }
+    private func select(_ id: UUID) {
+        selectedID = id; stagedTarget = nil; stagedDanger = false; composer.string = ""
+        terminalContainer.subviews.forEach { $0.removeFromSuperview() }
+        if let selected {
+            selected.view.frame = terminalContainer.bounds; selected.view.autoresizingMask = [.width, .height]
+            terminalContainer.addSubview(selected.view); window?.makeFirstResponder(selected.terminal)
+        }
+        renderTabs(); refreshStatus()
+    }
+    private func renderTabs() {
+        var buttons: [NSView] = []
+        for (index, session) in sessions.enumerated() {
+            let button = ActionButton("\(session.isRunning ? "●" : "○") \(index + 1) \(session.displayName)") { [weak self] in self?.select(session.id) }
+            button.setButtonType(.toggle); button.state = session.id == selectedID ? .on : .off
+            button.toolTip = "\(session.profile.kind.title) · \(session.configuration.endpointLabel)\n标签 ID：\(session.id.uuidString)"
+            let close = ActionButton("×") { [weak self] in self?.closeTab(session.id) }; close.toolTip = "关闭此标签"
+            let row = NSStackView(views: [button, close]); row.spacing = 0; buttons.append(row)
+        }
+        buttons.append(ActionButton("＋") { [weak self] in self?.onManageConnections?() })
+        tabBar.replace(buttons)
+        if sessions.isEmpty {
+            terminalContainer.subviews.forEach { $0.removeFromSuperview() }
+            let hint = NSTextField(wrappingLabelWithString: "XShellMac\n\n从顶部收藏打开连接，或点击“新建连接”。\n\n同一入口可打开多个标签；⌘N 新建独立窗口。\n进入目标主机后拖拽文件上传，使用 sz 文件名下载。")
+            hint.textColor = .secondaryLabelColor; hint.font = .systemFont(ofSize: 16)
+            pin(hint, to: terminalContainer, inset: 30)
         }
     }
-
-    private func setFormEnabled(_ enabled: Bool) {
-        host.isEnabled = enabled; port.isEnabled = enabled; username.isEnabled = enabled
-        kind.isEnabled = enabled; keyButton.isEnabled = enabled
-        connectButton.isEnabled = enabled; disconnectButton.isEnabled = !enabled
+    private func refreshStatus() {
+        guard let s = selected else {
+            status.stringValue = "未连接 · 所有配置仅保存在本机"
+            target.stringValue = "仅当前会话"; composer.string = ""; stagedTarget = nil
+            [disconnectButton, reconnectButton, uploadButton, cancelButton, sendButton, executeButton].forEach { $0?.isEnabled = false }
+            shell.state = .off; shell.isEnabled = false; progress.doubleValue = 0; transferLabel.stringValue = "拖拽文件到终端上传；远端 sz 下载。"
+            window?.title = "XShellMac · 运维工作台"; return
+        }
+        let dimensions = s.terminal.terminalDimensions
+        status.stringValue = "\(s.configuration.endpointLabel)  |  \(s.statusText)  |  \(dimensions.cols)×\(dimensions.rows)  |  \(sessions.count) 个标签"
+        target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))  |  密码 / 验证码请直接在终端输入"
+        transferLabel.stringValue = s.transferText.isEmpty ? "拖拽文件到此终端上传；目标主机和当前目录以终端为准。" : s.transferText
+        transferLabel.toolTip = transferLabel.stringValue
+        progress.doubleValue = s.transferFraction; cancelButton.isEnabled = s.isTransferring
+        disconnectButton.isEnabled = s.isRunning && !s.isClosing
+        reconnectButton.isEnabled = !s.isRunning
+        uploadButton.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing
+        shell.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing; shell.state = s.shellConfirmed ? .on : .off
+        sendButton.isEnabled = s.canSendCommands; executeButton.isEnabled = s.canSendCommands
+        window?.title = "\(s.displayName) · XShellMac"
     }
-
-    @objc private func disconnect() {
-        guard hasRunningSession else { return }
-        let alert = NSAlert()
-        alert.messageText = "断开这个窗口的连接？"
-        alert.informativeText = "这不会断开其他窗口的连接。远端任务能否继续运行取决于服务器端的会话管理。"
-        alert.addButton(withTitle: "断开")
-        alert.addButton(withTitle: "取消")
-        if alert.runModal() == .alertFirstButtonReturn { stopSession() }
+    private func useCommand(_ command: QuickCommand) {
+        guard let s = selected, s.canSendCommands else { message("请先确认输入位置", "完成登录并进入目标主机 shell 后，勾选工具栏“已进入 Shell”。文件传输期间不能发送命令。"); return }
+        if command.mode == .preview {
+            composer.string = command.text; stagedTarget = s.id; stagedDanger = command.dangerous
+            window?.makeFirstResponder(composer)
+        } else { deliver(command.text, to: s.id, execute: command.mode == .execute, dangerous: command.dangerous) }
     }
-
-    func stopSession() { disconnectButton.isEnabled = false; session?.disconnect() }
-
+    private func sendComposer(execute: Bool) {
+        guard let s = selected, stagedTarget == nil || stagedTarget == s.id else { message("目标会话已变化", "请重新选择快捷命令。"); return }
+        deliver(composer.string, to: s.id, execute: execute, dangerous: stagedDanger)
+    }
+    private func deliver(_ text: String, to id: UUID, execute: Bool, dangerous: Bool) {
+        guard let s = sessions.first(where: { $0.id == id }), s.canSendCommands, selectedID == id else { return }
+        if dangerous && !confirm("向“\(s.displayName)”发送危险命令？", "\(s.configuration.endpointLabel)\n\n\(text.prefix(500))", accept: execute ? "确认执行" : "确认发送") { return }
+        guard selectedID == id, s.canSendCommands else { message("会话状态已变化，未发送"); return }
+        s.sendCommand(text, execute: execute)
+    }
+    func disconnectSelected() {
+        guard let s = selected, s.isRunning,
+              confirm("断开“\(s.displayName)”？", "只断开这个标签。若正在传输，部分文件将被清理，且不会恢复传输。", accept: "断开") else { return }
+        s.disconnect(); refreshStatus()
+    }
+    func reconnectSelected() {
+        guard let old = selected, !old.isRunning else { return }
+        let profile = old.profile
+        removeSession(old.id); open(profile)
+    }
+    func renameSelected() {
+        guard let s = selected else { return }
+        let input = NSTextField(string: s.displayName); input.frame.size = NSSize(width: 320, height: 24)
+        let alert = NSAlert(); alert.messageText = "重命名当前标签"; alert.informativeText = "只改变标签名称，不代表验证了最终资产身份。"; alert.accessoryView = input
+        alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, name.utf8.count <= 256, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+                s.displayName = name; renderTabs(); refreshStatus()
+            }
+        }
+    }
+    func closeSelected() { if let id = selectedID { closeTab(id) } else { window?.performClose(nil) } }
+    private func closeTab(_ id: UUID) {
+        guard let s = sessions.first(where: { $0.id == id }) else { return }
+        if s.isRunning {
+            guard confirm("关闭“\(s.displayName)”并断开？", "本标签的连接和传输会结束，其他标签不受影响。", accept: "关闭") else { return }
+            closingIDs.insert(id); s.disconnect()
+        } else { removeSession(id) }
+    }
+    private func removeSession(_ id: UUID) {
+        let index = sessions.firstIndex(where: { $0.id == id }) ?? 0
+        sessions.removeAll { $0.id == id }; runningState.removeValue(forKey: id)
+        if selectedID == id {
+            selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id
+            if let selectedID { select(selectedID) }
+        }
+        renderTabs(); refreshStatus()
+    }
+    func selectRelative(_ delta: Int) {
+        guard !sessions.isEmpty else { return }
+        let index = sessions.firstIndex(where: { $0.id == selectedID }) ?? 0
+        select(sessions[(index + delta + sessions.count) % sessions.count].id)
+    }
+    func stopSession() { sessions.forEach { $0.disconnect() } }
+    func windowDidBecomeKey(_ notification: Notification) { onFocused?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
         if closeAfterExit { return false }
-        let alert = NSAlert()
-        alert.messageText = "关闭窗口并断开连接？"
-        alert.informativeText = "当前窗口还有 SSH 进程，关闭前将断开它。"
-        alert.addButton(withTitle: "断开并关闭")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        closeAfterExit = true
-        stopSession()
-        return false // Wait for the child termination callback, retaining the session.
+        guard confirm("关闭此窗口的全部连接？", "此窗口的 \(sessions.count) 个标签将关闭；其他窗口不受影响。传输中的文件不会自动恢复。", accept: "断开并关闭") else { return false }
+        closeAfterExit = true; stopSession(); return false
     }
-
     func windowWillClose(_ notification: Notification) { onClosed?() }
 }

@@ -1,0 +1,42 @@
+name: Native macOS build and core tests
+on:
+  push:
+    branches: [main, work/v1-batch]
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Resources/**'
+      - 'scripts/**'
+      - '.github/workflows/native-build.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun swift --version
+      - name: Test, build and ad-hoc sign (no server connections)
+        run: bash scripts/build-and-run.sh --build-only
+      - name: Capture build evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-build-evidence
+          path: |
+            build/build.log
+            Package.resolved
+          retention-days: 7

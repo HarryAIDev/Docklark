@@ -2,9 +2,12 @@
 import PackageDescription
 
 var dependencies: [Package.Dependency] = []
-var products: [Product] = [.library(name: "SessionCore", targets: ["SessionCore"])]
+var products: [Product] = [.library(name: "SessionCore", targets: ["SessionCore"]),
+    .executable(name: "ZModemProbe", targets: ["ZModemProbe"])]
 var targets: [Target] = [
-    .target(name: "SessionCore"),
+    .target(name: "CSafeFiles", publicHeadersPath: "include"),
+    .target(name: "SessionCore", dependencies: ["CSafeFiles"]),
+    .executableTarget(name: "ZModemProbe", dependencies: ["SessionCore"]),
     .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore"])
 ]
 
