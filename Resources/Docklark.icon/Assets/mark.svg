@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 40 40" fill="none"><path d="m10 12 9 8-9 8m12-1h9" stroke="#d4ef87" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="m24 10 7 5-7 2" fill="#d4ef87"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 40 40">
+  <!-- Outline of the website's 3-unit round stroke: m10 12 9 8-9 8m12-1h9.
+       Native layer fill overrides must not close/fill the open chevron. -->
+  <path d="M10.996545758 10.878886022 L19.996545758 18.878886022 A1.5 1.5 0 0 1 19.996545758 21.121113978 L10.996545758 29.121113978 A1.5 1.5 0 0 1 9.003454242 26.878886022 L16.742201016 20 L9.003454242 13.121113978 A1.5 1.5 0 0 1 10.996545758 10.878886022 Z" fill="#d4ef87"/>
+  <path d="M22 25.5 H31 A1.5 1.5 0 0 1 31 28.5 H22 A1.5 1.5 0 0 1 22 25.5 Z" fill="#d4ef87"/>
+  <path d="M24 10 L31 15 L24 17 Z" fill="#d4ef87"/>
+</svg>

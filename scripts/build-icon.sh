@@ -1,6 +1,7 @@
 #!/bin/bash
 # Pin original website vector artwork in Git. No network fetch or third-party runtime dependency.
 set -euo pipefail
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 out="${1:?Usage: bash scripts/build-icon.sh OUTPUT.icns}"
 resources="$(dirname "$out")"
@@ -19,12 +20,23 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$work/Docklark.iconset" -o "$out"
 # Keep target-device and platform explicit for stand-alone SwiftPM app packaging.
+# mark.svg contains closed stroke outlines: native fill overrides cannot fill the > opening.
 /usr/bin/xcrun actool --compile "$resources" --platform macosx --target-device mac \
   --minimum-deployment-target 27.0 --app-icon Docklark \
   --output-partial-info-plist "$work/icon-info.plist" "$root/Resources/Docklark.icon"
 [[ -s "$resources/Assets.car" && -s "$out" ]]
 /usr/bin/plutil -lint "$work/icon-info.plist"
-mkdir -p "$root/build"
+mkdir -p "$root/build/ui"
 cp "$work/icon-info.plist" "$root/build/icon-info.plist"
 /usr/bin/xcrun assetutil --info "$resources/Assets.car" > "$root/build/icon-assets.json"
-printf 'Native icon catalog and light/dark Dock artwork generated.\n'
+# actool may replace the initial ICNS. Check the FINAL file used by Finder / the DMG,
+# alongside both runtime variants; checking only pre-actool PNGs misses export regressions.
+/usr/bin/xcrun swiftc "$root/Sources/XShellMac/BrandArtwork.swift" "$root/scripts/check-icon.swift" -o "$work/check-icon"
+"$work/check-icon" --self-test
+/usr/bin/iconutil -c iconset "$resources/Docklark.icns" -o "$work/compiled.iconset"
+"$work/check-icon" "$resources/Docklark-light.png" "$resources/Docklark-dark.png" \
+  "$work/compiled.iconset/icon_128x128.png" "$work/compiled.iconset/icon_256x256.png" \
+  "$work/compiled.iconset/icon_512x512.png" "$work/compiled.iconset/icon_512x512@2x.png"
+cp "$work/compiled.iconset/icon_256x256.png" "$root/build/ui/icon-native-default-256.png"
+cp "$work/compiled.iconset/icon_512x512@2x.png" "$root/build/ui/icon-native-default-1024.png"
+printf 'Native icon catalog and light/dark Dock artwork generated and silhouette-checked.\n'
