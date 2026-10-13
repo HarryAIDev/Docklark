@@ -147,7 +147,12 @@ final class SSHControlPathTests: XCTestCase {
         var address = try socketAddress(temporary)
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                // 显式指定模块，避免 macOS 测试类中的同名实例方法遮蔽 POSIX bind。
+                #if canImport(Darwin)
+                return Darwin.bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #else
+                return Glibc.bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #endif
             }
         }
         XCTAssertEqual(bound, 0, "bind errno \(errno)")
