@@ -3,6 +3,7 @@ import Darwin
 import SessionCore
 import SwiftTerm
 import CSafeFiles
+import OSLog
 
 /// A stable tab owns its local/remote PTYs, terminal and FIFO writer. Never route by focus.
 @MainActor
@@ -35,6 +36,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private(set) var endpointLabel: String
     private var askPassContext: SSHAskPassContext?
     private var transfer = ZModemTransfer()
+    private static let transferLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Docklark", category: "ZMODEM")
+    private(set) var transferDiagnostics: [ZTransferDiagnostic] = []
     private var timer: Timer?
     private var outgoing: [[UInt8]] = []
     private var queuedBytes = 0
@@ -104,6 +107,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         transfer.onEvent = { [weak self] event in
             guard let self, self.inputGeneration == ticket else { return }; self.handleTransfer(event)
         }
+        transfer.onDiagnostic = { [weak self] diagnostic in
+            guard let self, self.inputGeneration == ticket else { return }
+            self.transferDiagnostics.append(diagnostic)
+            if self.transferDiagnostics.count > 64 { self.transferDiagnostics.removeFirst() }
+            // Structured metadata only. Never enable LocalProcess's raw byte logging.
+            Self.transferLogger.notice("\(diagnostic.summary, privacy: .public)")
+        }
     }
     private func feed(_ bytes: [UInt8]) {
         terminal.feed(byteArray: bytes[...]); onOutputChanged?()
@@ -114,7 +124,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             // Cancel a partial escape and leave a dead application's alternate
             // screen/key modes, preserving the primary buffer and scrollback.
             terminal.feed(text: "\u{18}\u{1b}[?1047l\u{1b}[<999u\u{1b}[?2004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l")
-            terminal.softReset()
+            terminal.softReset(); terminal.navigationKeyPresses.removeAll()
         }
         state = next; disconnecting = next == .switching || next == .closing
         updateStatus(text)
@@ -185,7 +195,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             transition(.connecting, "正在连接 SSH…", newTarget: true)
             configureTransfer(); transferState = TransferPresentation(); destination = nil
             timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.transfer.tick() }
+                MainActor.assumeIsolated { self?.tickTransfer() }
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
             let args = control.connectionArguments(lastManualInvocation?.arguments ?? configuration.arguments, ticket: inputGeneration)
@@ -346,7 +356,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             accept: "确认并上传") else { return }
         guard canUpload, inputGeneration == ticket else { return }
         do {
+            let preparationStarted = ProcessInfo.processInfo.systemUptime
             let files = try urls.map { try UploadFile(url: $0) }
+            let preparationSeconds = ProcessInfo.processInfo.systemUptime - preparationStarted
+            Self.transferLogger.notice("code=prepare-files count=\(files.count) elapsed=\(preparationSeconds)s")
             try transfer.prepareUpload(files)
             rememberUploadFiles(urls, files: files)
             enqueue(Array("rz -E\r".utf8))
@@ -365,22 +378,34 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         transferState.consume(event, at: now)
         switch event {
         case let .started(upload):
-            destination = nil; lastProgressUpdate = 0
+            destination = nil; lastProgressUpdate = 0; transferDiagnostics.removeAll()
             if !upload { transferState.localDirectory = nil }
             publishTransfer()
         case .chooseUpload: selectFilesForRemoteRequest()
         case let .offer(offer): selectDestination(offer)
-        case let .progress(_, bytes, total):
+        case let .progress(_, bytes, total), let .sending(_, bytes, total):
             if transferState.upload {
                 if let url = transfer.currentUploadURL { transferState.localDirectory = url.deletingLastPathComponent() }
             }
             if now - lastProgressUpdate < 0.08 && bytes < total { return }
             lastProgressUpdate = now
-        case .completionNotice, .saved: break
+        case .fileStarted:
+            if let url = transfer.currentUploadURL { transferState.localDirectory = url.deletingLastPathComponent() }
+        case .stage, .retry, .completionNotice, .saved: break
         case .completed: destination = nil
         case .failed: disconnect()
         }
         publishTransfer(); onChanged?()
+    }
+    private func tickTransfer() {
+        transfer.tick()
+        guard transferState.isActive else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        transferState.tick(at: now)
+        // Update wait duration / stalled rate without needing another network packet.
+        if now - lastProgressUpdate >= 0.25 {
+            lastProgressUpdate = now; publishTransfer(); onChanged?()
+        }
     }
     private func publishTransfer() {
         guard transferState.phase != .idle else { return }

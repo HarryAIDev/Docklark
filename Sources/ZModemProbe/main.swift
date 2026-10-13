@@ -22,6 +22,7 @@ engine.onEvent = { event in
         do { try engine.acceptDownload(in: destination) }
         catch { engine.cancel(reason: error.localizedDescription) }
     case let .completed(files, skipped): diagnostic("DONE \(files) skipped=\(skipped)"); finished = true
+    case let .retry(_, offset, attempt): diagnostic("RETRY offset=\(offset) attempt=\(attempt)")
     case let .failed(error): diagnostic("FAIL \(error)"); failed = true; finished = true
     default: break
     }

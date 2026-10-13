@@ -23,21 +23,44 @@ public struct ZHeader: Equatable, Sendable {
     public init(type: UInt8, bytes: [UInt8], format: ZFormat) { self.type = type; self.bytes = bytes; self.format = format }
 }
 public enum ZParse<T> { case incomplete, invalid, value(T, used: Int) }
+/// No payload bytes are included in errors or diagnostics.
+public enum ZPacketError: String, Equatable, Sendable {
+    case crcMismatch, invalidEscape, invalidChecksumEncoding, packetTooLarge, cancelled
+    public var message: String {
+        switch self {
+        case .crcMismatch: return "数据包 CRC 校验不一致"
+        case .invalidEscape: return "数据包转义序列无效"
+        case .invalidChecksumEncoding: return "数据包 CRC 字段编码无效"
+        case .packetTooLarge: return "数据包超过 64 KiB 上限"
+        case .cancelled: return "远端取消了 ZMODEM 传输"
+        }
+    }
+}
+public enum ZPacketParse {
+    case incomplete
+    case invalid(ZPacketError)
+    case value(bytes: [UInt8], end: ZEnd, used: Int)
+}
 public enum ZCRC {
+    // Immutable lookup tables avoid eight polynomial steps per byte on the UI path.
+    private static let table16: [UInt16] = (0..<256).map { value in
+        var crc = UInt16(value) << 8
+        for _ in 0..<8 { crc = (crc & 0x8000 != 0) ? (crc &<< 1) ^ 0x1021 : crc &<< 1 }
+        return crc
+    }
+    private static let table32: [UInt32] = (0..<256).map { value in
+        var crc = UInt32(value)
+        for _ in 0..<8 { crc = (crc & 1 != 0) ? (crc >> 1) ^ 0xedb88320 : crc >> 1 }
+        return crc
+    }
     public static func crc16(_ bytes: [UInt8]) -> UInt16 {
         var crc: UInt16 = 0
-        for byte in bytes {
-            crc ^= UInt16(byte) << 8
-            for _ in 0..<8 { crc = (crc & 0x8000 != 0) ? (crc &<< 1) ^ 0x1021 : crc &<< 1 }
-        }
+        for byte in bytes { crc = (crc &<< 8) ^ table16[Int((crc >> 8) ^ UInt16(byte))] }
         return crc
     }
     public static func crc32(_ bytes: [UInt8]) -> UInt32 {
         var crc: UInt32 = 0xffffffff
-        for byte in bytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 { crc = (crc & 1 != 0) ? (crc >> 1) ^ 0xedb88320 : crc >> 1 }
-        }
+        for byte in bytes { crc = (crc >> 8) ^ table32[Int((crc ^ UInt32(byte)) & 0xff)] }
         return ~crc
     }
 }
@@ -83,6 +106,7 @@ public enum ZCodec {
             let b = input[i]; i += 1
             if isFlow(b) { continue }
             if b != 24 { out.append(b); continue }
+            while i < input.count && isFlow(input[i]) { i += 1 }
             guard i < input.count else { return .incomplete }
             let next = input[i]; i += 1
             if next == 108 { out.append(127) }
@@ -95,11 +119,20 @@ public enum ZCodec {
     public static func parseHeader(_ input: [UInt8]) -> ZParse<ZHeader> {
         guard !input.isEmpty else { return .incomplete }
         guard input[0] == 42 else { return .invalid }
-        var i = 0
-        while i < input.count && input[i] == 42 { i += 1; if i > 8 { return .invalid } }
-        guard i + 1 < input.count else { return .incomplete }
-        guard input[i] == 24, let format = ZFormat(rawValue: input[i + 1]) else { return .invalid }
-        i += 2
+        var i = 0, pads = 0
+        while i < input.count {
+            if isFlow(input[i]) { i += 1; continue }
+            guard input[i] == 42 else { break }
+            i += 1; pads += 1
+            if pads > 8 { return .invalid }
+        }
+        guard i < input.count else { return .incomplete }
+        guard input[i] == 24 else { return .invalid }
+        i += 1
+        while i < input.count && isFlow(input[i]) { i += 1 }
+        guard i < input.count else { return .incomplete }
+        guard let format = ZFormat(rawValue: input[i]) else { return .invalid }
+        i += 1
         let raw: [UInt8]
         if format == .hex {
             var digits: [UInt8] = []
@@ -113,9 +146,11 @@ public enum ZCodec {
                 else { return .invalid }
             }
             raw = stride(from: 0, to: 14, by: 2).map { digits[$0] << 4 | digits[$0 + 1] }
+            while i < input.count && isFlow(input[i]) { i += 1 }
             guard i < input.count else { return .incomplete }
             if input[i] & 0x7f == 13 {
                 i += 1
+                while i < input.count && isFlow(input[i]) { i += 1 }
                 guard i < input.count else { return .incomplete }
                 guard input[i] & 0x7f == 10 else { return .invalid }; i += 1
             } else if input[i] & 0x7f == 10 { i += 1 }
@@ -132,30 +167,51 @@ public enum ZCodec {
         guard Array(raw.dropFirst(5)) == crc(Array(raw.prefix(5)), format: format) else { return .invalid }
         return .value(ZHeader(type: raw[0], bytes: Array(raw[1..<5]), format: format), used: i)
     }
+    /// Compatibility wrapper for existing callers; the engine uses the detailed result.
     public static func parsePacket(_ input: [UInt8], format: ZFormat) -> ZParse<(bytes: [UInt8], end: ZEnd)> {
+        switch parsePacketDetailed(input, format: format) {
+        case .incomplete: return .incomplete
+        case .invalid: return .invalid
+        case let .value(bytes, end, used): return .value((bytes, end), used: used)
+        }
+    }
+    public static func parsePacketDetailed(_ input: [UInt8], format: ZFormat) -> ZPacketParse {
         var i = 0, out: [UInt8] = []
+        out.reserveCapacity(min(input.count, TransferLimits.packetBytes))
         while i < input.count {
             let b = input[i]; i += 1
             if isFlow(b) { continue }
             if b != 24 { out.append(b) }
             else {
+                let escapeStart = i - 1
+                while i < input.count && isFlow(input[i]) { i += 1 }
                 guard i < input.count else { return .incomplete }
                 let next = input[i]; i += 1
+                if next == 24 {
+                    let cans = input[escapeStart...].prefix(while: { $0 == 24 }).count
+                    if cans >= 5 { return .invalid(.cancelled) }
+                    if escapeStart + cans == input.count { return .incomplete }
+                    return .invalid(.invalidEscape)
+                }
                 if let end = ZEnd(rawValue: next) {
                     switch unescape(input, from: i, count: format == .binary32 ? 4 : 2) {
                     case .incomplete: return .incomplete
-                    case .invalid: return .invalid
+                    case .invalid:
+                        if input[i...].prefix(5).count == 5 && input[i...].prefix(5).allSatisfy({ $0 == 24 }) {
+                            return .invalid(.cancelled)
+                        }
+                        return .invalid(.invalidChecksumEncoding)
                     case let .value(checksum, used):
-                        guard checksum == crc(out + [next], format: format) else { return .invalid }
-                        return .value((out, end), used: i + used)
+                        guard checksum == crc(out + [next], format: format) else { return .invalid(.crcMismatch) }
+                        return .value(bytes: out, end: end, used: i + used)
                     }
                 }
                 if next == 108 { out.append(127) }
                 else if next == 109 { out.append(255) }
                 else if next & 0x60 == 0x40 { out.append(next ^ 0x40) }
-                else { return .invalid }
+                else { return .invalid(.invalidEscape) }
             }
-            if out.count > TransferLimits.packetBytes { return .invalid }
+            if out.count > TransferLimits.packetBytes { return .invalid(.packetTooLarge) }
         }
         return .incomplete
     }

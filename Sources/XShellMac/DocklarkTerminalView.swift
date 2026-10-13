@@ -21,6 +21,8 @@ final class DocklarkTerminalView: TerminalView {
     var approveMultilinePaste: ((String) -> Bool)?
     var onPasteText: ((String) -> Void)?
     private var localControlClick = false
+    var keyboardDefaults: UserDefaults = .standard
+    var navigationKeyPresses: [UInt16: UInt32] = [:]
     var colorSettings = TerminalColorSettings.shared { didSet { applyTerminalAppearance() } }
     var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { applyTerminalAppearance() } }
     var onAppearanceChanged: ((NSColor) -> Void)?
@@ -98,6 +100,7 @@ final class DocklarkTerminalView: TerminalView {
         menu.addItem(.separator())
         item("查找…", #selector(findAction), true, key: "f")
         item("上传文件到当前目录…", #selector(uploadAction), canUpload())
+        menu.addItem(.separator()); menu.addItem(makeKeyboardMenu())
         return menu
     }
     override func paste(_ sender: Any) {
@@ -126,7 +129,7 @@ final class DocklarkTerminalView: TerminalView {
             case "v": paste(self)
             case "f": findAction()
             case "r": reconnectAction()
-            default: return false
+            default: return routeTerminalKey(event)
             }
             return true
         }
@@ -154,23 +157,7 @@ final class DocklarkTerminalView: TerminalView {
             else { super.keyDown(with: event) }
             return true
         }
-        let character = event.charactersIgnoringModifiers?.unicodeScalars.first?.value
-        let home = event.keyCode == 115 || character == UInt32(NSHomeFunctionKey)
-        let end = event.keyCode == 119 || character == UInt32(NSEndFunctionKey)
-        guard (home || end), modifiers.isEmpty else { return false }
-        selectNone()
-        if keyboardEnhancementFlags.isEmpty {
-            if home { sendKeyHome() } else { sendKeyEnd() }
-        } else {
-            // macOS marks the dedicated navigation cluster as numericPad. It is
-            // not the application's numeric keypad (SS3 w/q when Vim uses DECKPAM).
-            let key = String(UnicodeScalar(home ? NSHomeFunctionKey : NSEndFunctionKey)!)
-            if let normalized = NSEvent.keyEvent(with: .keyDown, location: event.locationInWindow,
-                modifierFlags: event.modifierFlags.subtracting(.numericPad), timestamp: event.timestamp,
-                windowNumber: event.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
-                isARepeat: event.isARepeat, keyCode: home ? 115 : 119) { super.keyDown(with: normalized) }
-        }
-        return true
+        return routePhysicalTerminalKey(event)
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(paste(_:)) { return canPaste() }
@@ -191,6 +178,7 @@ final class DocklarkTerminalView: TerminalView {
 final class DocklarkWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, routeShortcut(event, isKeyWindow: isKeyWindow) { return }
+        if event.type == .keyUp, routeKeyRelease(event, isKeyWindow: isKeyWindow) { return }
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
            let root = contentView {
             var hit = root.hitTest(root.convert(event.locationInWindow, from: nil))
@@ -207,6 +195,11 @@ final class DocklarkWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if routeShortcut(event, isKeyWindow: isKeyWindow) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+    func routeKeyRelease(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
+        guard isKeyWindow, event.type == .keyUp,
+              let terminal = firstResponder as? DocklarkTerminalView else { return false }
+        return terminal.routePhysicalTerminalKey(event)
     }
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
     /// routing branches testable without requesting focus from a headless CI WindowServer.

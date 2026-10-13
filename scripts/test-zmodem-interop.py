@@ -15,7 +15,39 @@ PROBE = Path(os.environ.get("ZMODEM_PROBE", ROOT / ".build/debug/ZModemProbe"))
 LRZSZ = Path(os.environ.get("LRZSZ_BIN", "/usr/bin"))
 
 
-def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90):
+class CorruptOnePayloadByte:
+    """Corrupt known synthetic file data, never a header or an escape delimiter.
+
+    Match across arbitrary reads without withholding any bytes (withholding a CRC
+    while the sender waits for ACK would deadlock the relay).
+    """
+    pattern = b"ABCDEFGHIJKLMNOP"
+
+    def __init__(self):
+        self.seen = 0
+        self.matched = 0
+        self.changed = False
+
+    def __call__(self, data):
+        if self.changed:
+            return data
+        result = bytearray(data)
+        for i, byte in enumerate(data):
+            self.seen += 1
+            if self.seen < 20_000:
+                continue
+            if byte == self.pattern[self.matched]:
+                self.matched += 1
+            else:
+                self.matched = 1 if byte == self.pattern[0] else 0
+            if self.matched == len(self.pattern):
+                result[i] ^= 1
+                self.changed = True
+                break
+        return bytes(result)
+
+
+def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90, fault=None):
     procs = [subprocess.Popen(left_cmd, cwd=left_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, bufsize=0),
              subprocess.Popen(right_cmd, cwd=right_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -64,6 +96,8 @@ def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90):
                 elif kind == "err":
                     errors[i].extend(data[-4096:]); del errors[i][:-16384]
                 else:
+                    if fault is not None and i == 0:
+                        data = fault(data)
                     pending[1-i].extend(data)
                     traces[i].extend(data[:max(0, 1024-len(traces[i]))])
                     if len(pending[1-i]) > 1024 * 1024:
@@ -127,6 +161,24 @@ def main():
                 pump(*cmds, source, dest, timeout=240)
                 assert sha(large) == sha(dest/"large.bin")
                 print(f"PASS {direction}: {large_mib} MiB, SHA-256 identical", flush=True)
+        # Exercise recovery against an independent implementation, not just our own pair.
+        damaged = source / "fault.bin"
+        damaged.write_bytes(bytes(range(256)) * 8192)
+        for direction in ("upload", "download-crc32", "download-crc16"):
+            dest = base / (direction + "-recovery"); dest.mkdir()
+            if direction == "upload":
+                cmds = ([str(PROBE), "send", str(damaged)], [str(LRZSZ/"rz"), "-E"])
+                probe_index = 0
+            else:
+                options = ["-o"] if direction.endswith("crc16") else []
+                cmds = ([str(LRZSZ/"sz"), *options, "fault.bin"], [str(PROBE), "receive", str(dest)])
+                probe_index = 1
+            fault = CorruptOnePayloadByte()
+            errors = pump(*cmds, source, dest, timeout=120, fault=fault)
+            assert fault.changed, "fault injection did not reach file payload"
+            assert b"RETRY offset=" in errors[probe_index], errors
+            assert sha(damaged) == sha(dest / "fault.bin"), direction
+            print(f"PASS {direction}: injected payload corruption, retry observed, SHA-256 identical", flush=True)
         # Repeat uploads: remote rz -E must preserve existing files and rename new ones.
         dest = base / "collision"; dest.mkdir(); (dest/"single.bin").write_bytes(b"original")
         pump([str(PROBE), "send", str(source/"single.bin")], [str(LRZSZ/"rz"), "-E"], source, dest)

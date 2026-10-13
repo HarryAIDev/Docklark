@@ -1,0 +1,169 @@
+import AppKit
+import XCTest
+import SwiftTerm
+import SessionCore
+@testable import XShellMac
+
+@MainActor
+private final class RegressionInputSink: NSObject, TerminalViewDelegate {
+    var bytes: [UInt8] = []
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { bytes += data }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func clipboardRead(source: TerminalView) -> Data? { nil }
+    func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }
+    func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? { [] }
+    func kittyClipboardRead(source: TerminalView, location: KittyClipboardLocation, mimeType: String) -> KittyClipboardReadResult? { nil }
+    func kittyClipboardWrite(source: TerminalView, location: KittyClipboardLocation, content: KittyClipboardWriteContent) -> KittyClipboardWriteResult { .unsupported }
+    func kittyClipboardRequestPermission(source: TerminalView, request: KittyClipboardPermissionRequest) -> KittyClipboardPermissionResult { .deny }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+@MainActor
+final class TransferKeyboardRegressionTests: XCTestCase {
+    private func defaults() -> UserDefaults {
+        let suite = "Docklark.Regression.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+    private func key(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown) -> NSEvent {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+    }
+    private func function(_ scalar: Int, code: UInt16, flags: NSEvent.ModifierFlags = [.numericPad, .function], type: NSEvent.EventType = .keyDown) -> NSEvent {
+        key(String(UnicodeScalar(scalar)!), code: code, flags: flags, type: type)
+    }
+    private func setupTerminal() -> (DocklarkTerminalView, RegressionInputSink, DocklarkWindow) {
+        _ = NSApplication.shared
+        let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 400)), sink = RegressionInputSink()
+        terminal.keyboardDefaults = defaults(); terminal.terminalDelegate = sink
+        let window = DocklarkWindow(contentRect: terminal.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = terminal; window.makeFirstResponder(terminal)
+        return (terminal, sink, window)
+    }
+    func testDedicatedNavigationAndPCInsertHelpInVimModes() async throws {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        terminal.feed(text: "\u{1b}[?1h\u{1b}=")
+        try await Task.sleep(for: .milliseconds(80))
+        let cases: [(Int, UInt16, String)] = [
+            (NSHomeFunctionKey, 115, "\u{1b}OH"), (NSEndFunctionKey, 119, "\u{1b}OF"),
+            (NSInsertFunctionKey, 114, "\u{1b}[2~"), (NSHelpFunctionKey, 114, "\u{1b}[2~"),
+            (NSDeleteFunctionKey, 117, "\u{1b}[3~"), (NSPageUpFunctionKey, 116, "\u{1b}[5~"),
+            (NSPageDownFunctionKey, 121, "\u{1b}[6~")
+        ]
+        for (scalar, code, expected) in cases {
+            sink.bytes = []
+            XCTAssertTrue(window.routeShortcut(function(scalar, code: code), isKeyWindow: true))
+            XCTAssertEqual(sink.bytes, Array(expected.utf8), "code=\(code)")
+        }
+    }
+    func testModifiedNavigationKeepsModifiersInsteadOfBecomingKeypad() async throws {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        terminal.feed(text: "\u{1b}[?1h\u{1b}="); try await Task.sleep(for: .milliseconds(80))
+        for (flags, expected) in [(NSEvent.ModifierFlags.control, "\u{1b}[1;5H"), (.shift, "\u{1b}[1;2H"), ([.control, .shift], "\u{1b}[1;6H")] {
+            sink.bytes = []
+            XCTAssertTrue(window.routeShortcut(function(NSHomeFunctionKey, code: 115, flags: flags.union([.numericPad, .function])), isKeyWindow: true))
+            XCTAssertEqual(sink.bytes, Array(expected.utf8))
+        }
+    }
+    func testNumericKeypadDigitsOperatorsEnterAndApplicationOptOut() async throws {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        terminal.feed(text: "\u{1b}[?1h\u{1b}="); try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(terminal.keypadMode, .numeric)
+        let cases: [(String, UInt16)] = [("0",82),("1",83),("2",84),("3",85),("4",86),("5",87),
+            ("6",88),("7",89),("8",91),("9",92),(".",65),("+",69),("-",78),("*",67),("/",75),("=",81),("\u{03}",76)]
+        for (text, code) in cases {
+            XCTAssertTrue(window.routeShortcut(key(text, code: code, flags: .numericPad), isKeyWindow: true))
+        }
+        XCTAssertEqual(String(decoding: sink.bytes, as: UTF8.self), "0123456789.+-*/=\r")
+        terminal.keypadMode = .application; sink.bytes = []
+        let event = key("1", code: 83, flags: .numericPad)
+        XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true)); terminal.keyDown(with: event)
+        XCTAssertEqual(sink.bytes, Array("\u{1b}Oq".utf8))
+        XCTAssertEqual(terminal.makeKeyboardMenu().submenu?.items.last?.state, .on)
+        let second = DocklarkTerminalView(frame: .zero); second.keyboardDefaults = terminal.keyboardDefaults
+        XCTAssertEqual(second.keypadMode, .application)
+    }
+    func testKeypadPolicyDoesNotStealIMEHostShortcutsOrOtherControls() {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        let number = key("1", code: 83, flags: .numericPad)
+        XCTAssertFalse(window.routeShortcut(number, isKeyWindow: false))
+        for flags in [NSEvent.ModifierFlags.command, .control, .option] {
+            XCTAssertFalse(window.routeShortcut(key("1", code: 83, flags: flags.union(.numericPad)), isKeyWindow: true))
+        }
+        XCTAssertFalse(window.routeShortcut(key("1", code: 18, flags: .numericPad), isKeyWindow: true))
+        XCTAssertFalse(window.routeShortcut(function(NSHomeFunctionKey, code: 89), isKeyWindow: true)) // actual keypad, NumLock off
+        terminal.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(window.routeShortcut(number, isKeyWindow: true)); XCTAssertTrue(terminal.hasMarkedText())
+        terminal.unmarkText()
+        let editor = NSTextView(frame: .zero); terminal.addSubview(editor); window.makeFirstResponder(editor)
+        XCTAssertFalse(window.routeShortcut(number, isKeyWindow: true))
+        XCTAssertFalse(window.routeShortcut(function(NSInsertFunctionKey, code: 114), isKeyWindow: true))
+        XCTAssertTrue(sink.bytes.isEmpty)
+    }
+    func testEnhancedProtocolKeepsKeypadIdentityAndMatchesNormalizedReleases() async throws {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        let (reference, referenceSink, referenceWindow) = setupTerminal(); defer { referenceWindow.close() }
+        for view in [terminal, reference] { view.feed(text: "\u{1b}[>3u") }
+        try await Task.sleep(for: .milliseconds(80))
+        let number = key("1", code: 83, flags: .numericPad)
+        XCTAssertFalse(window.routeShortcut(number, isKeyWindow: true)); terminal.keyDown(with: number)
+        reference.keyDown(with: number); XCTAssertEqual(sink.bytes, referenceSink.bytes)
+        sink.bytes = []; referenceSink.bytes = []
+        let press = function(NSHomeFunctionKey, code: 123)
+        XCTAssertTrue(window.routeShortcut(press, isKeyWindow: true))
+        reference.keyDown(with: function(NSHomeFunctionKey, code: 123, flags: .function))
+        // Fn was released before the arrow: the physical release may now say Left.
+        XCTAssertTrue(window.routeKeyRelease(function(NSLeftArrowFunctionKey, code: 123, type: .keyUp), isKeyWindow: true))
+        reference.keyUp(with: function(NSHomeFunctionKey, code: 123, flags: .function, type: .keyUp))
+        XCTAssertEqual(sink.bytes, referenceSink.bytes)
+        XCTAssertTrue(terminal.navigationKeyPresses.isEmpty)
+    }
+    func testProgressAnimationTransitionReuseRecoveryAndConfirmation() async throws {
+        _ = NSApplication.shared
+        let defaults = defaults(); defaults.set(false, forKey: "Docklark.Transfer.AutoClose")
+        let controller = TransferWindowController(sessionName: { "回归测试 · 离线传输" }, defaults: defaults)
+        defer { controller.window?.close() }
+        var state = TransferPresentation()
+        state.consume(.started(upload: true), at: 0); controller.update(state)
+        XCTAssertTrue(controller.progress.isIndeterminate)
+        state.consume(.fileStarted(name: "test.tar.gz", size: 24_000_000), at: 1); controller.update(state)
+        XCTAssertFalse(controller.progress.isIndeterminate); XCTAssertEqual(controller.progress.doubleValue, 0)
+        state.consume(.sending(name: "test.tar.gz", bytes: 13_000_000, total: 24_000_000), at: 2)
+        state.consume(.progress(name: "test.tar.gz", bytes: 12_000_000, total: 24_000_000), at: 2)
+        for _ in 0..<10 { controller.update(state) }
+        XCTAssertFalse(controller.progress.isIndeterminate); XCTAssertEqual(controller.progress.doubleValue, 0.5)
+        XCTAssertEqual(controller.percentage.stringValue, "50.0%")
+        try await Task.sleep(for: .milliseconds(80))
+        try capture(controller.window, name: "transfer-confirmed-progress.png")
+        state.consume(.retry(reason: "CRC 校验不一致", offset: 12_000_000, attempt: 1), at: 3); controller.update(state)
+        XCTAssertFalse(controller.progress.isIndeterminate); XCTAssertEqual(controller.cancelButton.title, "取消传输")
+        state.consume(.stage(.confirmingFile), at: 4); controller.update(state)
+        XCTAssertTrue(controller.snapshot.isActive); XCTAssertFalse(controller.snapshot.mayAutoClose)
+        state.consume(.completed(files: 1, skipped: 0), at: 5); controller.update(state)
+        XCTAssertEqual(controller.progress.doubleValue, 1); XCTAssertEqual(controller.cancelButton.title, "关闭")
+        state.consume(.started(upload: true), at: 6); controller.update(state)
+        XCTAssertTrue(controller.progress.isIndeterminate)
+        state.consume(.fileStarted(name: "next", size: 100), at: 7); controller.update(state)
+        XCTAssertFalse(controller.progress.isIndeterminate); XCTAssertEqual(controller.progress.doubleValue, 0)
+    }
+    private func capture(_ window: NSWindow?, name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"],
+              let view = window?.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let url = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try data.write(to: url.appendingPathComponent(name))
+    }
+}
