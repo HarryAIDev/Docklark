@@ -56,7 +56,7 @@ bash scripts/build-icon.sh "$app/Contents/Resources/Docklark.icns"
 cp THIRD_PARTY.md "$app/Contents/Resources/ThirdPartyNotices/"
 shopt -s nullglob
 for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
-for checkout in "$root"/.build/checkouts/*; do
+for checkout in "$root"/.build/checkouts/* "$root"/Vendor/*; do
   [[ -d "$checkout" ]] || continue
   notices="$app/Contents/Resources/ThirdPartyNotices/$(basename "$checkout")"; mkdir -p "$notices"
   for license in "$checkout"/LICENSE* "$checkout"/COPYING* "$checkout"/NOTICE*; do

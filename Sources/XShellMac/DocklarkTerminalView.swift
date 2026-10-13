@@ -136,6 +136,20 @@ final class DocklarkTerminalView: TerminalView {
 /// NSWindow instead of patching/swizzling the dependency or installing global key hooks.
 @MainActor
 final class DocklarkWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+           let root = contentView {
+            var hit = root.hitTest(root.convert(event.locationInWindow, from: nil))
+            while let view = hit {
+                if let pane = (view as? SessionPaneView)?.controller {
+                    pane.workspace?.activatePane(pane.id); break
+                }
+                hit = view.superview
+            }
+        }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if routeShortcut(event, isKeyWindow: isKeyWindow) { return true }
         return super.performKeyEquivalent(with: event)

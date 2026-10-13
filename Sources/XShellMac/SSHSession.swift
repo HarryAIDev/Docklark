@@ -31,6 +31,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     private(set) var transferFraction: Double = 0
     var shellConfirmed = false
     var onChanged: (() -> Void)?
+    var onOutputChanged: (() -> Void)?
     var onFinished: (() -> Void)?
     var isTransferring: Bool { isRunning && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { isRunning && !disconnecting && !transfer.isBusy }
@@ -41,6 +42,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         self.profile = profile; configuration = try profile.configuration(); displayName = profile.name
         super.init()
         terminal.terminalDelegate = self
+        terminal.notifyUpdateChanges = true
         terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
         terminal.canUpload = { [weak self] in self?.canAcceptInput == true }
         terminal.canReconnect = { [weak self] in self?.isClosing == false }
@@ -54,7 +56,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         view.onFiles = { [weak self] urls in self?.requestUpload(urls: urls) }
         transfer.onTerminal = { [weak self] bytes in
             guard let self, !self.disconnecting else { return }
-            self.terminal.feed(byteArray: bytes[...])
+            self.terminal.feed(byteArray: bytes[...]); self.onOutputChanged?()
         }
         transfer.onWire = { [weak self] bytes in self?.enqueue(bytes) }
         transfer.onEvent = { [weak self] event in self?.handleTransfer(event) }
@@ -77,9 +79,10 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         ]
         if let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"], !socket.isEmpty { environment.append("SSH_AUTH_SOCK=\(socket)") }
         environment += askPassContext?.environment ?? []
-        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.transfer.tick() }
         }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
         child.startProcess(executable: configuration.executable, args: configuration.arguments, environment: environment)
     }
     func disconnect() {
@@ -234,7 +237,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         return winsize(ws_row: UInt16(clamping: max(1, size.rows)), ws_col: UInt16(clamping: max(1, size.cols)), ws_xpixel: 0, ws_ypixel: 0)
     }
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        var size = getWindowSize(); _ = process?.updateWindowSize(&size); onChanged?()
+        var size = getWindowSize(); _ = process?.updateWindowSize(&size); onChanged?(); onOutputChanged?()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
@@ -243,7 +246,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
-    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) { onOutputChanged?() }
     func bell(source: TerminalView) {}
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}

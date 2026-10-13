@@ -66,3 +66,26 @@ Linux 工作流使用 Swift 6.2.1 容器、Ubuntu 的独立 lrzsz 工具和本�
 - Developer ID 正式签名、公证、公开发布与跨 macOS 版本支持不在本次已通过范围。
 
 0.0.1 基础直连和 JumpServer-to-asset 的用户确认保留在 PROTOTYPE.md；不把历史确认套用于尚未在用户服务器验证的新传输模块。统一操作清单见 V1_ACCEPTANCE.md。
+
+## 2026-10-13：查找增强与标签拖拽分屏（本地增量验证）
+
+以下结果针对本轮工作区代码，不沿用上文历史 CI 结论。环境为 Apple Silicon、macOS 27、Xcode 27 / Swift 6.4。
+
+| 检查 | 结果 |
+| --- | --- |
+| `xcrun swift test --arch arm64` | 110 项 XCTest 通过：SessionCore 68 项、XShellMac 42 项；0 失败 |
+| Debug / Release `XShellMac` 构建 | 均成功；最终构建无新增编译警告 |
+| `bash scripts/test-version.sh` | 通过，包含未提交 Vendor 源码拒绝打包的回归 |
+| `bash scripts/test-build-cleanup.sh` | 通过，保留运行中副本和非生成目录的保护 |
+| `git diff --check` | 通过 |
+| 原生离线窗口交互 | 已检查输入不自动定位、回车定位、全部/当前匹配两种颜色、整个窗口检索计数、关闭保留高亮、标签绿色圆点、左右及嵌套上下分屏、分隔线调整、中央合并与空组收起、拖出独立窗口、浅深色外观 |
+
+新增 16 项回归：5 项纯布局测试及 11 项 AppKit 搜索/布局测试。覆盖超过 1000 个匹配、中文/emoji 软换行、快照失效、剪贴板与鼠标选区不变、颜色持久化与色域边界、普通查找窗口、实时输出刷新、各分屏搜索范围、原会话对象迁移、回调归属、取消/无效落点、最小尺寸、原生分隔线命中及比例保留。原有单实例重新打开等回归继续通过。
+
+原生交互使用隔离的 Debug 预览应用：不同 Bundle ID、临时 catalog、禁止启动 SSH。真实界面截图已在本轮交付对话展示。测试生成的 AppKit 位图缓存仍有 macOS 合成层局限，不替代真实窗口截图；单独的终端像素测试确认两种搜索背景确实被绘制。
+
+复现离线预览：在仓库根目录运行 `bash scripts/dev/preview-workspace.sh`，再打开输出的 `build/preview.noindex/Docklark Preview.app`。预览入口仅存在于 Debug 构建，不修改已安装应用或正式 catalog；退出时清理临时 catalog。
+
+待人工验收：真实 SSH / JumpServer 认证与运行中命令、ZMODEM 上传下载中迁移、实际多显示器与全屏空间之间拖拽、持续高速输出下的长期资源占用。本轮未连接用户服务器；本机没有独立 lrzsz 对端，因此没有重新运行互通脚本，历史互通结果不能代替本次端到端验收。
+
+本轮未生成安装 DMG，也未提交、安装或发布。正式打包仍需先提交全部构建输入，再执行 `bash scripts/build-and-run.sh --build-only`；不手动递增 VERSION。

@@ -13,10 +13,7 @@ var targets: [Target] = [
 
 // Linux is used ONLY for portable unit tests, not as an application target.
 #if os(macOS)
-dependencies.append(.package(
-    url: "https://github.com/migueldeicaza/SwiftTerm.git",
-    revision: "2dad6a1e516f755bed77cf9bbd09455062f54758" // v1.99.0 preview
-))
+dependencies.append(.package(path: "Vendor/SwiftTerm"))
 products.append(.executable(name: "XShellMac", targets: ["XShellMac"]))
 targets.append(.executableTarget(
     name: "XShellMac",

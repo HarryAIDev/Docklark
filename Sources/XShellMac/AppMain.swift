@@ -9,6 +9,11 @@ struct AppMain {
         if SSHAskPass.isInvocation { Darwin.exit(SSHAskPass.run()) }
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
+        #if DEBUG
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkOfflinePreview") as? Bool == true {
+            WorkspacePreview.run(application); return
+        }
+        #endif
         guard ApplicationStartup.prepare() else { return }
         let delegate = ApplicationDelegate()
         application.delegate = delegate
@@ -43,8 +48,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         if let error = store.loadError { message("未覆盖原配置", "\(error)\n配置处于只读保护状态。\n\(store.file.url.path)") }
     }
     private func workspace() -> SessionWindowController? { focused ?? controllers.first }
-    @objc private func newWindow(_ sender: Any?) {
-        guard !quitPending else { return }
+    @objc private func newWindow(_ sender: Any?) { _ = makeWindow() }
+    private func makeWindow() -> SessionWindowController? {
+        guard !quitPending else { return nil }
         let controller = SessionWindowController(store: store)
         controller.onClosed = { [weak self, weak controller] in
             guard let self else { return }
@@ -53,11 +59,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         controller.onFocused = { [weak self, weak controller] in self?.focused = controller }
         controller.onSessionChanged = { [weak self] in self?.finishQuitIfReady() }
+        controller.onCreateDetachedWindow = { [weak self] in self?.makeWindow() }
         controller.onNewWindow = { [weak self] in self?.newWindow(nil) }
         controller.onManageConnections = { [weak self] in self?.manageConnections(nil) }
         controller.onManageCommands = { [weak self] in self?.manageCommands(nil) }
         controllers.append(controller); focused = controller
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
+        return controller
     }
     @objc private func newConnection(_ sender: Any?) {
         if workspace() == nil { newWindow(nil) }; workspace()?.createConnection()

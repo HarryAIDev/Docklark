@@ -1,0 +1,28 @@
+#!/bin/bash
+# Build an isolated offline Debug app for native pointer/keyboard acceptance.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd -P)"
+cd "$root"
+xcrun swift build --arch arm64 --product XShellMac
+bin_dir="$(xcrun swift build --arch arm64 --show-bin-path)"
+app="$root/build/preview.noindex/Docklark Preview.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin_dir/XShellMac" "$app/Contents/MacOS/DocklarkPreview"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>DocklarkPreview</string>
+<key>CFBundleIdentifier</key><string>dev.harry.docklark.workspace-preview</string>
+<key>CFBundleName</key><string>Docklark Preview</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>DocklarkOfflinePreview</key><true/>
+</dict></plist>
+PLIST
+shopt -s nullglob
+for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
+/usr/bin/codesign --force --sign - "$app"
+printf '\nOffline preview: %s\n' "$app"
+printf 'Open this app in Finder. It uses a temporary catalog and does not start SSH.\n'

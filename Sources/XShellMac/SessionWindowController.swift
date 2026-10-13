@@ -4,91 +4,83 @@ import SessionCore
 @MainActor
 final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let store: CatalogStore
-    private(set) var sessions: [SSHSession] = []
-    private var selectedID: UUID?
+    private let allowsConnections: Bool
+    private(set) var layout = WorkspaceLayout()
+    private var storage: [UUID: SSHSession] = [:]
+    private(set) var panes: [UUID: SessionPaneController] = [:]
     private var closingIDs = Set<UUID>()
-    private var runningState: [UUID: Bool] = [:]
     private var reconnectingIDs = Set<UUID>()
-    private var searchController: TerminalSearchController?
-    private var closeAfterExit = false
+    private var runningState: [UUID: Bool] = [:]
+    private(set) var searchController: TerminalSearchController?
+    private(set) var closeAfterExit = false
+    private var isClosed = false
     private let favoriteBar = HorizontalBar()
-    private let tabBar = HorizontalBar(height: 34)
-    private let quickBar = HorizontalBar()
-    private let terminalContainer = TerminalBackgroundView(frame: .zero)
-    private let status = label("未连接", small: true)
-    private let target = label("仅当前会话", small: true)
-    private let transferLabel = label("拖拽文件到终端上传；远端 sz 下载。", small: true)
-    private let progress = NSProgressIndicator()
-    private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
+    let layoutContainer = NSView()
+    private let contentController = NSViewController()
+    private var layoutController: NSViewController?
     private let shell = NSButton(checkboxWithTitle: "已进入 Shell", target: nil, action: nil)
-    private var cancelButton: NSButton!
     private var disconnectButton: NSButton!
     private var reconnectButton: NSButton!
     private var uploadButton: NSButton!
-    private var sendButton: NSButton!
-    private var executeButton: NSButton!
-    private var stagedTarget: UUID?
-    private var stagedDanger = false
     var onNewWindow: (() -> Void)?
+    var onCreateDetachedWindow: (() -> SessionWindowController?)?
     var onManageConnections: (() -> Void)?
     var onManageCommands: (() -> Void)?
     var onClosed: (() -> Void)?
     var onFocused: (() -> Void)?
     var onSessionChanged: (() -> Void)?
-    var selected: SSHSession? { sessions.first { $0.id == selectedID } }
+    var sessions: [SSHSession] { layout.tabs.compactMap { storage[$0] } }
+    var selected: SSHSession? { layout.pane(layout.activePane)?.selected.flatMap { storage[$0] } }
     var hasRunningSession: Bool { sessions.contains { $0.isRunning } }
+    var acceptsSessionMoves: Bool { !isClosed && !closeAfterExit && window?.attachedSheet == nil && NSApp.modalWindow == nil }
 
-    init(store: CatalogStore) {
-        self.store = store
+    init(store: CatalogStore, allowsConnections: Bool = true) {
+        self.store = store; self.allowsConnections = allowsConnections
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Docklark · 运维工作台"; window.minSize = NSSize(width: 850, height: 500)
-        window.isReleasedWhenClosed = false; window.delegate = self
-        buildInterface(); reloadCatalog(); renderTabs(); refreshStatus(); window.center()
+        window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
+        contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+        window.contentViewController = contentController
+        buildInterface(); rebuildLayout(); reloadCatalog(); refreshAll(); window.center()
+        SessionMoveCoordinator.shared.register(self)
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
-    func createConnection() {
-        if let edit = editConnection(), store.upsert(edit) { open(edit.profile) }
-    }
+    func session(_ id: UUID) -> SSHSession? { storage[id] }
+    func createConnection() { if let edit = editConnection(), store.upsert(edit) { open(edit.profile) } }
     func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
         do {
             let next = try SSHSession(profile: profile)
-            next.ownerWindow = window
-            next.terminal.onReconnect = { [weak self, weak next] in if let id = next?.id { self?.reconnect(id) } }
-            next.terminal.onDisconnect = { [weak self, weak next] in if let id = next?.id { self?.disconnect(id) } }
-            next.terminal.onFind = { [weak self, weak next] in
-                guard let self, let next else { return }
-                self.activateSearchResult(next.id); self.showSearch()
-            }
-            next.onChanged = { [weak self, weak next] in
-                guard let self, let next, self.sessions.contains(where: { $0 === next }) else { return }
-                if self.runningState[next.id] != next.isRunning {
-                    self.runningState[next.id] = next.isRunning; self.renderTabs()
-                }
-                self.refreshStatus()
-            }
-            next.onFinished = { [weak self, weak next] in
-                guard let self, let next else { return }
-                if self.reconnectingIDs.remove(next.id) != nil, !self.closeAfterExit {
-                    let index = self.sessions.firstIndex(where: { $0.id == next.id })
-                    let name = next.displayName, profile = next.profile
-                    self.removeSession(next.id)
-                    self.open(profile, at: index)
-                    self.selected?.displayName = name
-                }
-                if self.closingIDs.remove(next.id) != nil { self.removeSession(next.id) }
-                self.renderTabs(); self.refreshStatus(); self.onSessionChanged?()
-                if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
-            }
-            if let insertionIndex, insertionIndex <= sessions.count { sessions.insert(next, at: insertionIndex) }
-            else { sessions.append(next) }
-            select(next.id)
-            if startImmediately { next.start() }
-            onSessionChanged?()
+            storage[next.id] = next; bind(next)
+            layout.insert(next.id, in: layout.activePane, at: insertionIndex)
+            refreshAll(); select(next.id)
+            if startImmediately && allowsConnections { next.start() }
+            searchController?.workspaceChanged(); onSessionChanged?()
         } catch { message("不能打开连接", error.localizedDescription) }
+    }
+    private func bind(_ session: SSHSession) {
+        session.ownerWindow = window
+        session.terminal.onReconnect = { [weak self, weak session] in if let id = session?.id { self?.reconnect(id) } }
+        session.terminal.onDisconnect = { [weak self, weak session] in if let id = session?.id { self?.disconnect(id) } }
+        session.terminal.onFind = { [weak self, weak session] in
+            guard let self, let session else { return }; self.activateSearchResult(session.id); self.showSearch()
+        }
+        session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
+        session.onChanged = { [weak self, weak session] in
+            guard let self, let session, self.storage[session.id] === session else { return }
+            if self.runningState[session.id] != session.isRunning {
+                self.runningState[session.id] = session.isRunning; self.refreshAll()
+            } else { self.refreshStatus() }
+        }
+        session.onFinished = { [weak self, weak session] in
+            guard let self, let session, self.storage[session.id] === session else { return }
+            if self.reconnectingIDs.remove(session.id) != nil, !self.closeAfterExit { self.replaceSession(session) }
+            if self.closingIDs.remove(session.id) != nil { self.removeSession(session.id) }
+            self.refreshAll(); self.onSessionChanged?()
+            if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
+        }
     }
     private func buildInterface() {
         guard let content = window?.contentView else { return }
@@ -100,164 +92,102 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         uploadButton = ActionButton("上传文件") { [weak self] in self?.selected?.requestUpload() }
         let rename = ActionButton("重命名标签") { [weak self] in self?.renameSelected() }
         shell.target = self; shell.action = #selector(toggleShell)
-        shell.toolTip = "人工确认当前输入位置。登录、JumpServer 菜单、vim 等状态不要启用。只影响快捷命令，不会自动判断远端身份。"
+        shell.toolTip = "只确认当前活动分屏的输入位置。登录、菜单、vim 等状态不要启用。"
         let toolbar = NSStackView(views: [new, manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename, shell])
-        toolbar.orientation = .horizontal; toolbar.spacing = 6
-        toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
-        groups.target = self; groups.action = #selector(groupChanged)
-        groups.widthAnchor.constraint(equalToConstant: 125).isActive = true
-        let editCommands = ActionButton("管理命令") { [weak self] in self?.onManageCommands?() }
-        let quickRow = NSStackView(views: [groups, quickBar, editCommands]); quickRow.spacing = 6
-        quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        progress.isIndeterminate = false; progress.minValue = 0; progress.maxValue = 1
-        progress.style = .bar; progress.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        cancelButton = ActionButton("取消传输") { [weak self] in self?.selected?.cancelTransfer() }
-        let transferRow = NSStackView(views: [transferLabel, progress, cancelButton]); transferRow.spacing = 8
-        transferLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        composer.isRichText = false; composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
-        composer.isVerticallyResizable = true; composer.autoresizingMask = [.width]
-        let composeScroll = NSScrollView(); composeScroll.documentView = composer
-        composeScroll.hasVerticalScroller = true; composeScroll.borderType = .bezelBorder
-        composeScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        composeScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        sendButton = ActionButton("发送不回车") { [weak self] in self?.sendComposer(execute: false) }
-        executeButton = ActionButton("执行 ⏎") { [weak self] in self?.sendComposer(execute: true) }
-        let composeRow = NSStackView(views: [composeScroll, sendButton, executeButton]); composeRow.spacing = 6
-        let footer = NSStackView(views: [transferRow, quickRow, target, composeRow])
-        footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
-        footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
-        for row in [transferRow, quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
-        let views: [NSView] = [favoriteBar, toolbar, tabBar, terminalContainer, footer, status]
-        for view in views { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+        toolbar.spacing = 6; toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
+        for view in [favoriteBar, toolbar, layoutContainer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
             favoriteBar.topAnchor.constraint(equalTo: content.topAnchor), favoriteBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), favoriteBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
-            tabBar.topAnchor.constraint(equalTo: toolbar.bottomAnchor), tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            terminalContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), terminalContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor), terminalContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            terminalContainer.bottomAnchor.constraint(equalTo: footer.topAnchor), terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
-            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor), footer.trailingAnchor.constraint(equalTo: content.trailingAnchor), footer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3),
-            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10), status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6)
+            layoutContainer.topAnchor.constraint(equalTo: toolbar.bottomAnchor), layoutContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            layoutContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor), layoutContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
+    }
+    func rebuildLayout() {
+        let ids = Set(layout.panes.map(\.id))
+        panes = panes.filter { ids.contains($0.key) }
+        for state in layout.panes where panes[state.id] == nil { panes[state.id] = SessionPaneController(id: state.id, workspace: self) }
+        // Native split controllers own their layout constraints and divider tracking.
+        // Reparent only controllers/views; SSHSession and PTY objects stay untouched.
+        layoutController?.removeFromParent()
+        for pane in panes.values { pane.removeFromParent(); pane.view.removeFromSuperview() }
+        layoutController = nil
+        layoutContainer.subviews.forEach { $0.removeFromSuperview() }
+        func build(_ node: WorkspaceNode) -> NSViewController {
+            switch node {
+            case .pane(let pane): return panes[pane.id]!
+            case .split(let id, let horizontal, let ratio, let first, let second):
+                let split = WorkspaceSplitController(horizontal: horizontal, ratio: ratio,
+                    first: build(first), second: build(second),
+                    firstMinimum: first.minimumSize, secondMinimum: second.minimumSize)
+                split.onRatioChanged = { [weak self] ratio in self?.layout.setRatio(ratio, for: id) }
+                return split
+            }
+        }
+        let root = build(layout.root); layoutController = root
+        contentController.addChild(root)
+        pin(root.view, to: layoutContainer)
+        let minimum = layout.root.minimumSize
+        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + 66))
+        refreshAll()
     }
     func reloadCatalog() {
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
             let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
-            button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"
-            return button
+            button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"; return button
         }
         favoriteBar.replace([label("★ 收藏", small: true)] + (favorites.isEmpty ? [label("通过连接管理添加收藏", small: true)] : favorites))
-        let previous = groups.titleOfSelectedItem
-        let all = ["全部命令"] + Array(Set(store.value.commands.map(\.group))).sorted()
-        groups.removeAllItems(); groups.addItems(withTitles: all)
-        if let previous, all.contains(previous) { groups.selectItem(withTitle: previous) }
-        renderCommands()
+        panes.values.forEach { $0.reloadCatalog() }
     }
-    private func renderCommands() {
-        let group = groups.indexOfSelectedItem == 0 ? nil : groups.titleOfSelectedItem
-        let values = store.value.commands.filter { group == nil || $0.group == group }
-        let buttons: [NSView] = values.map { command in
-            let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
-            button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
-        }
-        quickBar.replace(buttons.isEmpty ? [label("点击“管理命令”添加底部按钮", small: true)] : buttons)
+    func activatePane(_ id: UUID) { layout.activate(id); onFocused?(); refreshStatus(); searchController?.workspaceChanged() }
+    func select(_ id: UUID, focusTerminal: Bool = true) {
+        guard storage[id] != nil else { return }
+        let changed = selected?.id != id
+        layout.select(id); onFocused?(); refreshAll()
+        if focusTerminal { window?.makeFirstResponder(storage[id]?.terminal) }
+        if changed { searchController?.workspaceChanged() }
     }
-    @objc private func groupChanged() { renderCommands() }
-    @objc private func toggleShell() {
-        guard let selected, !selected.isTransferring else { shell.state = .off; return }
-        selected.shellConfirmed = shell.state == .on; refreshStatus()
-    }
-    private func select(_ id: UUID) {
-        selectedID = id; stagedTarget = nil; stagedDanger = false; composer.string = ""
-        terminalContainer.subviews.forEach { $0.removeFromSuperview() }
-        if let selected {
-            selected.view.frame = terminalContainer.bounds; selected.view.autoresizingMask = [.width, .height]
-            terminalContainer.addSubview(selected.view); window?.makeFirstResponder(selected.terminal)
-        }
-        renderTabs(); refreshStatus()
-    }
-    private func renderTabs() {
-        var buttons: [NSView] = []
-        for (index, session) in sessions.enumerated() {
-            let button = ActionButton("\(session.isRunning ? "●" : "○") \(index + 1) \(session.displayName)") { [weak self] in self?.select(session.id) }
-            button.setButtonType(.toggle); button.state = session.id == selectedID ? .on : .off
-            button.toolTip = "\(session.configuration.endpointLabel)\n标签 ID：\(session.id.uuidString)"
-            let close = ActionButton("×") { [weak self] in self?.closeTab(session.id) }; close.toolTip = "关闭此标签"
-            let row = NSStackView(views: [button, close]); row.spacing = 0; buttons.append(row)
-        }
-        buttons.append(ActionButton("＋") { [weak self] in self?.onManageConnections?() })
-        tabBar.replace(buttons)
-        if sessions.isEmpty {
-            terminalContainer.subviews.forEach { $0.removeFromSuperview() }
-            let hint = NSTextField(wrappingLabelWithString: "Docklark\n\n从顶部收藏打开连接，或点击“新建连接”。\n\n同一入口可打开多个标签；⌘N 新建独立窗口。\n进入目标主机后拖拽文件上传，使用 sz 文件名下载。")
-            hint.textColor = .secondaryLabelColor; hint.font = .systemFont(ofSize: 16)
-            pin(hint, to: terminalContainer, inset: 30)
-        }
-    }
+    private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus() }
     private func refreshStatus() {
-        guard let s = selected else {
-            status.stringValue = "未连接 · 所有配置仅保存在本机"
-            target.stringValue = "仅当前会话"; composer.string = ""; stagedTarget = nil
-            [disconnectButton, reconnectButton, uploadButton, cancelButton, sendButton, executeButton].forEach { $0?.isEnabled = false }
-            shell.state = .off; shell.isEnabled = false; progress.doubleValue = 0; transferLabel.stringValue = "拖拽文件到终端上传；远端 sz 下载。"
-            window?.title = "Docklark · 运维工作台"; return
-        }
-        let dimensions = s.terminal.terminalDimensions
-        status.stringValue = "\(s.configuration.endpointLabel)  |  \(s.statusText)  |  \(dimensions.cols)×\(dimensions.rows)  |  \(sessions.count) 个标签"
-        let authenticationNote = s.configuration.authentication == .password ? "SSH 密码 / 验证码通过图形提示确认" : "密码 / 验证码按终端提示输入"
-        target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))  |  \(authenticationNote)"
-        transferLabel.stringValue = s.transferText.isEmpty ? "拖拽文件到此终端上传；目标主机和当前目录以终端为准。" : s.transferText
-        transferLabel.toolTip = transferLabel.stringValue
-        progress.doubleValue = s.transferFraction; cancelButton.isEnabled = s.isTransferring
-        disconnectButton.isEnabled = s.isRunning && !s.isClosing
-        reconnectButton.isEnabled = !s.isClosing
-        uploadButton.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing
-        shell.isEnabled = s.isRunning && !s.isTransferring && !s.isClosing; shell.state = s.shellConfirmed ? .on : .off
-        sendButton.isEnabled = s.canSendCommands; executeButton.isEnabled = s.canSendCommands
-        window?.title = "\(s.displayName) · Docklark"
+        panes.values.forEach { $0.refreshStatus() }
+        let s = selected
+        disconnectButton.isEnabled = s?.isRunning == true && s?.isClosing == false
+        reconnectButton.isEnabled = s != nil && s?.isClosing == false
+        uploadButton.isEnabled = s?.canAcceptInput == true
+        shell.isEnabled = s?.canAcceptInput == true; shell.state = s?.shellConfirmed == true ? .on : .off
+        window?.title = s.map { "\($0.displayName) · Docklark" } ?? "Docklark · 运维工作台"
     }
-    private func useCommand(_ command: QuickCommand) {
-        guard let s = selected, s.canSendCommands else { message("请先确认输入位置", "完成登录并进入目标主机 shell 后，勾选工具栏“已进入 Shell”。文件传输期间不能发送命令。"); return }
-        if command.mode == .preview {
-            composer.string = command.text; stagedTarget = s.id; stagedDanger = command.dangerous
-            window?.makeFirstResponder(composer)
-        } else { deliver(command.text, to: s.id, execute: command.mode == .execute, dangerous: command.dangerous) }
-    }
-    private func sendComposer(execute: Bool) {
-        guard let s = selected, stagedTarget == nil || stagedTarget == s.id else { message("目标会话已变化", "请重新选择快捷命令。"); return }
-        deliver(composer.string, to: s.id, execute: execute, dangerous: stagedDanger)
-    }
-    private func deliver(_ text: String, to id: UUID, execute: Bool, dangerous: Bool) {
-        guard let s = sessions.first(where: { $0.id == id }), s.canSendCommands, selectedID == id else { return }
-        if dangerous && !confirm("向“\(s.displayName)”发送危险命令？", "\(s.configuration.endpointLabel)\n\n\(text.prefix(500))", accept: execute ? "确认执行" : "确认发送") { return }
-        guard selectedID == id, s.canSendCommands else { message("会话状态已变化，未发送"); return }
-        s.sendCommand(text, execute: execute)
+    @objc private func toggleShell() {
+        guard let selected, selected.canAcceptInput else { shell.state = .off; return }
+        selected.shellConfirmed = shell.state == .on; refreshStatus()
     }
     func showSearch() {
         if searchController == nil { searchController = TerminalSearchController(workspace: self) }
         searchController?.present(prefill: selected?.terminal.getSelection())
     }
-    func activateSearchResult(_ id: UUID) {
-        guard sessions.contains(where: { $0.id == id }) else { return }
-        if selectedID != id { select(id) }
-    }
-    func disconnectSelected() { if let id = selectedID { disconnect(id) } }
+    func activateSearchResult(_ id: UUID) { select(id, focusTerminal: false) }
+    func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
     private func disconnect(_ id: UUID) {
-        guard let s = sessions.first(where: { $0.id == id }), s.isRunning,
+        guard let s = storage[id], s.isRunning,
               confirm("断开“\(s.displayName)”？", "只断开这个标签。传输中的临时文件将清理。", accept: "断开") else { return }
         s.disconnect(); refreshStatus()
     }
-    func reconnectSelected() { if let id = selectedID { reconnect(id) } }
+    func reconnectSelected() { if let id = selected?.id { reconnect(id) } }
     private func reconnect(_ id: UUID) {
-        guard let old = sessions.first(where: { $0.id == id }), !old.isClosing else { return }
+        guard let old = storage[id], !old.isClosing else { return }
         if old.isRunning {
-            guard confirm("重新连接“\(old.displayName)”？", "将断开此标签并重新登录；正在进行的任务和传输不会自动恢复。其他标签不受影响。", accept: "重新连接") else { return }
+            guard confirm("重新连接“\(old.displayName)”？", "将断开此标签并重新登录；正在进行的任务和传输不会自动恢复。", accept: "重新连接") else { return }
             reconnectingIDs.insert(id); old.disconnect()
-        } else {
-            let index = sessions.firstIndex(where: { $0.id == id }), name = old.displayName
-            removeSession(id); open(old.profile, at: index); selected?.displayName = name
-            renderTabs(); refreshStatus()
-        }
+        } else { replaceSession(old) }
+    }
+    private func replaceSession(_ old: SSHSession) {
+        guard let pane = layout.containing(old.id), let index = pane.tabs.firstIndex(of: old.id) else { return }
+        do {
+            let next = try SSHSession(profile: old.profile); next.displayName = old.displayName
+            // Insert first so reconnecting a sole tab does not destroy its pane.
+            layout.insert(next.id, in: pane.id, at: index); storage[next.id] = next; bind(next)
+            removeSession(old.id); select(next.id); if allowsConnections { next.start() }
+        } catch { message("不能重新连接", error.localizedDescription) }
     }
     func renameSelected() {
         guard let s = selected else { return }
@@ -267,39 +197,177 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if alert.runModal() == .alertFirstButtonReturn {
             let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty, name.utf8.count <= 256, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
-                s.displayName = name; renderTabs(); refreshStatus()
+                s.displayName = name; refreshAll()
             }
         }
     }
-    func closeSelected() { if let id = selectedID { closeTab(id) } else { window?.performClose(nil) } }
-    private func closeTab(_ id: UUID) {
-        guard let s = sessions.first(where: { $0.id == id }) else { return }
+    func closeSelected() { if let id = selected?.id { closeTab(id) } else { window?.performClose(nil) } }
+    func closeTab(_ id: UUID) {
+        guard let s = storage[id] else { return }
         if s.isRunning {
             guard confirm("关闭“\(s.displayName)”并断开？", "本标签的连接和传输会结束，其他标签不受影响。", accept: "关闭") else { return }
             closingIDs.insert(id); s.disconnect()
         } else { removeSession(id) }
     }
     private func removeSession(_ id: UUID) {
-        let index = sessions.firstIndex(where: { $0.id == id }) ?? 0
-        sessions.removeAll { $0.id == id }; runningState.removeValue(forKey: id)
-        if selectedID == id {
-            selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id
-            if let selectedID { select(selectedID) }
-        }
-        renderTabs(); refreshStatus()
+        storage.removeValue(forKey: id)?.view.removeFromSuperview(); runningState.removeValue(forKey: id)
+        layout.remove(id); rebuildLayout(); searchController?.workspaceChanged()
     }
     func selectRelative(_ delta: Int) {
-        guard !sessions.isEmpty else { return }
-        let index = sessions.firstIndex(where: { $0.id == selectedID }) ?? 0
-        select(sessions[(index + delta + sessions.count) % sessions.count].id)
+        guard let pane = layout.pane(layout.activePane), !pane.tabs.isEmpty else { return }
+        let index = pane.tabs.firstIndex(of: pane.selected ?? UUID()) ?? 0
+        select(pane.tabs[(index + delta + pane.tabs.count) % pane.tabs.count])
+    }
+    func canMove(_ id: UUID) -> Bool {
+        acceptsSessionMoves && storage[id] != nil && storage[id]?.isClosing == false && !reconnectingIDs.contains(id) && !closingIDs.contains(id)
+    }
+    func applyMovedLayout(_ next: WorkspaceLayout, removing id: UUID? = nil, receiving session: SSHSession? = nil) {
+        if let id, let old = storage.removeValue(forKey: id) {
+            searchController?.sessionWillLeave(id)
+            old.terminal.clearSearchHighlights(); old.view.removeFromSuperview(); runningState.removeValue(forKey: id)
+            old.onChanged = nil; old.onFinished = nil; old.onOutputChanged = nil
+        }
+        if let session { storage[session.id] = session; bind(session) }
+        layout = next; rebuildLayout()
+        searchController?.workspaceChanged()
+    }
+    func completeMove(closeIfEmpty: Bool) {
+        onSessionChanged?()
+        if closeIfEmpty && sessions.isEmpty { window?.close() }
+        else if let selected { window?.makeFirstResponder(selected.terminal) }
     }
     func stopSession() { reconnectingIDs.removeAll(); sessions.forEach { $0.disconnect() } }
     func windowDidBecomeKey(_ notification: Notification) { onFocused?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
         if closeAfterExit { return false }
-        guard confirm("关闭此窗口的全部连接？", "此窗口的 \(sessions.count) 个标签将关闭；其他窗口不受影响。传输中的文件不会自动恢复。", accept: "断开并关闭") else { return false }
+        guard confirm("关闭此窗口的全部连接？", "此窗口的 \(sessions.count) 个标签将关闭；其他窗口不受影响。", accept: "断开并关闭") else { return false }
         closeAfterExit = true; stopSession(); return false
     }
-    func windowWillClose(_ notification: Notification) { searchController?.window?.close(); onClosed?() }
+    func windowWillClose(_ notification: Notification) {
+        isClosed = true; searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
+    }
+}
+
+@MainActor
+final class WorkspaceSplitController: NSSplitViewController {
+    private let initialRatio: Double
+    private var initializingPosition = true
+    private var dividerHandle: NSView?
+    var onRatioChanged: ((Double) -> Void)?
+    init(horizontal: Bool, ratio: Double, first: NSViewController, second: NSViewController,
+         firstMinimum: (width: Double, height: Double), secondMinimum: (width: Double, height: Double)) {
+        initialRatio = ratio
+        super.init(nibName: nil, bundle: nil)
+        splitView = WorkspaceSplitSurface()
+        splitView.isVertical = horizontal; splitView.dividerStyle = .thin
+        for (controller, minimum) in [(first, firstMinimum), (second, secondMinimum)] {
+            let item = NSSplitViewItem(viewController: controller)
+            item.minimumThickness = horizontal ? minimum.width : minimum.height
+            item.canCollapse = false
+            addSplitViewItem(item)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(dividerChanged),
+            name: NSSplitView.didResizeSubviewsNotification, object: splitView)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init") }
+    private var available: CGFloat { (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) - splitView.dividerThickness }
+    private func installDividerHandle() {
+        // Keep the thin visual divider, but give mouse/keyboard users a ten-point handle.
+        // Explicit hit testing also prevents terminal views from claiming its edge pixels.
+        splitView.arrangesAllSubviews = false
+        let handle = SplitDividerHandle(split: splitView)
+        handle.translatesAutoresizingMaskIntoConstraints = false; splitView.addSubview(handle)
+        dividerHandle = handle
+        let firstView = splitView.arrangedSubviews[0]
+        if splitView.isVertical {
+            NSLayoutConstraint.activate([
+                handle.centerXAnchor.constraint(equalTo: firstView.trailingAnchor, constant: 0.5),
+                handle.widthAnchor.constraint(equalToConstant: 10),
+                handle.topAnchor.constraint(equalTo: splitView.topAnchor), handle.bottomAnchor.constraint(equalTo: splitView.bottomAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                handle.centerYAnchor.constraint(equalTo: firstView.bottomAnchor, constant: 0.5),
+                handle.heightAnchor.constraint(equalToConstant: 10),
+                handle.leadingAnchor.constraint(equalTo: splitView.leadingAnchor), handle.trailingAnchor.constraint(equalTo: splitView.trailingAnchor)
+            ])
+        }
+    }
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard splitView.arrangedSubviews.count == 2 else { return }
+        if dividerHandle == nil { installDividerHandle() }
+        guard initializingPosition, view.window != nil,
+              available >= splitViewItems.reduce(0, { $0 + $1.minimumThickness }) else { return }
+        splitView.setPosition(available * initialRatio, ofDividerAt: 0)
+        initializingPosition = false; dividerChanged()
+    }
+    @objc private func dividerChanged() {
+        guard !initializingPosition, splitView.arrangedSubviews.count == 2, available > 0 else { return }
+        let first = splitView.arrangedSubviews[0].frame
+        onRatioChanged?((splitView.isVertical ? first.width : first.height) / available)
+    }
+}
+
+@MainActor
+final class WorkspaceSplitSurface: NSSplitView {
+    private var handle: SplitDividerHandle? { subviews.compactMap { $0 as? SplitDividerHandle }.first }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let handle, handle.frame.contains(convert(point, from: superview)) { return handle }
+        return super.hitTest(point)
+    }
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren() ?? []
+        return handle.map { children + [$0] } ?? children
+    }
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
+        let match: SplitDividerHandle? = MainActor.assumeIsolated {
+            guard let handle, handle.accessibilityFrame().contains(point) else { return nil }
+            return handle
+        }
+        return match ?? super.accessibilityHitTest(point)
+    }
+}
+
+@MainActor
+final class SplitDividerHandle: NSView {
+    private weak var split: NSSplitView?
+    init(split: NSSplitView) {
+        self.split = split; super.init(frame: .zero)
+        setAccessibilityElement(true); setAccessibilityRole(.splitter)
+        setAccessibilityLabel("调整分屏比例"); setAccessibilityEnabled(true)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(split:)") }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: split?.isVertical == true ? .resizeLeftRight : .resizeUpDown) }
+    override func mouseDown(with event: NSEvent) {
+        guard let split, let window, let first = split.arrangedSubviews.first else { return }
+        let original = split.isVertical ? first.frame.width : first.frame.height
+        window.makeFirstResponder(self)
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
+                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+            if next.type == .keyDown {
+                if next.keyCode == 53 { split.setPosition(original, ofDividerAt: 0); return }
+                continue
+            }
+            let point = split.convert(next.locationInWindow, from: nil)
+            split.setPosition(split.isVertical ? point.x : (split.isFlipped ? point.y : split.bounds.height - point.y), ofDividerAt: 0)
+            if next.type == .leftMouseUp { return }
+        }
+    }
+    override func keyDown(with event: NSEvent) {
+        guard let split, let first = split.arrangedSubviews.first else { return }
+        let delta: CGFloat
+        switch event.keyCode {
+        case 123: delta = split.isVertical ? -10 : 0
+        case 124: delta = split.isVertical ? 10 : 0
+        case 125: delta = split.isVertical ? 0 : 10
+        case 126: delta = split.isVertical ? 0 : -10
+        default: super.keyDown(with: event); return
+        }
+        split.setPosition((split.isVertical ? first.frame.width : first.frame.height) + delta, ofDividerAt: 0)
+    }
 }

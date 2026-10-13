@@ -52,6 +52,13 @@ commit 'empty commit'; [[ "$(bash "$repo/scripts/version.sh" --numeric)" == '0.2
 mkdir -p "$repo/Sources"; printf 'untracked code\n' > "$repo/Sources/test.swift"
 if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Dirty source unexpectedly accepted' >&2; exit 1; fi
 rm "$repo/Sources/test.swift"
+mkdir -p "$repo/Vendor/SwiftTerm"
+printf 'local dependency source\n' > "$repo/Vendor/SwiftTerm/search.swift"
+if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Untracked vendored source unexpectedly accepted' >&2; exit 1; fi
+git -C "$repo" add Vendor; commit 'vendor test source'
+printf 'changed dependency\n' >> "$repo/Vendor/SwiftTerm/search.swift"
+if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Modified vendored source unexpectedly accepted' >&2; exit 1; fi
+git -C "$repo" reset -q --hard HEAD~1
 printf 'locally changed bundled notices\n' > "$repo/THIRD_PARTY.md"
 if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Untracked bundled notices unexpectedly accepted' >&2; exit 1; fi
 rm "$repo/THIRD_PARTY.md"
