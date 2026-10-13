@@ -23,7 +23,7 @@ final class SessionBridge {
 
     init(executable: String) throws {
         self.executable = executable
-        directory = URL(fileURLWithPath: "/tmp/docklark-\(UUID().uuidString)", isDirectory: true)
+        directory = SSHControlPath.sessionDirectory()
         socketPath = directory.appendingPathComponent("control").path
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         listener = xs_bridge_listen(socketPath)

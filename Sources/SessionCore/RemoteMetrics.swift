@@ -49,7 +49,12 @@ public enum RemoteMetricsCommand {
         "sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     public static func masterOptions(socketPath: String) -> [String] {
-        ["-o", "ControlMaster=yes", "-o", "ControlPath=\(socketPath)", "-o", "ControlPersist=no"]
+        // Resource monitoring is optional: an invalid local socket must never
+        // prevent the primary SSH login or fall back to another control master.
+        guard SSHControlPath.isSafeForMultiplexing(socketPath) else {
+            return ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no"]
+        }
+        return ["-o", "ControlMaster=yes", "-o", "ControlPath=\(socketPath)", "-o", "ControlPersist=no"]
     }
 }
 
@@ -64,9 +69,7 @@ public struct RemoteMonitorTarget: Equatable, Sendable {
     public var endpointLabel: String { "\(username)@\(host):\(port)" }
     public init(generation: UUID, socketPath: String, host: String, port: Int, username: String) throws {
         let allowedHost = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")
-        let allowedPath = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-")
-        guard socketPath.hasPrefix("/tmp/docklark-"), socketPath.utf8.count < 100,
-              socketPath.unicodeScalars.allSatisfy(allowedPath.contains),
+        guard SSHControlPath.isSafeForMultiplexing(socketPath),
               !host.isEmpty, host.utf8.count <= 253, !host.hasPrefix("-"),
               host.unicodeScalars.allSatisfy(allowedHost.contains), (1...65535).contains(port),
               !username.isEmpty, username.utf8.count <= 256, !username.hasPrefix("-"),
