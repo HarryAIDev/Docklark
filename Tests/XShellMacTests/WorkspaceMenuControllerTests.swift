@@ -44,7 +44,7 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         }
     }
 
-    func testBothSurfacesHaveTheSameSectionsAndEntries() throws {
+    func testSystemAndScopedMenusUseTheSameCommands() throws {
         let f = try Fixture(); defer { f.dispose() }
         for section in WorkspaceMenuSection.allCases {
             let system = f.menus.makeMenu(section, scope: WorkspaceMenuScope(system: true))
@@ -86,25 +86,25 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         XCTAssertNil(f.menus.workspace(for: scope))
         XCTAssertFalse(f.menus.validateMenuItem(try f.item(.newTab, section: .tabs, scope: scope)))
     }
-    func testMenuRowIsInstalledOnceAndButtonsRejectFirstResponder() throws {
+    func testCompactToolbarIsInstalledOnceWithoutTitlebarMenuAndPreservesFocus() throws {
         let f = try Fixture(); defer { f.dispose() }
-        f.menus.installMenuRow(in: f.workspace); f.menus.installMenuRow(in: f.workspace)
-        let rows = f.workspace.window!.titlebarAccessoryViewControllers.compactMap { $0 as? WorkspaceMenuBarController }
-        XCTAssertEqual(rows.count, 1)
-        let row = try XCTUnwrap(rows.first)
-        XCTAssertEqual(row.layoutAttribute, .bottom); XCTAssertEqual(row.fullScreenMinHeight, 30)
-        func buttons(in view: NSView) -> [WorkspaceMenuButton] {
-            view.subviews.flatMap { child in
-                (child as? WorkspaceMenuButton).map { [$0] } ?? buttons(in: child)
-            }
+        f.menus.installMenuRow(in: f.workspace)
+        let first = try XCTUnwrap(f.workspace.commandToolbar)
+        f.menus.installMenuRow(in: f.workspace)
+        XCTAssertTrue(first === f.workspace.commandToolbar)
+        XCTAssertTrue(f.workspace.window!.titlebarAccessoryViewControllers.isEmpty)
+        XCTAssertEqual(f.workspace.commandToolbarHost.subviews.count, 1)
+        func buttons(in view: NSView) -> [NSButton] {
+            view.subviews.flatMap { child in (child as? NSButton).map { [$0] } ?? buttons(in: child) }
         }
-        let controls = buttons(in: row.view)
-        XCTAssertEqual(controls.count, 7)
+        let controls = buttons(in: first)
+        XCTAssertEqual(controls.count, WorkspaceToolbarDefinition.groups.flatMap { $0 }.count)
         XCTAssertTrue(controls.allSatisfy { !$0.acceptsFirstResponder })
+        XCTAssertTrue(controls.allSatisfy { $0.image != nil || $0 is NSPopUpButton })
     }
     func testSessionCommandsAreDisabledOnTheStartPage() throws {
         let f = try Fixture(); defer { f.dispose() }
-        for command in [WorkspaceMenuCommand.disconnect, .reconnect, .upload] {
+        for command in [WorkspaceMenuCommand.disconnect, .reconnect, .upload, .fileTransfer] {
             XCTAssertFalse(f.menus.validateMenuItem(try f.item(command, section: .file)))
         }
         XCTAssertTrue(f.menus.validateMenuItem(try f.item(.newTab, section: .tabs)))
@@ -154,5 +154,29 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         XCTAssertEqual(f.workspace.layout.tabs.count, 1)
         XCTAssertFalse(f.workspace.hasRunningSession)
     }
+    func testToolbarCannotDispatchToAnInactiveWorkspace() throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let scope = WorkspaceMenuScope(system: false, owner: f.workspace)
+        let item = f.menus.toolbarItem(.newTab, scope: scope)
+        f.active = nil
+        XCTAssertFalse(f.menus.toolbarEnabled(item, scope: scope))
+        f.menus.performToolbar(item, scope: scope)
+        XCTAssertEqual(f.workspace.layout.tabs.count, 1)
+        f.active = f.workspace.window; f.menus.performToolbar(item, scope: scope)
+        XCTAssertEqual(f.workspace.layout.tabs.count, 2)
+    }
+    func testSFTPRequiresAuthenticatedGenerationNotJustSavedProfile() throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let profile = try QuickConnectTarget("ssh://menu-test@127.0.0.1:22").profile()
+        f.workspace.open(profile, startImmediately: false)
+        XCTAssertNil(f.workspace.selected?.sftpEndpoint)
+        XCTAssertFalse(f.menus.validateMenuItem(try f.item(.fileTransfer, section: .file)))
+        let endpoint = try SFTPEndpoint(generation: UUID(), socketPath: "/tmp/docklark-test/m-test", host: "127.0.0.1", port: 22, username: "menu-test")
+        let browser = SFTPBrowserWindowController(session: try XCTUnwrap(f.workspace.selected), endpoint: endpoint)
+        defer { browser.window?.close() }
+        XCTAssertFalse(browser.isAvailable)
+        XCTAssertTrue(browser.window?.title.contains(endpoint.label) == true)
+    }
+
 }
 #endif

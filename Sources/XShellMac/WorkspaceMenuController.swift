@@ -15,6 +15,7 @@ final class WorkspaceCommandMenu: NSMenu {
     let contents: Contents
     let scope: WorkspaceMenuScope
     let pullDown: Bool
+    var toolbarSymbol: String?
     init(title: String, contents: Contents, scope: WorkspaceMenuScope, pullDown: Bool = false) {
         self.contents = contents; self.scope = scope; self.pullDown = pullDown
         super.init(title: title)
@@ -85,9 +86,30 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     }
 
     func installMenuRow(in workspace: SessionWindowController) {
-        guard let window = workspace.window,
-              !window.titlebarAccessoryViewControllers.contains(where: { $0 is WorkspaceMenuBarController }) else { return }
-        window.addTitlebarAccessoryViewController(WorkspaceMenuBarController(menus: self, workspace: workspace))
+        // Kept as the application installation entry point. No titlebar menu accessory remains.
+        workspace.installCommandToolbar(menus: self)
+    }
+
+    func toolbarMenu(_ kind: WorkspaceMenuSubmenu, scope: WorkspaceMenuScope, symbol: String) -> NSMenu {
+        let menu = WorkspaceCommandMenu(title: kind.title, contents: .submenu(kind), scope: scope, pullDown: true)
+        menu.toolbarSymbol = symbol; menu.delegate = self; populate(menu); return menu
+    }
+    func toolbarItem(_ command: WorkspaceMenuCommand, scope: WorkspaceMenuScope) -> NSMenuItem {
+        commandItem(command, scope: scope)
+    }
+    func toolbarEnabled(_ item: NSMenuItem, scope: WorkspaceMenuScope) -> Bool {
+        guard workspace(for: scope) != nil else { return false }
+        if item.target == nil, let action = item.action {
+            guard let target = NSApp.target(forAction: action, to: nil, from: item) else { return false }
+            if let validator = target as? NSMenuItemValidation { return validator.validateMenuItem(item) }
+            return true
+        }
+        return validateMenuItem(item)
+    }
+    func performToolbar(_ item: NSMenuItem, scope: WorkspaceMenuScope) {
+        guard toolbarEnabled(item, scope: scope) else { return }
+        if item.target == nil, let action = item.action { NSApp.sendAction(action, to: nil, from: item) }
+        else { performCommand(item) }
     }
 
     func makeMenu(_ section: WorkspaceMenuSection, scope: WorkspaceMenuScope, pullDown: Bool = false) -> WorkspaceCommandMenu {
@@ -99,7 +121,10 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     }
     private func populate(_ menu: WorkspaceCommandMenu) {
         menu.removeAllItems(); menu.autoenablesItems = true
-        if menu.pullDown { menu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "") }
+        if menu.pullDown {
+            let title = menu.addItem(withTitle: menu.toolbarSymbol == nil ? menu.title : "", action: nil, keyEquivalent: "")
+            if let symbol = menu.toolbarSymbol { title.image = NSImage(systemSymbolName: symbol, accessibilityDescription: menu.title) }
+        }
         switch menu.contents {
         case .section(let section):
             for entry in section.entries {
@@ -186,6 +211,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .disconnect: return session?.canDisconnect == true
         case .reconnect: return session != nil && session?.isClosing == false
         case .upload: return session?.canUpload == true
+        case .fileTransfer: return session?.sftpEndpoint != nil
         case .find: return workspace?.sessions.isEmpty == false
         case .clearSelection: return session?.terminal.selectionActive == true
         case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
@@ -235,6 +261,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .disconnect: workspace?.disconnectSelected()
         case .reconnect: workspace?.reconnectSelected()
         case .upload: session?.requestUpload()
+        case .fileTransfer: if let session { SFTPBrowserCoordinator.shared.open(session) }
         case .find: workspace?.showSearch()
         case .renameTab: workspace?.renameSelected()
         case .previousTab: workspace?.selectRelative(-1)

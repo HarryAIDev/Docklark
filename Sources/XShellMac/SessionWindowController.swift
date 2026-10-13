@@ -20,9 +20,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let layoutContainer = NSView()
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
-    private var disconnectButton: NSButton!
-    private var reconnectButton: NSButton!
-    private var uploadButton: NSButton!
+    let commandToolbarHost = NSView()
+    private(set) var commandToolbar: WorkspaceToolbarView?
     var onNewWindow: (() -> Void)?
     var onCreateDetachedWindow: (() -> SessionWindowController?)?
     var onManageConnections: (() -> Void)?
@@ -116,21 +115,20 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     private func buildInterface() {
         guard let content = window?.contentView else { return }
-        let manage = ActionButton("连接管理") { [weak self] in self?.onManageConnections?() }
-        let newWindow = ActionButton("新窗口") { [weak self] in self?.onNewWindow?() }
-        disconnectButton = ActionButton("断开") { [weak self] in self?.disconnectSelected() }
-        reconnectButton = ActionButton("重连") { [weak self] in self?.reconnectSelected() }
-        uploadButton = ActionButton("上传文件") { [weak self] in self?.selected?.requestUpload() }
-        let rename = ActionButton("重命名标签") { [weak self] in self?.renameSelected() }
-        let toolbar = NSStackView(views: [manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename])
-        toolbar.spacing = 6; toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
+        let toolbar = commandToolbarHost
+        toolbar.identifier = NSUserInterfaceItemIdentifier("Docklark.ToolbarHost")
         for view in [favoriteBar, toolbar, layoutContainer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
             favoriteBar.topAnchor.constraint(equalTo: content.topAnchor), favoriteBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), favoriteBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
+            toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
             layoutContainer.topAnchor.constraint(equalTo: toolbar.bottomAnchor), layoutContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             layoutContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor), layoutContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
+    }
+    func installCommandToolbar(menus: WorkspaceMenuController) {
+        guard commandToolbar == nil else { return }
+        let toolbar = WorkspaceToolbarView(menus: menus, workspace: self)
+        commandToolbar = toolbar; pin(toolbar, to: commandToolbarHost)
     }
     func rebuildLayout() {
         let ids = Set(layout.panes.map(\.id))
@@ -221,9 +219,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private func refreshStatus() {
         panes.values.forEach { $0.refreshStatus() }
         let s = selected
-        disconnectButton.isEnabled = s?.canDisconnect == true
-        reconnectButton.isEnabled = s != nil && s?.isClosing == false
-        uploadButton.isEnabled = s?.canUpload == true
+        commandToolbar?.refresh()
         window?.title = s.map { "\($0.displayName) · Docklark" } ?? "Docklark · 运维工作台"
     }
     func showSearch() {
@@ -316,7 +312,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }
-        isClosed = true; stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
+        commandToolbar?.stop(); isClosed = true; stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
     }
 }
 

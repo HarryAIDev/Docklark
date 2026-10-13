@@ -1,6 +1,6 @@
 import Foundation
 
-/// One command catalogue for the macOS menu bar and every workspace's menu row.
+/// One command catalogue for the macOS menu bar and compact workspace toolbar.
 /// This file deliberately has no AppKit dependency, so ordering and shortcuts can be tested offline.
 public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
     case file, edit, view, tools, tabs, window, help
@@ -19,7 +19,7 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
         switch self {
         case .file:
             [.command(.newConnection), .command(.connections), .submenu(.recents), .separator,
-             .command(.disconnect), .command(.reconnect), .separator, .command(.upload)]
+             .command(.disconnect), .command(.reconnect), .separator, .command(.fileTransfer), .command(.upload)]
         case .edit:
             [.command(.undo), .command(.redo), .separator, .command(.cut), .command(.copy),
              .command(.paste), .command(.selectAll), .command(.clearSelection), .separator, .command(.find)]
@@ -73,7 +73,7 @@ public struct WorkspaceMenuShortcut: Equatable, Hashable, Sendable {
 }
 
 public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
-    case newConnection, connections, disconnect, reconnect, upload
+    case newConnection, connections, disconnect, reconnect, upload, fileTransfer
     case undo, redo, cut, copy, paste, selectAll, clearSelection, find
     case opacity, largerFont, smallerFont, defaultFont, focusTerminal, focusComposer, alwaysOnTop, fullScreen
     case commands, configurationFolder
@@ -87,7 +87,8 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .connections: "连接管理…"
         case .disconnect: "断开当前连接…"
         case .reconnect: "重新连接…"
-        case .upload: "上传文件到当前目录…"
+        case .upload: "上传文件到当前目录（ZMODEM）…"
+        case .fileTransfer: "文件传输（SFTP）…"
         case .undo: "撤销"
         case .redo: "重做"
         case .cut: "剪切"
@@ -131,6 +132,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .connections: .init("o")
         case .reconnect: .init("r", [.control, .shift])
         case .upload: .init("u", [.command, .shift])
+        case .fileTransfer: .init("f", [.command, .shift])
         case .undo: .init("z")
         case .redo: .init("z", [.command, .shift])
         case .cut: .init("x")

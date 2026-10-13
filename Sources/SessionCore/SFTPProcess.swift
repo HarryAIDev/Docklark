@@ -1,0 +1,171 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+protocol SFTPTransport: AnyObject {
+    func send(_ payload: Data) throws
+    func receive() throws -> Data
+    func close()
+}
+
+func sftpCloseDescriptor(_ fd: Int32) {
+    guard fd >= 0 else { return }
+    #if canImport(Darwin)
+    _ = Darwin.close(fd)
+    #else
+    _ = Glibc.close(fd)
+    #endif
+}
+
+/// Blocking operations run on a worker, never AppKit's main actor. Nonblocking descriptors,
+/// bounded framing, stderr draining and monotonic per-message deadlines avoid pipe deadlocks.
+final class SFTPProcessTransport: SFTPTransport {
+    private let process = Process()
+    private let output = Pipe()
+    private let errors = Pipe()
+    private let cancellation: SFTPCancellation
+    private let timeout: TimeInterval
+    private var inputFD: Int32 = -1
+    private var errorEOF = false
+    private var errorBytes = Data()
+    private var closed = false
+
+    convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
+        try self.init(executable: URL(fileURLWithPath: "/usr/bin/ssh"), arguments: endpoint.arguments,
+                      cancellation: cancellation)
+    }
+    // Internal injection for deterministic pipe/timeout tests; the application always uses /usr/bin/ssh.
+    init(executable: URL, arguments: [String], cancellation: SFTPCancellation, timeout: TimeInterval = 20) throws {
+        self.cancellation = cancellation; self.timeout = max(0.1, min(timeout, 60))
+        try cancellation.check()
+        var sockets: [Int32] = [-1, -1]
+        #if canImport(Darwin)
+        let socketType = SOCK_STREAM
+        #else
+        let socketType = Int32(SOCK_STREAM.rawValue)
+        #endif
+        guard socketpair(AF_UNIX, socketType, 0, &sockets) == 0 else { throw SFTPError.local("无法创建传输通道") }
+        inputFD = sockets[0]
+        let childInput = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
+        defer { try? childInput.close() }
+        for fd in sockets { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        #if canImport(Darwin)
+        var enabled: Int32 = 1
+        guard setsockopt(inputFD, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            sftpCloseDescriptor(inputFD); inputFD = -1; throw SFTPError.local("无法保护传输通道")
+        }
+        #endif
+        process.executableURL = executable; process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        for key in Array(environment.keys) where key.hasPrefix("DOCKLARK_") || key.hasPrefix("SSH_ASKPASS") { environment.removeValue(forKey: key) }
+        environment["LC_ALL"] = "C"
+        process.environment = environment
+        process.standardInput = childInput; process.standardOutput = output; process.standardError = errors
+        do {
+            try process.run()
+            try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
+            for fd in [inputFD, output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor] {
+                let flags = fcntl(fd, F_GETFL)
+                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw SFTPError.local("无法设置传输通道") }
+            }
+        } catch {
+            close(); throw SFTPError.unavailable(SFTPPath.display(error.localizedDescription))
+        }
+    }
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private func check(_ deadline: TimeInterval) throws {
+        try cancellation.check()
+        guard !closed else { throw SFTPError.cancelled }
+        guard now < deadline else { throw SFTPError.timeout }
+    }
+    private func failure() -> SFTPError {
+        let text = SFTPPath.display(String(decoding: errorBytes, as: UTF8.self))
+        return .unavailable(text.isEmpty ? "服务器关闭了独立文件通道；请确认已启用 SFTP 和 SSH 连接复用。" : text)
+    }
+    private func drainErrors() {
+        guard !errorEOF else { return }
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        for _ in 0..<8 {
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                #if canImport(Darwin)
+                Darwin.read(errors.fileHandleForReading.fileDescriptor, raw.baseAddress!, raw.count)
+                #else
+                Glibc.read(errors.fileHandleForReading.fileDescriptor, raw.baseAddress!, raw.count)
+                #endif
+            }
+            if count <= 0 { if count == 0 { errorEOF = true }; return }
+            let kept = min(count, max(0, 8192 - errorBytes.count))
+            if kept > 0 { errorBytes.append(contentsOf: buffer.prefix(kept)) }
+        }
+    }
+    private func wait(_ fd: Int32, event: Int16, deadline: TimeInterval) throws {
+        while true {
+            try check(deadline)
+            var descriptors = [pollfd(fd: fd, events: event, revents: 0),
+                               pollfd(fd: errorEOF ? -1 : errors.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)]
+            let result = descriptors.withUnsafeMutableBufferPointer { poll($0.baseAddress, nfds_t($0.count), 100) }
+            if result < 0 { if errno == EINTR { continue }; throw failure() }
+            if descriptors[1].revents != 0 { drainErrors() }
+            if descriptors[0].revents & Int16(POLLNVAL) != 0 { throw failure() }
+            if descriptors[0].revents & (event | Int16(POLLHUP) | Int16(POLLERR)) != 0 { return }
+        }
+    }
+    func send(_ payload: Data) throws {
+        let framed = try SFTPWire.frame(payload), deadline = now + timeout
+        var offset = 0
+        while offset < framed.count {
+            try wait(inputFD, event: Int16(POLLOUT), deadline: deadline)
+            let count = framed.withUnsafeBytes { raw -> Int in
+                #if canImport(Darwin)
+                Darwin.send(inputFD, raw.baseAddress!.advanced(by: offset), raw.count - offset, 0)
+                #else
+                Glibc.send(inputFD, raw.baseAddress!.advanced(by: offset), raw.count - offset, Int32(MSG_NOSIGNAL))
+                #endif
+            }
+            if count < 0 { if errno == EINTR || errno == EAGAIN { continue }; drainErrors(); throw failure() }
+            guard count > 0 else { throw failure() }; offset += count
+        }
+    }
+    private func read(_ count: Int, deadline: TimeInterval) throws -> Data {
+        var result = Data(), buffer = [UInt8](repeating: 0, count: min(count, 16_384))
+        let fd = output.fileHandleForReading.fileDescriptor
+        while result.count < count {
+            try wait(fd, event: Int16(POLLIN), deadline: deadline)
+            let remaining = count - result.count
+            let received = buffer.withUnsafeMutableBytes { raw -> Int in
+                #if canImport(Darwin)
+                Darwin.read(fd, raw.baseAddress!, min(raw.count, remaining))
+                #else
+                Glibc.read(fd, raw.baseAddress!, min(raw.count, remaining))
+                #endif
+            }
+            if received < 0 { if errno == EINTR || errno == EAGAIN { continue }; throw failure() }
+            guard received > 0 else { drainErrors(); throw failure() }
+            result.append(contentsOf: buffer.prefix(received))
+        }
+        return result
+    }
+    func receive() throws -> Data {
+        let deadline = now + timeout
+        var header = SFTPReader(try read(4, deadline: deadline))
+        let count = Int(try header.uint32())
+        guard count > 0, count <= SFTPWire.maximumPacket else { throw SFTPError.invalidPacket }
+        return try read(count, deadline: deadline)
+    }
+    func close() {
+        guard !closed else { return }; closed = true
+        sftpCloseDescriptor(inputFD); inputFD = -1
+        try? output.fileHandleForReading.close(); try? errors.fileHandleForReading.close()
+        try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
+        if process.isRunning {
+            process.terminate()
+            for _ in 0..<30 { if !process.isRunning { break }; usleep(10_000) }
+            if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+        }
+    }
+    deinit { close() }
+}
