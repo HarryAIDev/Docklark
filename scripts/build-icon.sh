@@ -32,12 +32,10 @@ cp "$work/icon-info.plist" "$root/build/icon-info.plist"
 # actool may replace the initial ICNS. Check the FINAL file used by Finder / the DMG,
 # alongside both runtime variants; checking only pre-actool PNGs misses export regressions.
 /usr/bin/xcrun swiftc "$root/Sources/XShellMac/BrandArtwork.swift" "$root/scripts/check-icon.swift" -o "$work/check-icon"
-"$work/check-icon" --self-test
 /usr/bin/iconutil -c iconset "$resources/Docklark.icns" -o "$work/compiled.iconset"
-"$work/check-icon" "$resources/Docklark-light.png" "$resources/Docklark-dark.png"
 # Native actool exports may contain only 16@2x, 128 and 128@2x ICNS entries.
 # Larger/system appearances live in Assets.car. Do not invent missing ICNS filenames.
-native_checked=0
+native_images=()
 largest=0
 preview=""
 shopt -s nullglob
@@ -45,11 +43,13 @@ for image in "$work/compiled.iconset"/*.png; do
   pixels="$(/usr/bin/sips -g pixelWidth "$image" | /usr/bin/awk '/pixelWidth:/ {print $2}')"
   [[ "$pixels" =~ ^[0-9]+$ ]] || { echo "Cannot read icon size: $image" >&2; exit 1; }
   if [[ "$pixels" -ge 128 ]]; then
-    "$work/check-icon" "$image"
-    native_checked=$((native_checked + 1))
+    native_images+=("$image")
     if [[ "$pixels" -gt "$largest" ]]; then largest="$pixels"; preview="$image"; fi
   fi
 done
-[[ "$native_checked" -ge 1 && "$largest" -ge 256 ]] || { echo 'No sufficiently detailed native ICNS representation.' >&2; exit 1; }
+[[ "${#native_images[@]}" -ge 1 && "$largest" -ge 256 ]] || { echo 'No sufficiently detailed native ICNS representation.' >&2; exit 1; }
+# Keep diagnostic artwork even when a subsequent validation rejects the build.
 cp "$preview" "$root/build/ui/icon-native-default.png"
+"$work/check-icon" --self-test
+"$work/check-icon" "$resources/Docklark-light.png" "$resources/Docklark-dark.png" "${native_images[@]}"
 printf 'Native icon catalog and light/dark Dock artwork generated and silhouette-checked.\n'

@@ -92,13 +92,20 @@ private enum IconShapeCheck {
                 throw IconCheckError(message: "Cannot render canonical icon.")
             }
             try verify(cgImage, name: dark ? "canonical dark" : "canonical light")
-            // Regression fixture: an exporter incorrectly closes and fills the open path.
-            let foreground = dark ? NSColor(srgbRed: 20 / 255, green: 32 / 255, blue: 21 / 255, alpha: 1)
-                                  : NSColor(srgbRed: 212 / 255, green: 239 / 255, blue: 135 / 255, alpha: 1)
-            for y in 485...540 {
-                for x in 305...390 { bitmap.setColor(foreground, atX: x, y: y) }
+            // Build an independent bitmap: NSBitmapImageRep may retain a CGImage
+            // snapshot obtained before setColor, hiding subsequent mutations.
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let fixture = CGContext(data: nil, width: cgImage.width, height: cgImage.height,
+                      bitsPerComponent: 8, bytesPerRow: cgImage.width * 4, space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
+                throw IconCheckError(message: "Cannot create filled-chevron fixture context.")
             }
-            guard let broken = bitmap.cgImage else { throw IconCheckError(message: "Cannot create filled-chevron fixture.") }
+            fixture.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+            let foreground = dark ? CGColor(red: 20.0 / 255, green: 32.0 / 255, blue: 21.0 / 255, alpha: 1)
+                                  : CGColor(red: 212.0 / 255, green: 239.0 / 255, blue: 135.0 / 255, alpha: 1)
+            fixture.setFillColor(foreground)
+            fixture.fill(CGRect(x: 305, y: 485, width: 86, height: 56))
+            guard let broken = fixture.makeImage() else { throw IconCheckError(message: "Cannot create filled-chevron fixture.") }
             var rejected = false
             do { try verify(broken, name: "filled-chevron negative control") }
             catch { rejected = true }
