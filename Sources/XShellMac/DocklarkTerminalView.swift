@@ -18,9 +18,13 @@ final class DocklarkTerminalView: TerminalView {
     var approveMultilinePaste: ((String) -> Bool)?
     var onPasteText: ((String) -> Void)?
     private var localControlClick = false
+    var colorSettings = TerminalColorSettings.shared { didSet { applyTerminalAppearance() } }
+    var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { applyTerminalAppearance() } }
+    var onAppearanceChanged: ((NSColor) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)
         applyTerminalAppearance()
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -29,10 +33,14 @@ final class DocklarkTerminalView: TerminalView {
         applyTerminalAppearance()
     }
     func applyTerminalAppearance() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        nativeBackgroundColor = dark ? NSColor(calibratedWhite: 0.06, alpha: 1) : .white
+        let scheme = colorSchemeOverride ?? colorSettings.scheme
+        let dark = scheme == .dark || (scheme == .system && effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        nativeBackgroundColor = dark ? .black : .white
         nativeForegroundColor = dark ? NSColor(calibratedWhite: 0.92, alpha: 1) : NSColor(calibratedWhite: 0.1, alpha: 1)
+        caretColor = nativeForegroundColor; caretTextColor = nativeBackgroundColor
+        onAppearanceChanged?(nativeBackgroundColor)
     }
+    @objc private func terminalColorsChanged() { applyTerminalAppearance() }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) {
             localControlClick = true; showContextMenu(event); return

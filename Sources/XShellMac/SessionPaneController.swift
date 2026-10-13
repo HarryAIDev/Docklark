@@ -17,11 +17,11 @@ final class SessionPaneController: NSViewController {
     let terminalContainer = TerminalBackgroundView(frame: .zero)
     private let status = label("未连接", small: true)
     private let target = label("仅当前会话", small: true)
-    private let transferLabel = label("拖拽文件到终端上传；远端 sz 下载。", small: true)
-    private let progress = NSProgressIndicator()
     private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
     private let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
-    private var cancelButton: NSButton!
+    private var footer: NSStackView!
+    private var terminalWithFooter: NSLayoutConstraint!
+    private var terminalWithoutFooter: NSLayoutConstraint!
     private var sendButton: NSButton!
     private var executeButton: NSButton!
     private var stagedTarget: UUID?
@@ -41,11 +41,6 @@ final class SessionPaneController: NSViewController {
         let editCommands = ActionButton("管理命令") { [weak self] in self?.workspace?.onManageCommands?() }
         let quickRow = NSStackView(views: [groups, quickBar, editCommands]); quickRow.spacing = 6
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        progress.isIndeterminate = false; progress.minValue = 0; progress.maxValue = 1
-        progress.style = .bar; progress.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        cancelButton = ActionButton("取消传输") { [weak self] in self?.selected?.cancelTransfer() }
-        let transferRow = NSStackView(views: [transferLabel, progress, cancelButton]); transferRow.spacing = 8
-        transferLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         composer.minSize = .zero; composer.isRichText = false; composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
         composer.isVerticallyResizable = true; composer.autoresizingMask = [.width]
@@ -56,23 +51,24 @@ final class SessionPaneController: NSViewController {
         sendButton = ActionButton("发送不回车") { [weak self] in self?.sendComposer(execute: false) }
         executeButton = ActionButton("执行 ⏎") { [weak self] in self?.sendComposer(execute: true) }
         let composeRow = NSStackView(views: [composeScroll, sendButton, executeButton]); composeRow.spacing = 6
-        let footer = NSStackView(views: [transferRow, quickRow, target, composeRow])
+        let footer = NSStackView(views: [quickRow, target, composeRow]); self.footer = footer
         footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
-        for row in [transferRow, quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
+        for row in [quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
         target.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        transferLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let content = view
         for child in [tabBar, terminalContainer, footer, status] {
             child.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(child)
         }
+        terminalWithFooter = terminalContainer.bottomAnchor.constraint(equalTo: footer.topAnchor)
+        terminalWithoutFooter = terminalContainer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3)
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: content.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             terminalContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             terminalContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor), terminalContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            terminalContainer.bottomAnchor.constraint(equalTo: footer.topAnchor), terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            terminalWithFooter, terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor), footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3),
             target.widthAnchor.constraint(lessThanOrEqualTo: footer.widthAnchor, constant: -16),
@@ -106,38 +102,42 @@ final class SessionPaneController: NSViewController {
             if let selected {
                 selected.view.frame = terminalContainer.bounds; selected.view.autoresizingMask = [.width, .height]
                 terminalContainer.addSubview(selected.view)
-            } else {
-                let hint = NSTextField(wrappingLabelWithString: "Docklark\n\n从顶部收藏打开连接，或点击“新建连接”。\n拖动标签可分屏或移到独立窗口。")
-                hint.textColor = .secondaryLabelColor; pin(hint, to: terminalContainer, inset: 24)
+            } else if let tabID = state.selected, let home = workspace?.tab(tabID)?.home {
+                home.view.frame = terminalContainer.bounds; home.view.autoresizingMask = [.width, .height]
+                terminalContainer.addSubview(home.view)
             }
+        }
+        let isHome = selected == nil
+        footer.isHidden = isHome
+        if terminalWithFooter.isActive == isHome {
+            NSLayoutConstraint.deactivate([terminalWithFooter, terminalWithoutFooter])
+            (isHome ? terminalWithoutFooter : terminalWithFooter)?.isActive = true
         }
         var items: [NSView] = []; tabButtons = []
         for (index, tabID) in state.tabs.enumerated() {
-            guard let session = workspace?.session(tabID) else { continue }
-            let button = SessionTabButton(session: session, index: index, selected: tabID == state.selected, pane: self)
+            guard let tab = workspace?.tab(tabID) else { continue }
+            let button = SessionTabButton(tab: tab, index: index, selected: tabID == state.selected, pane: self)
             tabButtons.append(button)
             let close = ActionButton("×") { [weak self] in self?.workspace?.closeTab(tabID) }
             close.toolTip = "关闭此标签"
             let row = NSStackView(views: [button, close]); row.spacing = 0; items.append(row)
         }
         items.append(ActionButton("＋") { [weak self] in
-            guard let self else { return }; self.workspace?.activatePane(self.id); self.workspace?.onManageConnections?()
+            guard let self else { return }; self.workspace?.activatePane(self.id); self.workspace?.addHomeTab()
         })
         tabBar.replace(items); refreshStatus()
     }
     func refreshStatus() {
+        terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
         guard let s = selected else {
             status.stringValue = "未连接"; target.stringValue = "仅当前标签"
-            [cancelButton, sendButton, executeButton].forEach { $0?.isEnabled = false }
-            progress.doubleValue = 0; transferLabel.stringValue = "拖拽文件到终端上传；远端 sz 下载。"; return
+            status.toolTip = nil
+            [sendButton, executeButton].forEach { $0?.isEnabled = false }; return
         }
         let dimensions = s.terminal.terminalDimensions
         status.stringValue = "\(s.configuration.endpointLabel) | \(s.statusText) | \(dimensions.cols)×\(dimensions.rows)"
         status.toolTip = status.stringValue
         target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))"
-        transferLabel.stringValue = s.transferText.isEmpty ? "拖拽文件到此终端上传；目标以终端为准。" : s.transferText
-        transferLabel.toolTip = transferLabel.stringValue
-        progress.doubleValue = s.transferFraction; cancelButton.isEnabled = s.isTransferring
         sendButton.isEnabled = s.canSendCommands; executeButton.isEnabled = s.canSendCommands
     }
     private func useCommand(_ command: QuickCommand) {

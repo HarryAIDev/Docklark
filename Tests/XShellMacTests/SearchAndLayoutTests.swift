@@ -10,7 +10,7 @@ final class SearchAndLayoutTests: XCTestCase {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
-        let workspace = SessionWindowController(store: store)
+        let workspace = SessionWindowController(store: store, recents: RecentConnectionsStore(persists: false))
         addTeardownBlock { @MainActor in workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
         workspace.showWindow(nil); workspace.window?.contentView?.layoutSubtreeIfNeeded()
         return workspace

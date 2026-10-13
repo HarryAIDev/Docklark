@@ -89,3 +89,24 @@ Linux 工作流使用 Swift 6.2.1 容器、Ubuntu 的独立 lrzsz 工具和本�
 待人工验收：真实 SSH / JumpServer 认证与运行中命令、ZMODEM 上传下载中迁移、实际多显示器与全屏空间之间拖拽、持续高速输出下的长期资源占用。本轮未连接用户服务器；本机没有独立 lrzsz 对端，因此没有重新运行互通脚本，历史互通结果不能代替本次端到端验收。
 
 本轮未生成安装 DMG，也未提交、安装或发布。正式打包仍需先提交全部构建输入，再执行 `bash scripts/build-and-run.sh --build-only`；不手动递增 VERSION。
+
+## 2026-10-13：快速连接首页、独立终端配色与传输窗口
+
+本节是后续增量验证，保留上节搜索、分屏的既有实现。新增首页/SSH 标签内容区分、SSH 地址解析与最近记录、全局及连接配色、会话绑定的传输状态与独立窗口。ZMODEM 核心仅增加当前上传文件 URL 的只读访问器，供远端跳过文件后正确打开本地目录；没有修改线协议。
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| `xcrun swift build --arch arm64 --product XShellMac` | Debug 构建通过，无新增编译警告 |
+| `xcrun swift test --arch arm64` | 124 项 XCTest 通过：SessionCore 75 项、XShellMac 49 项；0 失败 |
+| 最终小幅修正后的针对性回归 | `--filter QuickStart` 共 14 项通过，覆盖关闭取消弹窗和超长临时连接名称 |
+| 独立 ZMODEM 互操作 | 本机 Debug ZModemProbe 与独立 lrzsz 0.13.1 对端；双向 5 文件批次、双向 100 MiB 文件 SHA-256 一致；远端与本地同名保护通过 |
+| 原生离线界面 | 已用真实窗口检查首页、⌘T 新标签、临时地址替换首页、浅色界面黑底终端、两个连接分别使用黑底/浅色、上传及下载窗口、关闭传输时拒绝/确认取消 |
+| 差异与脚本 | `git diff --check`、`bash -n scripts/dev/preview-workspace.sh` 通过 |
+
+新增回归覆盖 IPv6、缺少用户名、URI 内嵌密码/控制字符/命令拒绝、最近记录去重和 50 项上限、收藏补足、删除/改名、损坏 catalog 不清除历史、旧配置配色字段缺省、配色即时更新与终端对象/内容保留、首页跨窗口移动，以及传输速率按文件重置、空文件、取消/失败/断线/完成告警和自动关闭不触发取消。自动化使用临时 catalog、隔离的偏好存储及离线会话；未读取实际登录凭据。
+
+独立测试对端从 [lrzsz 官方发布页](https://ohse.de/uwe/software/lrzsz.html) 的 `lrzsz-0.13.1.tar.gz` 编译，源包 SHA-256 为 `112f91059fbd118e016d800c1a5c5a1702e965d8b9bfbda6015e44e20bfb93c9`。编译和测试工具位于 `/tmp/docklark-interop-peer`，没有安装进系统或随应用打包。本次互操作通过本机进程管道完成，没有连接用户服务器。
+
+复现新的离线界面预览：运行 `bash scripts/dev/preview-workspace.sh --home`，打开输出的 `build/preview.noindex/Docklark Preview.app`。预览菜单支持 ⌘T 新标签、⌘1 终端配色示例、⌘2 上传窗口、⌘3 下载窗口；传输数值为离线界面样本，不是真实传输。入口只在 Debug 预览包中启用，不修改正式配置、不启动 SSH。真实窗口截图已在交付对话展示；`test-artifacts/home-feature/` 中的 AppKit 缓存仍受透明区域和 Metal 合成层限制，不当作完整窗口截图。
+
+待真实环境验收：临时连接的 OpenSSH 图形认证、实际 JumpServer 登录；真实上传/下载触发的选择面板、取消后断线、后台多会话与跨窗口移动、断网及睡眠唤醒。协议互操作和离线窗口检查不代替这些验收。本轮没有生成 DMG、修改版本、提交、安装或发布。

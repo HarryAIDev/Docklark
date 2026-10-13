@@ -5,16 +5,16 @@ import SessionCore
 final class SessionTabButton: NSButton {
     let sessionID: UUID
     weak var pane: SessionPaneController?
-    init(session: SSHSession, index: Int, selected: Bool, pane: SessionPaneController) {
-        sessionID = session.id; self.pane = pane
+    init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
+        sessionID = tab.id; self.pane = pane
         super.init(frame: .zero)
-        title = "\(session.isRunning ? "●" : "○") \(index + 1) \(session.displayName)"
+        title = "\(tab.session?.isRunning == true ? "●" : "○") \(index + 1) \(tab.session?.displayName ?? "新标签")"
         font = .systemFont(ofSize: 12); bezelStyle = .rounded; setButtonType(.toggle)
         state = selected ? .on : .off; target = self; action = #selector(selectTab)
         let text = NSMutableAttributedString(string: title, attributes: [.font: font!, .foregroundColor: NSColor.labelColor])
         text.addAttribute(.foregroundColor, value: selected ? NSColor.systemGreen : NSColor.secondaryLabelColor, range: NSRange(location: 0, length: 1))
         attributedTitle = text; attributedAlternateTitle = text
-        toolTip = "\(session.configuration.endpointLabel)\n拖动标签可排序、分屏或移到独立窗口。\n标签 ID：\(session.id)"
+        toolTip = "\(tab.session?.configuration.endpointLabel ?? "快速连接")\n拖动标签可排序、分屏或移到独立窗口。\n标签 ID：\(tab.id)"
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     @objc private func selectTab() { pane?.workspace?.select(sessionID) }
@@ -116,7 +116,7 @@ final class SessionMoveCoordinator {
     @discardableResult
     func move(_ id: UUID, from source: SessionWindowController, to target: SessionWindowController,
               pane: UUID, index: Int? = nil, edge: PaneEdge? = nil) -> Bool {
-        guard canDrop(id, from: source, to: target, pane: pane, edge: edge), let session = source.session(id) else { return false }
+        guard canDrop(id, from: source, to: target, pane: pane, edge: edge), let entry = source.tab(id) else { return false }
         if source === target {
             var layout = source.layout
             guard layout.move(id, to: pane, at: index, edge: edge) else { return false }
@@ -127,7 +127,7 @@ final class SessionMoveCoordinator {
             from.remove(id)
             // Commit on MainActor without yielding; callbacks are rebound before another event can run.
             source.applyMovedLayout(from, removing: id)
-            target.applyMovedLayout(to, receiving: session)
+            target.applyMovedLayout(to, receiving: entry)
             target.completeMove(closeIfEmpty: false); source.completeMove(closeIfEmpty: true)
         }
         target.window?.makeKeyAndOrderFront(nil); return true

@@ -4,9 +4,10 @@ import SessionCore
 @MainActor
 final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let store: CatalogStore
+    let recents: RecentConnectionsStore
     private let allowsConnections: Bool
     private(set) var layout = WorkspaceLayout()
-    private var storage: [UUID: SSHSession] = [:]
+    private var storage: [UUID: WorkspaceTabContent] = [:]
     private(set) var panes: [UUID: SessionPaneController] = [:]
     private var closingIDs = Set<UUID>()
     private var reconnectingIDs = Set<UUID>()
@@ -29,13 +30,14 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     var onClosed: (() -> Void)?
     var onFocused: (() -> Void)?
     var onSessionChanged: (() -> Void)?
-    var sessions: [SSHSession] { layout.tabs.compactMap { storage[$0] } }
-    var selected: SSHSession? { layout.pane(layout.activePane)?.selected.flatMap { storage[$0] } }
+    var sessions: [SSHSession] { layout.tabs.compactMap { storage[$0]?.session } }
+    var selectedTabID: UUID? { layout.pane(layout.activePane)?.selected }
+    var selected: SSHSession? { selectedTabID.flatMap { storage[$0]?.session } }
     var hasRunningSession: Bool { sessions.contains { $0.isRunning } }
     var acceptsSessionMoves: Bool { !isClosed && !closeAfterExit && window?.attachedSheet == nil && NSApp.modalWindow == nil }
 
-    init(store: CatalogStore, allowsConnections: Bool = true) {
-        self.store = store; self.allowsConnections = allowsConnections
+    init(store: CatalogStore, allowsConnections: Bool = true, recents: RecentConnectionsStore = .shared, showsStartPage: Bool = true) {
+        self.store = store; self.allowsConnections = allowsConnections; self.recents = recents
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
@@ -43,25 +45,48 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
         window.contentViewController = contentController
-        buildInterface(); rebuildLayout(); reloadCatalog(); refreshAll(); window.center()
+        buildInterface()
+        if showsStartPage { insertHome() }
+        rebuildLayout(); reloadCatalog(); refreshAll(); window.center()
+        window.initialFirstResponder = selectedTabID.flatMap { storage[$0]?.home?.addressField }
         SessionMoveCoordinator.shared.register(self)
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
-    func session(_ id: UUID) -> SSHSession? { storage[id] }
+    func session(_ id: UUID) -> SSHSession? { storage[id]?.session }
+    func tab(_ id: UUID) -> WorkspaceTabContent? { storage[id] }
+    private func insertHome() {
+        let home = QuickStartController(workspace: self)
+        storage[home.id] = .home(home); layout.insert(home.id, in: layout.activePane)
+    }
+    func addHomeTab() {
+        guard !closeAfterExit, !isClosed else { return }
+        insertHome(); refreshAll(); focusSelected(); searchController?.workspaceChanged()
+    }
+    func focusSelected() {
+        if let selected { window?.makeFirstResponder(selected.terminal) }
+        else if let id = selectedTabID { storage[id]?.home?.focus() }
+    }
     func createConnection() { if let edit = editConnection(), store.upsert(edit) { open(edit.profile) } }
     func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
         do {
             let next = try SSHSession(profile: profile)
-            storage[next.id] = next; bind(next)
-            layout.insert(next.id, in: layout.activePane, at: insertionIndex)
+            let homeID = insertionIndex == nil ? selectedTabID.flatMap { storage[$0]?.home?.id } : nil
+            let index = insertionIndex ?? homeID.flatMap { layout.pane(layout.activePane)?.tabs.firstIndex(of: $0) }
+            storage[next.id] = .ssh(next); bind(next)
+            layout.insert(next.id, in: layout.activePane, at: index)
+            if let homeID { storage.removeValue(forKey: homeID); layout.remove(homeID) }
             refreshAll(); select(next.id)
-            if startImmediately && allowsConnections { next.start() }
+            if startImmediately && allowsConnections {
+                recents.record(profile, catalog: store.value); next.start()
+            }
             searchController?.workspaceChanged(); onSessionChanged?()
         } catch { message("不能打开连接", error.localizedDescription) }
     }
     private func bind(_ session: SSHSession) {
         session.ownerWindow = window
+        let currentProfile = store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
+        session.terminal.colorSchemeOverride = currentProfile.terminalColorScheme
         session.terminal.onReconnect = { [weak self, weak session] in if let id = session?.id { self?.reconnect(id) } }
         session.terminal.onDisconnect = { [weak self, weak session] in if let id = session?.id { self?.disconnect(id) } }
         session.terminal.onFind = { [weak self, weak session] in
@@ -69,13 +94,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         }
         session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
         session.onChanged = { [weak self, weak session] in
-            guard let self, let session, self.storage[session.id] === session else { return }
+            guard let self, let session, self.storage[session.id]?.session === session else { return }
             if self.runningState[session.id] != session.isRunning {
                 self.runningState[session.id] = session.isRunning; self.refreshAll()
             } else { self.refreshStatus() }
         }
         session.onFinished = { [weak self, weak session] in
-            guard let self, let session, self.storage[session.id] === session else { return }
+            guard let self, let session, self.storage[session.id]?.session === session else { return }
             if self.reconnectingIDs.remove(session.id) != nil, !self.closeAfterExit { self.replaceSession(session) }
             if self.closingIDs.remove(session.id) != nil { self.removeSession(session.id) }
             self.refreshAll(); self.onSessionChanged?()
@@ -132,6 +157,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         refreshAll()
     }
     func reloadCatalog() {
+        if store.loadError == nil { recents.reconcile(with: store.value) }
+        for session in sessions {
+            if let profile = store.value.connections.first(where: { $0.id == session.profile.id }) {
+                session.terminal.colorSchemeOverride = profile.terminalColorScheme
+            }
+        }
+        storage.values.compactMap(\.home).forEach { $0.reload() }
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
             let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
             button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"; return button
@@ -142,9 +174,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func activatePane(_ id: UUID) { layout.activate(id); onFocused?(); refreshStatus(); searchController?.workspaceChanged() }
     func select(_ id: UUID, focusTerminal: Bool = true) {
         guard storage[id] != nil else { return }
-        let changed = selected?.id != id
+        let changed = selectedTabID != id
         layout.select(id); onFocused?(); refreshAll()
-        if focusTerminal { window?.makeFirstResponder(storage[id]?.terminal) }
+        if focusTerminal { focusSelected() }
         if changed { searchController?.workspaceChanged() }
     }
     private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus() }
@@ -162,19 +194,20 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         selected.shellConfirmed = shell.state == .on; refreshStatus()
     }
     func showSearch() {
+        guard !sessions.isEmpty else { return }
         if searchController == nil { searchController = TerminalSearchController(workspace: self) }
         searchController?.present(prefill: selected?.terminal.getSelection())
     }
     func activateSearchResult(_ id: UUID) { select(id, focusTerminal: false) }
     func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
     private func disconnect(_ id: UUID) {
-        guard let s = storage[id], s.isRunning,
+        guard let s = storage[id]?.session, s.isRunning,
               confirm("断开“\(s.displayName)”？", "只断开这个标签。传输中的临时文件将清理。", accept: "断开") else { return }
         s.disconnect(); refreshStatus()
     }
     func reconnectSelected() { if let id = selected?.id { reconnect(id) } }
     private func reconnect(_ id: UUID) {
-        guard let old = storage[id], !old.isClosing else { return }
+        guard let old = storage[id]?.session, !old.isClosing else { return }
         if old.isRunning {
             guard confirm("重新连接“\(old.displayName)”？", "将断开此标签并重新登录；正在进行的任务和传输不会自动恢复。", accept: "重新连接") else { return }
             reconnectingIDs.insert(id); old.disconnect()
@@ -185,7 +218,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         do {
             let next = try SSHSession(profile: old.profile); next.displayName = old.displayName
             // Insert first so reconnecting a sole tab does not destroy its pane.
-            layout.insert(next.id, in: pane.id, at: index); storage[next.id] = next; bind(next)
+            layout.insert(next.id, in: pane.id, at: index); storage[next.id] = .ssh(next); bind(next)
             removeSession(old.id); select(next.id); if allowsConnections { next.start() }
         } catch { message("不能重新连接", error.localizedDescription) }
     }
@@ -201,17 +234,21 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             }
         }
     }
-    func closeSelected() { if let id = selected?.id { closeTab(id) } else { window?.performClose(nil) } }
+    func closeSelected() { if let id = selectedTabID { closeTab(id) } else { window?.performClose(nil) } }
     func closeTab(_ id: UUID) {
-        guard let s = storage[id] else { return }
+        guard let entry = storage[id] else { return }
+        guard let s = entry.session else { removeSession(id); return }
         if s.isRunning {
             guard confirm("关闭“\(s.displayName)”并断开？", "本标签的连接和传输会结束，其他标签不受影响。", accept: "关闭") else { return }
             closingIDs.insert(id); s.disconnect()
         } else { removeSession(id) }
     }
     private func removeSession(_ id: UUID) {
-        storage.removeValue(forKey: id)?.view.removeFromSuperview(); runningState.removeValue(forKey: id)
-        layout.remove(id); rebuildLayout(); searchController?.workspaceChanged()
+        let entry = storage.removeValue(forKey: id)
+        entry?.session?.view.removeFromSuperview(); entry?.home?.view.removeFromSuperview(); runningState.removeValue(forKey: id)
+        layout.remove(id)
+        if layout.tabs.isEmpty, !closeAfterExit, !isClosed { insertHome() }
+        rebuildLayout(); focusSelected(); searchController?.workspaceChanged()
     }
     func selectRelative(_ delta: Int) {
         guard let pane = layout.pane(layout.activePane), !pane.tabs.isEmpty else { return }
@@ -219,22 +256,29 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         select(pane.tabs[(index + delta + pane.tabs.count) % pane.tabs.count])
     }
     func canMove(_ id: UUID) -> Bool {
-        acceptsSessionMoves && storage[id] != nil && storage[id]?.isClosing == false && !reconnectingIDs.contains(id) && !closingIDs.contains(id)
+        acceptsSessionMoves && storage[id] != nil && storage[id]?.session?.isClosing != true && !reconnectingIDs.contains(id) && !closingIDs.contains(id)
     }
-    func applyMovedLayout(_ next: WorkspaceLayout, removing id: UUID? = nil, receiving session: SSHSession? = nil) {
-        if let id, let old = storage.removeValue(forKey: id) {
-            searchController?.sessionWillLeave(id)
-            old.terminal.clearSearchHighlights(); old.view.removeFromSuperview(); runningState.removeValue(forKey: id)
-            old.onChanged = nil; old.onFinished = nil; old.onOutputChanged = nil
+    func applyMovedLayout(_ next: WorkspaceLayout, removing id: UUID? = nil, receiving entry: WorkspaceTabContent? = nil) {
+        if let id, let entry = storage.removeValue(forKey: id) {
+            if let old = entry.session {
+                searchController?.sessionWillLeave(id)
+                old.terminal.clearSearchHighlights(); old.view.removeFromSuperview(); runningState.removeValue(forKey: id)
+                old.onChanged = nil; old.onFinished = nil; old.onOutputChanged = nil
+            }
+            entry.home?.view.removeFromSuperview()
         }
-        if let session { storage[session.id] = session; bind(session) }
+        if let entry {
+            storage[entry.id] = entry
+            if let session = entry.session { bind(session) }
+            if let home = entry.home { home.workspace = self; home.reload() }
+        }
         layout = next; rebuildLayout()
         searchController?.workspaceChanged()
     }
     func completeMove(closeIfEmpty: Bool) {
         onSessionChanged?()
-        if closeIfEmpty && sessions.isEmpty { window?.close() }
-        else if let selected { window?.makeFirstResponder(selected.terminal) }
+        if closeIfEmpty && layout.tabs.isEmpty { window?.close() }
+        else { focusSelected() }
     }
     func stopSession() { reconnectingIDs.removeAll(); sessions.forEach { $0.disconnect() } }
     func windowDidBecomeKey(_ notification: Notification) { onFocused?() }

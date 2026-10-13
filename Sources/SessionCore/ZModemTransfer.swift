@@ -51,6 +51,8 @@ public final class ZModemTransfer {
     public var onEvent: ((ZTransferEvent) -> Void)?
     public var isBusy: Bool { phase != .idle }
     public var hasFailed: Bool { phase == .failed }
+    /// Read-only presentation metadata; peer-skipped files must not shift the host's folder display.
+    public var currentUploadURL: URL? { sources.indices.contains(fileIndex) ? sources[fileIndex].url : nil }
     public init() {}
 
     /// Arm a user-confirmed drag upload before the host sends the literal `rz -E\r`.

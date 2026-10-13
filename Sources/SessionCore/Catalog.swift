@@ -11,6 +11,13 @@ public enum ConnectionKind: String, Codable, CaseIterable, Sendable {
     public var title: String { self == .direct ? "直连 SSH" : "JumpServer SSH 入口" }
 }
 
+public enum TerminalColorScheme: String, Codable, CaseIterable, Sendable {
+    case dark, light, system
+    public var title: String {
+        switch self { case .dark: "黑底"; case .light: "浅色"; case .system: "跟随界面" }
+    }
+}
+
 public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
@@ -23,6 +30,8 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var favorite: Bool
     // Optional for backward-compatible decoding of schema-1 catalogs.
     public var authentication: SSHAuthenticationMethod?
+    /// Missing in schema-1 catalogs created before independent terminal colors.
+    public var terminalColorScheme: TerminalColorScheme?
     public var authenticationMethod: SSHAuthenticationMethod {
         authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
     }
@@ -31,10 +40,12 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     }
     public init(id: UUID = UUID(), name: String = "", kind: ConnectionKind = .jumpServer,
                 host: String = "", port: Int = 22, username: String = "", identityFile: String = "",
-                group: String = "默认", favorite: Bool = true, authentication: SSHAuthenticationMethod? = nil) {
+                group: String = "默认", favorite: Bool = true, authentication: SSHAuthenticationMethod? = nil,
+                terminalColorScheme: TerminalColorScheme? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port
         self.username = username; self.identityFile = identityFile; self.group = group; self.favorite = favorite
         self.authentication = authentication
+        self.terminalColorScheme = terminalColorScheme
     }
     public func configuration() throws -> SSHLaunchConfiguration {
         try SSHLaunchConfiguration(host: host, port: String(port), username: username,

@@ -1,6 +1,10 @@
 #!/bin/bash
 # Build an isolated offline Debug app for native pointer/keyboard acceptance.
 set -euo pipefail
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" ) ]]; then
+    printf 'Usage: %s [--home]\n' "$0" >&2
+    exit 2
+fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$root"
 xcrun swift build --arch arm64 --product XShellMac
@@ -21,6 +25,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>DocklarkOfflinePreview</key><true/>
 </dict></plist>
 PLIST
+if [[ "${1:-}" == "--home" ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkHomePreview bool true' "$app/Contents/Info.plist"
+fi
 shopt -s nullglob
 for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
 /usr/bin/codesign --force --sign - "$app"

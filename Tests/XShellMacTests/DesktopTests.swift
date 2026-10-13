@@ -23,7 +23,7 @@ final class DesktopTests: XCTestCase {
     }
     func testWorkspaceLayoutAndStableTabs() async throws {
         _ = NSApplication.shared
-        let catalog = try store(), workspace = SessionWindowController(store: catalog)
+        let catalog = try store(), workspace = SessionWindowController(store: catalog, recents: RecentConnectionsStore(persists: false))
         workspace.showWindow(nil)
         defer { workspace.window?.close() }
         for profile in catalog.value.connections { workspace.open(profile, startImmediately: false) }
@@ -50,7 +50,7 @@ final class DesktopTests: XCTestCase {
     }
     func testSeparateWindowsDoNotShareRuntimeSessions() async throws {
         _ = NSApplication.shared
-        let catalog = try store(), first = SessionWindowController(store: catalog), second = SessionWindowController(store: catalog)
+        let catalog = try store(), first = SessionWindowController(store: catalog, recents: RecentConnectionsStore(persists: false)), second = SessionWindowController(store: catalog, recents: RecentConnectionsStore(persists: false))
         defer { first.window?.close(); second.window?.close() }
         first.open(catalog.value.connections[0], startImmediately: false)
         second.open(catalog.value.connections[0], startImmediately: false)
@@ -63,7 +63,7 @@ final class DesktopTests: XCTestCase {
     }
     func testReopenAfterClosingLastWindowCreatesExactlyOneWorkspace() async throws {
         let app = NSApplication.shared
-        let delegate = ApplicationDelegate(store: try store())
+        let delegate = ApplicationDelegate(store: try store(), recents: RecentConnectionsStore(persists: false))
         let previous = Set(app.windows.map(ObjectIdentifier.init))
         func workspaces() -> [NSWindow] {
             app.windows.filter { !previous.contains(ObjectIdentifier($0)) && $0.delegate is SessionWindowController }
@@ -86,7 +86,7 @@ final class DesktopTests: XCTestCase {
     }
     func testReopenRestoresHiddenAndMinimizedWorkspaceWithoutReplacingSessions() async throws {
         let app = NSApplication.shared
-        let catalog = try store(), delegate = ApplicationDelegate(store: catalog)
+        let catalog = try store(), delegate = ApplicationDelegate(store: catalog, recents: RecentConnectionsStore(persists: false))
         let previous = Set(app.windows.map(ObjectIdentifier.init))
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
         let window = try XCTUnwrap(app.windows.first {

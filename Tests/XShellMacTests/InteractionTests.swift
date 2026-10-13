@@ -122,7 +122,7 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(settings.mode, .system)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let term = terminal(); window.contentView = term; window.orderFront(nil)
+        let term = terminal(); term.colorSchemeOverride = .system; window.contentView = term; window.orderFront(nil)
         defer { window.close() }
         settings.apply(.light); try await Task.sleep(for: .milliseconds(100))
         let light = try XCTUnwrap(term.nativeBackgroundColor.usingColorSpace(.deviceRGB))
@@ -142,7 +142,7 @@ final class InteractionTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
-        let workspace = SessionWindowController(store: store)
+        let workspace = SessionWindowController(store: store, recents: RecentConnectionsStore(persists: false))
         defer { workspace.window?.close() }
         workspace.open(ConnectionProfile(name: "A", host: "example.invalid", username: "a"), startImmediately: false)
         let first = workspace.selected!

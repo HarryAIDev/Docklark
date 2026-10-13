@@ -24,16 +24,19 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     private var disconnecting = false
     private var chooser: NSOpenPanel?
     private var destination: URL?
-    private var lastProgressUpdate = Date.distantPast
+    private var lastProgressUpdate: TimeInterval = 0
+    private(set) var transferState = TransferPresentation()
+    private(set) var transferWindow: TransferWindowController?
+    var approveTransferCancellation: (() -> Bool)?
     private(set) var isRunning = false
     private(set) var statusText = "未连接"
-    private(set) var transferText = ""
-    private(set) var transferFraction: Double = 0
+    var transferText: String { transferState.message + (transferState.notice.map { " · " + $0 } ?? "") }
+    var transferFraction: Double { transferState.fraction }
     var shellConfirmed = false
     var onChanged: (() -> Void)?
     var onOutputChanged: (() -> Void)?
     var onFinished: (() -> Void)?
-    var isTransferring: Bool { isRunning && transfer.isBusy && !transfer.hasFailed }
+    var isTransferring: Bool { isRunning && !disconnecting && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { isRunning && !disconnecting && !transfer.isBusy }
     var canSendCommands: Bool { isRunning && !disconnecting && !transfer.isBusy && shellConfirmed }
     var isClosing: Bool { disconnecting }
@@ -41,6 +44,11 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     init(profile: ConnectionProfile) throws {
         self.profile = profile; configuration = try profile.configuration(); displayName = profile.name
         super.init()
+        terminal.colorSchemeOverride = profile.terminalColorScheme
+        view.wantsLayer = true; view.layer?.backgroundColor = terminal.nativeBackgroundColor.cgColor
+        terminal.onAppearanceChanged = { [weak self] color in
+            self?.view.layer?.backgroundColor = color.cgColor; self?.onChanged?()
+        }
         terminal.terminalDelegate = self
         terminal.notifyUpdateChanges = true
         terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
@@ -87,10 +95,11 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     }
     func disconnect() {
         guard isRunning, !disconnecting else { return }
+        interruptTransfer("SSH 已断开，文件传输已停止。")
         disconnecting = true; shellConfirmed = false; generation = UUID()
         askPassContext?.close(); askPassContext = nil
         outgoing = []; queuedBytes = 0; writing = false
-        chooser?.cancel(nil); chooser = nil
+        dismissChooser()
         timer?.invalidate(); timer = nil; transfer.connectionClosed()
         updateStatus("正在断开本标签的 SSH 进程…")
         process?.terminate()
@@ -108,7 +117,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     private func enqueue(_ bytes: [UInt8]) {
         guard isRunning, !disconnecting, !bytes.isEmpty else { return }
         guard queuedBytes + bytes.count <= 512 * 1024 else {
-            transferText = "发送队列超限，已停止连接。"; disconnect(); return
+            interruptTransfer("发送队列超限，已停止连接。"); disconnect(); return
         }
         outgoing.append(bytes); queuedBytes += bytes.count; pumpWriter()
     }
@@ -124,7 +133,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
                 switch result {
                 case .success: self.pumpWriter()
                 case .failure:
-                    self.transferText = "写入 SSH 通道失败，连接已停止。"; self.disconnect()
+                    self.interruptTransfer("写入 SSH 通道失败，连接已停止。"); self.disconnect()
                 }
             }
         }
@@ -137,7 +146,7 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         panel.message = "选择上传文件；接下来确认当前目标主机及目录。"
         chooser = panel
         panel.beginSheetModal(for: ownerWindow) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.chooser === panel else { return }
             self.chooser = nil
             if result == .OK { self.confirmUpload(panel.urls) }
         }
@@ -153,47 +162,77 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         do {
             let files = try urls.map { try UploadFile(url: $0) }
             try transfer.prepareUpload(files)
+            rememberUploadFiles(urls, files: files)
             enqueue(Array("rz -E\r".utf8))
         } catch { message("未开始上传", error.localizedDescription) }
     }
-    func cancelTransfer() {
-        guard isTransferring else { return }
-        guard confirm("取消传输并断开“\(displayName)”？", "为防止剩余文件数据被当成命令，取消会断开这个标签。其他标签和窗口不受影响。", accept: "取消并断开") else { return }
-        transfer.cancel()
+    @discardableResult
+    func cancelTransfer() -> Bool {
+        guard isTransferring else { return false }
+        let batch = transferState.batchID
+        let approved = approveTransferCancellation?() ?? confirm("取消传输并断开“\(displayName)”？", "为防止剩余文件数据被当成命令，取消会断开这个标签。其他标签和窗口不受影响。", accept: "取消并断开")
+        guard approved, isTransferring, transferState.batchID == batch else { return false }
+        transferState.cancel(); transfer.cancel(); return true
     }
     private func handleTransfer(_ event: ZTransferEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+        transferState.consume(event, at: now)
         switch event {
         case let .started(upload):
-            transferFraction = 0; destination = nil
-            transferText = upload ? "准备上传 / 等待文件选择或握手" : "准备下载 / 等待文件信息"
+            destination = nil; lastProgressUpdate = 0
+            if !upload { transferState.localDirectory = nil }
+            publishTransfer()
         case .chooseUpload: selectFilesForRemoteRequest()
         case let .offer(offer): selectDestination(offer)
-        case let .progress(name, bytes, total):
-            transferFraction = total == 0 ? 1 : min(1, Double(bytes) / Double(total))
-            transferText = "\(name)  \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
-            if Date().timeIntervalSince(lastProgressUpdate) < 0.08 && bytes < total { return }
-            lastProgressUpdate = Date()
-        case let .completionNotice(text): transferText += " · " + text
-        case let .saved(name): transferText = "已保存：\(name)"
-        case let .completed(files, skipped):
-            transferFraction = 1; transferText = "传输完成：\(files) 个文件；跳过 \(skipped) 个"
-            destination = nil; ownerWindow?.makeFirstResponder(terminal)
-        case let .failed(error):
-            transferText = "传输失败：\(error)"; disconnect()
+        case let .progress(_, bytes, total):
+            if transferState.upload {
+                if let url = transfer.currentUploadURL { transferState.localDirectory = url.deletingLastPathComponent() }
+            }
+            if now - lastProgressUpdate < 0.08 && bytes < total { return }
+            lastProgressUpdate = now
+        case .completionNotice, .saved: break
+        case .completed: destination = nil
+        case .failed: disconnect()
         }
-        onChanged?()
+        publishTransfer(); onChanged?()
+    }
+    private func publishTransfer() {
+        guard transferState.phase != .idle else { return }
+        if transferWindow == nil {
+            let controller = TransferWindowController(sessionName: { [weak self] in self?.displayName ?? "已关闭的会话" })
+            controller.onCancel = { [weak self] in self?.cancelTransfer() ?? false }
+            transferWindow = controller
+        }
+        transferWindow?.update(transferState, ownerWindow: ownerWindow)
+    }
+    private func interruptTransfer(_ reason: String) {
+        guard transferState.isActive else { return }
+        transferState.interrupt(reason); publishTransfer()
+    }
+    private func dismissChooser() {
+        let panel = chooser; chooser = nil; panel?.cancel(nil)
+    }
+    private func rememberUploadFiles(_ urls: [URL], files: [UploadFile]) {
+        if let first = files.first {
+            transferState.beginFile(name: first.name, size: first.size, at: ProcessInfo.processInfo.systemUptime)
+            transferState.localDirectory = urls.first?.deletingLastPathComponent()
+        }
+        publishTransfer()
     }
     private func selectFilesForRemoteRequest() {
-        guard let ownerWindow, ownerWindow.attachedSheet == nil else { transfer.cancel(reason: "无法打开文件选择窗口。"); return }
+        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: "无法打开文件选择窗口。"); return }
         let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.message = "“\(displayName)”请求接收文件。只发送你在此明确选择的文件。取消会断开本会话。"
         chooser = panel
-        panel.beginSheetModal(for: ownerWindow) { [weak self] result in
-            guard let self else { return }; self.chooser = nil
+        panel.beginSheetModal(for: transferHost) { [weak self] result in
+            guard let self, self.chooser === panel else { return }; self.chooser = nil
             guard self.isTransferring else { return }
-            guard result == .OK else { self.transfer.cancel(); return }
-            do { try self.transfer.selectUpload(try panel.urls.map { try UploadFile(url: $0) }) }
+            guard result == .OK else { self.transferState.cancel(); self.transfer.cancel(); return }
+            do {
+                let files = try panel.urls.map { try UploadFile(url: $0) }
+                self.rememberUploadFiles(panel.urls, files: files); try self.transfer.selectUpload(files)
+            }
             catch { self.transfer.cancel(reason: error.localizedDescription) }
         }
     }
@@ -203,16 +242,20 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
             catch { transfer.cancel(reason: error.localizedDescription) }
             return
         }
-        guard let ownerWindow, ownerWindow.attachedSheet == nil else { transfer.cancel(reason: "无法打开保存位置选择窗口。"); return }
+        publishTransfer()
+        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: "无法打开保存位置选择窗口。"); return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.canCreateDirectories = true; panel.allowsMultipleSelection = false; panel.prompt = "接收此批文件"
         panel.message = "来自“\(displayName)”：\(offer.name)，\(ByteCountFormatter.string(fromByteCount: offer.size, countStyle: .file))。\n选择本次 sz 批次的保存目录，后续文件保存到同一目录。同名文件自动改名，不覆盖；不会自动打开文件。取消会断开此会话。"
         chooser = panel
-        panel.beginSheetModal(for: ownerWindow) { [weak self] result in
-            guard let self else { return }; self.chooser = nil
+        panel.beginSheetModal(for: transferHost) { [weak self] result in
+            guard let self, self.chooser === panel else { return }; self.chooser = nil
             guard self.isTransferring else { return }
-            guard result == .OK, let url = panel.url else { self.transfer.cancel(); return }
-            do { self.destination = url; try self.transfer.acceptDownload(in: url) }
+            guard result == .OK, let url = panel.url else { self.transferState.cancel(); self.transfer.cancel(); return }
+            do {
+                self.destination = url; self.transferState.localDirectory = url; self.publishTransfer()
+                try self.transfer.acceptDownload(in: url)
+            }
             catch { self.transfer.cancel(reason: error.localizedDescription) }
         }
     }
@@ -225,10 +268,11 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         ended("已断开（\(exitCode.map { "退出码 \($0)" } ?? "进程被终止")）")
     }
     private func ended(_ detail: String) {
+        interruptTransfer(detail + "；文件传输已停止。")
         askPassContext?.close(); askPassContext = nil
         isRunning = false; disconnecting = false; shellConfirmed = false; generation = UUID()
         outgoing = []; queuedBytes = 0; writing = false
-        chooser?.cancel(nil); chooser = nil; timer?.invalidate(); timer = nil
+        dismissChooser(); timer?.invalidate(); timer = nil
         transfer.connectionClosed(); process = nil; updateStatus(detail); onFinished?()
     }
     func dataReceived(slice: ArraySlice<UInt8>) { if !disconnecting { transfer.consume(Array(slice)) } }

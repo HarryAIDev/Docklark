@@ -24,13 +24,14 @@ struct AppMain {
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private let appearanceSettings = AppearanceSettings()
     private let store: CatalogStore
+    private let recents: RecentConnectionsStore
     private var controllers: [SessionWindowController] = []
     private weak var focused: SessionWindowController?
     private var connections: CatalogManagerController?
     private var commands: CatalogManagerController?
     private var quitPending = false
-    init(store: CatalogStore = CatalogStore()) {
-        self.store = store
+    init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared) {
+        self.store = store; self.recents = recents
         super.init()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -49,9 +50,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     private func workspace() -> SessionWindowController? { focused ?? controllers.first }
     @objc private func newWindow(_ sender: Any?) { _ = makeWindow() }
-    private func makeWindow() -> SessionWindowController? {
+    private func makeWindow(showsStartPage: Bool = true) -> SessionWindowController? {
         guard !quitPending else { return nil }
-        let controller = SessionWindowController(store: store)
+        let controller = SessionWindowController(store: store, recents: recents, showsStartPage: showsStartPage)
         controller.onClosed = { [weak self, weak controller] in
             guard let self else { return }
             self.controllers.removeAll { $0 === controller }
@@ -59,13 +60,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         controller.onFocused = { [weak self, weak controller] in self?.focused = controller }
         controller.onSessionChanged = { [weak self] in self?.finishQuitIfReady() }
-        controller.onCreateDetachedWindow = { [weak self] in self?.makeWindow() }
+        controller.onCreateDetachedWindow = { [weak self] in self?.makeWindow(showsStartPage: false) }
         controller.onNewWindow = { [weak self] in self?.newWindow(nil) }
         controller.onManageConnections = { [weak self] in self?.manageConnections(nil) }
         controller.onManageCommands = { [weak self] in self?.manageCommands(nil) }
         controllers.append(controller); focused = controller
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
         return controller
+    }
+    @objc private func newTab(_ sender: Any?) {
+        if let workspace = workspace() { workspace.addHomeTab(); workspace.window?.makeKeyAndOrderFront(nil) }
+        else { newWindow(nil) }
     }
     @objc private func newConnection(_ sender: Any?) {
         if workspace() == nil { newWindow(nil) }; workspace()?.createConnection()
@@ -103,7 +108,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func reconnect(_ sender: Any?) { workspace()?.reconnectSelected() }
     @objc private func help(_ sender: Any?) {
         message("Docklark \(AppIdentity.version) · 使用说明",
-            "顶部收藏 → 多标签终端 → 传输状态 → 快捷命令。\n⌘N 新窗口；⌘T 连接管理；⌘W 关闭标签。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n不支持云同步、SFTP 浏览器、断点续传或目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
+            "顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“外观 → 终端配色”或连接编辑窗口设置。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n不支持云同步、SFTP 浏览器、断点续传或目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !quitPending else { return false }
@@ -140,7 +145,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         app.addItem(withTitle: "退出 Docklark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("会话")
         own("新建独立窗口", #selector(newWindow(_:)), "n", in: file)
-        own("连接管理 / 打开新标签", #selector(manageConnections(_:)), "t", in: file)
+        own("新标签 / 快速连接", #selector(newTab(_:)), "t", in: file)
+        own("连接管理", #selector(manageConnections(_:)), "o", in: file)
         own("新建连接配置", #selector(newConnection(_:)), "n", in: file, modifiers: [.command, .shift])
         own("关闭当前标签", #selector(closeTab(_:)), "w", in: file)
         let close = file.addItem(withTitle: "关闭当前窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -153,8 +159,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         own("重新连接", #selector(reconnect(_:)), "r", in: edit, modifiers: [.control, .shift])
         own("管理快捷命令", #selector(manageCommands(_:)), ",", in: edit)
         let view = submenu("外观")
-        let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
+        let theme = NSMenuItem(title: "界面主题", action: nil, keyEquivalent: "")
         theme.submenu = appearanceSettings.makeMenu(); view.addItem(theme)
+        let terminalTheme = NSMenuItem(title: "终端配色", action: nil, keyEquivalent: "")
+        terminalTheme.submenu = TerminalColorSettings.shared.makeMenu(); view.addItem(terminalTheme)
         let window = submenu("窗口")
         own("下一个标签", #selector(nextTab(_:)), "]", in: window, modifiers: [.command, .shift])
         own("上一个标签", #selector(previousTab(_:)), "[", in: window, modifiers: [.command, .shift])

@@ -69,12 +69,13 @@ final class AppearanceSettings: NSObject {
 /// CALayer backgroundColor must be re-resolved after a system appearance change.
 @MainActor
 final class TerminalBackgroundView: NSView {
+    var terminalColor: NSColor? { didSet { updateColor() } }
     override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; updateColor() }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColor() }
     private func updateColor() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        layer?.backgroundColor = (dark ? NSColor(calibratedWhite: 0.06, alpha: 1) : NSColor.white).cgColor
+        layer?.backgroundColor = (terminalColor ?? NSColor(calibratedWhite: dark ? 0.12 : 0.94, alpha: 1)).cgColor
     }
 }
 

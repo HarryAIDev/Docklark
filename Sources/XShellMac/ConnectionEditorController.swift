@@ -12,6 +12,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     let userField = NSTextField()
     let groupField = NSTextField()
     let authenticationPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    let terminalColorPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let passwordField = NSSecureTextField()
     let keyField = NSTextField()
     private let favorite = NSButton(checkboxWithTitle: "显示在顶部收藏栏", target: nil, action: nil)
@@ -23,7 +24,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     init(existing: ConnectionProfile? = nil) {
         current = existing ?? ConnectionProfile(authentication: .password)
         isNew = existing == nil
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 488),
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 524),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: panel)
         panel.title = existing == nil ? "新建连接" : "编辑连接"
@@ -38,6 +39,8 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
         authenticationPicker.addItems(withTitles: SSHAuthenticationMethod.allCases.map(\.title))
         authenticationPicker.selectItem(at: SSHAuthenticationMethod.allCases.firstIndex(of: current.authenticationMethod) ?? 0)
         authenticationPicker.target = self; authenticationPicker.action = #selector(authenticationChanged)
+        terminalColorPicker.addItems(withTitles: ["继承全局"] + TerminalColorScheme.allCases.map(\.title))
+        terminalColorPicker.selectItem(at: current.terminalColorScheme.flatMap { TerminalColorScheme.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
         buildInterface(); authenticationChanged()
         panel.center()
     }
@@ -66,7 +69,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
         let fields: [(String, NSView)] = [
             ("名称", nameField), ("主机", hostField), ("端口", portField),
             ("用户名", userField), ("分组", groupField), ("认证方式", authenticationPicker),
-            ("密码", passwordField), ("私钥", keys), ("收藏", favorite)
+            ("密码", passwordField), ("私钥", keys), ("终端配色", terminalColorPicker), ("收藏", favorite)
         ]
         intro.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(intro)
         NSLayoutConstraint.activate([
@@ -135,7 +138,8 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
             let profile = ConnectionProfile(id: current.id, name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
                 kind: current.kind, host: config.host, port: config.port, username: config.username,
                 identityFile: config.identityFile ?? "", group: groupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                favorite: favorite.state == .on, authentication: method)
+                favorite: favorite.state == .on, authentication: method,
+                terminalColorScheme: terminalColorPicker.indexOfSelectedItem > 0 ? TerminalColorScheme.allCases[terminalColorPicker.indexOfSelectedItem - 1] : nil)
             try profile.validate()
             var password: String?
             if method == .password {
