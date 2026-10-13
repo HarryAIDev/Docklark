@@ -3,6 +3,7 @@ import SessionCore
 
 @MainActor
 final class CatalogStore {
+    static let changed = Notification.Name("Docklark.CatalogChanged")
     let file: CatalogFile
     private let passwords: any PasswordVault
     private(set) var value = Catalog()
@@ -41,6 +42,7 @@ final class CatalogStore {
             do { try passwords.remove(account: old.credentialAccount) }
             catch { reportError("连接已保存，但旧密码清理失败", error.localizedDescription) }
         }
+        NotificationCenter.default.post(name: Self.changed, object: self)
         onChange?()
     }
     @discardableResult

@@ -10,7 +10,7 @@ final class SessionPaneView: NSView {
 final class SessionPaneController: NSViewController {
     let id: UUID
     weak var workspace: SessionWindowController?
-    let tabBar = HorizontalBar(height: 34)
+    let tabBar = HorizontalBar(height: 34, overlayScrolling: true)
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     private let quickBar = HorizontalBar()
@@ -117,9 +117,7 @@ final class SessionPaneController: NSViewController {
             guard let tab = workspace?.tab(tabID) else { continue }
             let button = SessionTabButton(tab: tab, index: index, selected: tabID == state.selected, pane: self)
             tabButtons.append(button)
-            let close = ActionButton("×") { [weak self] in self?.workspace?.closeTab(tabID) }
-            close.toolTip = "关闭此标签"
-            let row = NSStackView(views: [button, close]); row.spacing = 0; items.append(row)
+            items.append(button)
         }
         items.append(ActionButton("＋") { [weak self] in
             guard let self else { return }; self.workspace?.activatePane(self.id); self.workspace?.addHomeTab()

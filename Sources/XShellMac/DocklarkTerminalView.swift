@@ -23,12 +23,18 @@ final class DocklarkTerminalView: TerminalView {
     private var localControlClick = false
     var keyboardDefaults: UserDefaults = .standard
     var navigationKeyPresses: [UInt16: UInt32] = [:]
-    var colorSettings = TerminalColorSettings.shared { didSet { applyTerminalAppearance() } }
-    var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { applyTerminalAppearance() } }
+    var colorSettings = TerminalColorSettings.shared {
+        didSet { oldValue.unregister(self); colorSettings.register(self); applyTerminalAppearance() }
+    }
+    private var updatingColorOverride = false
+    var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
+    var paletteIDOverride: String? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
+    private(set) var appliedPalette: TerminalPalette?
     var onAppearanceChanged: ((NSColor) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        colorSettings.register(self)
         NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)
         applyTerminalAppearance()
     }
@@ -38,12 +44,16 @@ final class DocklarkTerminalView: TerminalView {
         applyTerminalAppearance()
     }
     func applyTerminalAppearance() {
-        let scheme = colorSchemeOverride ?? colorSettings.scheme
-        let dark = scheme == .dark || (scheme == .system && effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        nativeBackgroundColor = dark ? .black : .white
-        nativeForegroundColor = dark ? NSColor(calibratedWhite: 0.92, alpha: 1) : NSColor(calibratedWhite: 0.1, alpha: 1)
-        caretColor = nativeForegroundColor; caretTextColor = nativeBackgroundColor
+        let palette = colorSettings.resolved(id: paletteIDOverride, legacy: colorSchemeOverride,
+            darkInterface: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let previous = appliedPalette; appliedPalette = palette
+        if let previous, TerminalPaletteAppearance.sameColors(previous, palette) { return }
+        TerminalPaletteAppearance.apply(palette, to: self)
         onAppearanceChanged?(nativeBackgroundColor)
+    }
+    func configureColors(id: String?, legacy: SessionCore.TerminalColorScheme?) {
+        updatingColorOverride = true; paletteIDOverride = id; colorSchemeOverride = legacy; updatingColorOverride = false
+        applyTerminalAppearance()
     }
     @objc private func terminalColorsChanged() { applyTerminalAppearance() }
     override func mouseDown(with event: NSEvent) {

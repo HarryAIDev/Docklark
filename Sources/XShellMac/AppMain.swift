@@ -41,10 +41,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil); return
         }
         appearanceSettings.apply(appearanceSettings.mode)
+        TerminalColorSettings.shared.configure(store: store)
         buildMenu()
         store.onChange = { [weak self] in
             guard let self else { return }
-            self.controllers.forEach { $0.reloadCatalog() }; self.connections?.reload(); self.commands?.reload()
+            self.connections?.reload(); self.commands?.reload()
         }
         newWindow(nil); NSApp.activate(ignoringOtherApps: true)
         if let error = store.loadError { message("未覆盖原配置", "\(error)\n配置处于只读保护状态。\n\(store.file.url.path)") }
@@ -166,6 +167,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         theme.submenu = appearanceSettings.makeMenu(); view.addItem(theme)
         let terminalTheme = NSMenuItem(title: "终端配色", action: nil, keyEquivalent: "")
         terminalTheme.submenu = TerminalColorSettings.shared.makeMenu(); view.addItem(terminalTheme)
+        view.addItem(WindowOpacitySettings.shared.makeMenuItem())
         let window = submenu("窗口")
         own("下一个标签", #selector(nextTab(_:)), "]", in: window, modifiers: [.command, .shift])
         own("上一个标签", #selector(previousTab(_:)), "[", in: window, modifiers: [.command, .shift])

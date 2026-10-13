@@ -6,6 +6,7 @@ import SessionCore
 final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     private let current: ConnectionProfile
     private let isNew: Bool
+    private let colors: TerminalColorSettings
     let nameField = NSTextField()
     let hostField = NSTextField()
     let portField = NSTextField()
@@ -13,6 +14,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     let groupField = NSTextField()
     let authenticationPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let terminalColorPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    let tabColorPicker: TabColorPicker
     let passwordField = NSSecureTextField()
     let keyField = NSTextField()
     private let favorite = NSButton(checkboxWithTitle: "显示在顶部收藏栏", target: nil, action: nil)
@@ -21,10 +23,11 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     private(set) var formRows: [NSView] = []
     private(set) var result: ConnectionEdit?
 
-    init(existing: ConnectionProfile? = nil) {
+    init(existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared) {
         current = existing ?? ConnectionProfile(authentication: .password)
+        self.colors = colors; tabColorPicker = TabColorPicker(value: current.tabColorRGB)
         isNew = existing == nil
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 524),
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: panel)
         panel.title = existing == nil ? "新建连接" : "编辑连接"
@@ -39,8 +42,17 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
         authenticationPicker.addItems(withTitles: SSHAuthenticationMethod.allCases.map(\.title))
         authenticationPicker.selectItem(at: SSHAuthenticationMethod.allCases.firstIndex(of: current.authenticationMethod) ?? 0)
         authenticationPicker.target = self; authenticationPicker.action = #selector(authenticationChanged)
-        terminalColorPicker.addItems(withTitles: ["继承全局"] + TerminalColorScheme.allCases.map(\.title))
-        terminalColorPicker.selectItem(at: current.terminalColorScheme.flatMap { TerminalColorScheme.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+        terminalColorPicker.addItem(withTitle: "继承全局")
+        for choice in colors.choices {
+            terminalColorPicker.addItem(withTitle: choice.title); terminalColorPicker.lastItem?.representedObject = choice.id
+        }
+        if let selected = current.terminalPaletteID ?? current.terminalColorScheme.map(TerminalPalette.legacyID) {
+            if let item = terminalColorPicker.itemArray.first(where: { $0.representedObject as? String == selected }) { terminalColorPicker.select(item) }
+            else {
+                terminalColorPicker.addItem(withTitle: "不可用方案（使用默认配色）")
+                terminalColorPicker.lastItem?.representedObject = selected; terminalColorPicker.select(terminalColorPicker.lastItem)
+            }
+        }
         buildInterface(); authenticationChanged()
         panel.center()
     }
@@ -69,7 +81,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
         let fields: [(String, NSView)] = [
             ("名称", nameField), ("主机", hostField), ("端口", portField),
             ("用户名", userField), ("分组", groupField), ("认证方式", authenticationPicker),
-            ("密码", passwordField), ("私钥", keys), ("终端配色", terminalColorPicker), ("收藏", favorite)
+            ("密码", passwordField), ("私钥", keys), ("终端配色", terminalColorPicker), ("选项卡颜色", tabColorPicker), ("收藏", favorite)
         ]
         intro.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(intro)
         NSLayoutConstraint.activate([
@@ -132,6 +144,12 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     private func save() {
         do {
             let method = selectedMethod
+            guard tabColorPicker.isValid else { throw ConfigurationError("选项卡颜色请输入六位十六进制值，例如 #D9D9D9。") }
+            let paletteID = terminalColorPicker.selectedItem?.representedObject as? String
+            let legacy: SessionCore.TerminalColorScheme? = paletteID.map { id in
+                if id == TerminalPalette.systemID { return .system }
+                return colors.resolved(id: id, legacy: current.terminalColorScheme).isDark ? .dark : .light
+            }
             let config = try SSHLaunchConfiguration(host: hostField.stringValue, port: portField.stringValue,
                 username: userField.stringValue, identityFile: method == .privateKey ? keyField.stringValue : "",
                 authentication: method)
@@ -139,7 +157,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
                 kind: current.kind, host: config.host, port: config.port, username: config.username,
                 identityFile: config.identityFile ?? "", group: groupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
                 favorite: favorite.state == .on, authentication: method,
-                terminalColorScheme: terminalColorPicker.indexOfSelectedItem > 0 ? TerminalColorScheme.allCases[terminalColorPicker.indexOfSelectedItem - 1] : nil)
+                terminalColorScheme: legacy, terminalPaletteID: paletteID, tabColorRGB: tabColorPicker.value)
             try profile.validate()
             var password: String?
             if method == .password {
@@ -169,6 +187,6 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
 }
 
 @MainActor
-func editConnection(_ existing: ConnectionProfile? = nil) -> ConnectionEdit? {
-    ConnectionEditorController(existing: existing).run()
+func editConnection(_ existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared) -> ConnectionEdit? {
+    ConnectionEditorController(existing: existing, colors: colors).run()
 }

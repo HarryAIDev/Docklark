@@ -1,6 +1,17 @@
 import AppKit
 
 @MainActor
+final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(_ title: String, action: @escaping () -> Void) {
+        handler = action; super.init(title: title, action: nil, keyEquivalent: "")
+        target = self; self.action = #selector(invoke)
+    }
+    required init(coder: NSCoder) { fatalError("Use init") }
+    @objc private func invoke() { handler() }
+}
+
+@MainActor
 final class ActionButton: NSButton {
     var handler: (() -> Void)?
     init(_ title: String, action: @escaping () -> Void) {
@@ -44,8 +55,17 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 @MainActor
 final class HorizontalBar: NSScrollView {
     let row = NSStackView()
-    init(height: CGFloat = 32) {
+    private let overlayScrolling: Bool
+    // AppKit reapplies device-specific styles after attachment or input changes.
+    // Compact tabs opt out so a legacy scroller cannot take their content height.
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = overlayScrolling ? .overlay : newValue }
+    }
+    init(height: CGFloat = 32, overlayScrolling: Bool = false) {
+        self.overlayScrolling = overlayScrolling
         super.init(frame: .zero)
+        if overlayScrolling { scrollerStyle = .overlay }
         drawsBackground = false; hasHorizontalScroller = true; hasVerticalScroller = false
         autohidesScrollers = true; borderType = .noBorder
         row.orientation = .horizontal; row.spacing = 4; row.alignment = .centerY

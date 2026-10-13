@@ -33,7 +33,7 @@ final class ConnectionAuthenticationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
             root.layoutSubtreeIfNeeded()
             XCTAssertFalse(window.styleMask.contains(.resizable))
-            XCTAssertEqual(editor.formRows.count, 10)
+            XCTAssertEqual(editor.formRows.count, 11)
             let frames = editor.formRows.map(\.frame)
             if let baseline { XCTAssertEqual(frames, baseline) } else { baseline = frames }
             for (index, row) in editor.formRows.enumerated() {

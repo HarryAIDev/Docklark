@@ -23,12 +23,14 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private var transfers: [TransferWindowController] = []
     init(store: CatalogStore) { self.store = store }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        TerminalColorSettings.shared.configure(store: store)
         let menu = NSMenu(), item = NSMenuItem()
         let appMenu = NSMenu(); item.submenu = appMenu; menu.addItem(item)
         let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
         theme.submenu = appearance.makeMenu(); appMenu.addItem(theme)
         let terminalTheme = NSMenuItem(title: "终端配色", action: nil, keyEquivalent: "")
         terminalTheme.submenu = TerminalColorSettings.shared.makeMenu(); appMenu.addItem(terminalTheme)
+        appMenu.addItem(WindowOpacitySettings.shared.makeMenuItem())
         for (title, action, key) in [("新标签", #selector(newHome), "t"), ("预览终端配色", #selector(previewColors), "1"),
                                      ("预览上传窗口", #selector(previewUpload), "2"), ("预览下载窗口", #selector(previewDownload), "3")] {
             let entry = appMenu.addItem(withTitle: title, action: action, keyEquivalent: key); entry.target = self

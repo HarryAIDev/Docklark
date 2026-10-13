@@ -32,6 +32,8 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var authentication: SSHAuthenticationMethod?
     /// Missing in schema-1 catalogs created before independent terminal colors.
     public var terminalColorScheme: TerminalColorScheme?
+    public var terminalPaletteID: String?
+    public var tabColorRGB: UInt32?
     public var authenticationMethod: SSHAuthenticationMethod {
         authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
     }
@@ -41,11 +43,13 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public init(id: UUID = UUID(), name: String = "", kind: ConnectionKind = .jumpServer,
                 host: String = "", port: Int = 22, username: String = "", identityFile: String = "",
                 group: String = "默认", favorite: Bool = true, authentication: SSHAuthenticationMethod? = nil,
-                terminalColorScheme: TerminalColorScheme? = nil) {
+                terminalColorScheme: TerminalColorScheme? = nil, terminalPaletteID: String? = nil,
+                tabColorRGB: UInt32? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port
         self.username = username; self.identityFile = identityFile; self.group = group; self.favorite = favorite
         self.authentication = authentication
         self.terminalColorScheme = terminalColorScheme
+        self.terminalPaletteID = terminalPaletteID; self.tabColorRGB = tabColorRGB
     }
     public func configuration() throws -> SSHLaunchConfiguration {
         try SSHLaunchConfiguration(host: host, port: String(port), username: username,
@@ -55,6 +59,13 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
         try validateLabel(name, field: "连接名称")
         try validateLabel(group, field: "分组")
         _ = try configuration()
+        if let tabColorRGB, tabColorRGB > 0xFFFFFF { throw ConfigurationError("选项卡颜色必须为有效的 RGB 颜色。") }
+        if let terminalPaletteID {
+            guard !terminalPaletteID.isEmpty, terminalPaletteID.utf8.count <= 128,
+                  !terminalPaletteID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                throw ConfigurationError("终端配色方案 ID 无效。")
+            }
+        }
     }
     public func matches(_ query: String) -> Bool {
         query.isEmpty || [name, group, host, username, kind.title].contains { $0.localizedCaseInsensitiveContains(query) }
@@ -100,13 +111,27 @@ public struct Catalog: Codable, Equatable, Sendable {
     public var schemaVersion = 1
     public var connections: [ConnectionProfile] = []
     public var commands: [QuickCommand] = []
+    public var terminalPalettes: [TerminalPalette] = []
     public init() {}
+    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        connections = try values.decode([ConnectionProfile].self, forKey: .connections)
+        commands = try values.decode([QuickCommand].self, forKey: .commands)
+        terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
+    }
     public func validate() throws {
         guard schemaVersion == 1 else { throw ConfigurationError("配置版本不受支持，请先备份，不要覆盖原文件。") }
         guard connections.count <= 10000, commands.count <= 10000 else { throw ConfigurationError("配置数量超过上限。") }
         guard Set(connections.map(\.id)).count == connections.count, Set(commands.map(\.id)).count == commands.count
         else { throw ConfigurationError("配置中存在重复 ID。") }
         try connections.forEach { try $0.validate() }; try commands.forEach { try $0.validate() }
+        guard terminalPalettes.count <= 1000, Set(terminalPalettes.map(\.id)).count == terminalPalettes.count,
+              terminalPalettes.allSatisfy({ $0.id.hasPrefix("custom.") }) else {
+            throw ConfigurationError("自定义配色方案数量超限或存在无效、重复 ID。")
+        }
+        try terminalPalettes.forEach { try $0.validate() }
     }
     public static func moved<T>(_ values: [T], from index: Int, by delta: Int) -> [T] {
         var result = values

@@ -8,11 +8,15 @@ enum WorkspaceTabContent {
     var id: UUID { switch self { case .home(let home): home.id; case .ssh(let session): session.id } }
     var session: SSHSession? { if case .ssh(let session) = self { session } else { nil } }
     var home: QuickStartController? { if case .home(let home) = self { home } else { nil } }
+    var appearance: WorkspaceTabAppearance {
+        switch self { case .home(let home): home.tabAppearance; case .ssh(let session): session.tabAppearance }
+    }
 }
 
 @MainActor
 final class QuickStartController: NSViewController, NSComboBoxDelegate {
     let id = UUID()
+    let tabAppearance = WorkspaceTabAppearance()
     weak var workspace: SessionWindowController?
     let addressField = NSComboBox(frame: .zero)
     private let scroll = NSScrollView()

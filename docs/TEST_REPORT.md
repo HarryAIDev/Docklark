@@ -129,3 +129,24 @@ Linux 工作流使用 Swift 6.2.1 容器、Ubuntu 的独立 lrzsz 工具和本�
 | Shell 语法及差异空白检查 | 通过 |
 
 本地证据保存在 `test-artifacts/license-packaging-verification/`：构建日志、打包元数据、文件哈希与权限检查记录，以及标记为仅验证用途的 DMG。临时副本已卸载镜像并清理。主工作区没有自动提交，也没有安装或发布验证包；正式打包应提交修复后使用原构建命令。
+
+## 2026-10-13 终端配色、窗口透明度与选项卡外观
+
+本轮在原有 AppKit / SwiftTerm 上增加七套完整配色、可保存的自定义方案、全局窗口不透明度，以及内嵌关闭按钮和颜色继承的一体化标签。方案数据放在 SessionCore，旧 schema-1 配置和旧 `terminalColorScheme` 保持可读，未修改凭据存储或 SSH 认证流程。
+
+| 验证 | 结果 |
+| --- | --- |
+| `xcrun swift build --arch arm64 --product XShellMac` | 通过，macOS 27 / Xcode 27 / Apple Swift 6.4 |
+| `xcrun swift test --arch arm64` | 179 项 XCTest 通过：SessionCore 103 项、XShellMac 76 项；0 失败 |
+| 配置与持久化 | 旧配置、新颜色字段和自定义方案往返保存；未知方案回退；无效颜色与重复 ID 拒绝；保存失败保留原配置；方案引用删除保护通过 |
+| 终端渲染 | ANSI 普通/亮色及真彩色像素验证、XTerm 扩展色表、光标与选中颜色、远端 OSC 颜色保留、跨窗口实时更新，以及缓冲区/选择/滚动位置保留通过 |
+| 标签 | 临时覆盖与连接默认、右键目标绑定、跨窗口移动/重排、关闭命中区域、首页颜色沿用、深浅主题与分屏背景通过 |
+| 标签溢出 | 强制模拟系统切换至 legacy 滚动样式，并在分屏后核对完整标签高度；两个原生操作区域分别负责选择和关闭 |
+| 窗口透明度 | 20%～100% 限制、即时更新、恢复默认、重启读取及新窗口继承通过；独立设置窗口保持不透明 |
+| 原生离线界面 | 验证复制/编辑/保存配色、十六进制输入校验、非当前标签右键改色、关闭非当前标签、分屏标签完整显示、60% 整窗变淡及恢复默认 |
+| 深浅界面证据 | 原生窗口截图保存在 `test-artifacts/appearance/native/`：`workspace-dark.png`、`workspace-light.png`、`palette-manager-light.png` |
+| `git diff --check` | 通过 |
+
+测试和构建日志保存在 `test-artifacts/appearance/swift-test.log`、`swift-build.log`；同目录其他图片为 AppKit 测试缓存，不能替代原生窗口或桌面合成截图。原生预览使用临时 catalog，不启动 SSH，不操作正式连接资料或钥匙串，验证完成后退出。
+
+待用户环境人工验收：真实 SSH / JumpServer 中的 `ls`、Vim 等应用配色，以及透明窗口叠放于其他应用时的桌面穿透合成。窗口捕获工具只能显示单个窗口，60% 设置和整窗变淡的检查不能代替桌面透视验收。本轮未执行 Release / DMG 打包或安装，构建输入提交后再按现有打包流程验证。

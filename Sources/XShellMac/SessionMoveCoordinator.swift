@@ -2,59 +2,6 @@ import AppKit
 import SessionCore
 
 @MainActor
-final class SessionTabButton: NSButton {
-    let sessionID: UUID
-    weak var pane: SessionPaneController?
-    init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
-        sessionID = tab.id; self.pane = pane
-        super.init(frame: .zero)
-        title = "\(tab.session?.state.indicator ?? "○") \(index + 1) \(tab.session?.displayName ?? "新标签")"
-        font = .systemFont(ofSize: 12); bezelStyle = .rounded; setButtonType(.toggle)
-        state = selected ? .on : .off; target = self; action = #selector(selectTab)
-        let text = NSMutableAttributedString(string: title, attributes: [.font: font!, .foregroundColor: NSColor.labelColor])
-        text.addAttribute(.foregroundColor, value: selected ? NSColor.systemGreen : NSColor.secondaryLabelColor, range: NSRange(location: 0, length: 1))
-        attributedTitle = text; attributedAlternateTitle = text
-        toolTip = "\(tab.session?.endpointLabel ?? "快速连接")\n拖动标签可排序、分屏或移到独立窗口。\n标签 ID：\(tab.id)"
-    }
-    required init?(coder: NSCoder) { fatalError("Use init") }
-    @objc private func selectTab() { pane?.workspace?.select(sessionID) }
-    override func mouseDown(with event: NSEvent) {
-        guard let source = pane?.workspace, let window else { return }
-        let origin = window.convertPoint(toScreen: event.locationInWindow)
-        var dragging = false
-        let coordinator = SessionMoveCoordinator.shared
-        defer { coordinator.clearPreview(); if dragging { NSCursor.pop() } }
-        // Native tracking keeps mouse-up and Escape distinguishable; an unaccepted drop is
-        // never mistaken for a request to detach. No pasteboard or global event hook is used.
-        while true {
-            guard let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
-                                              until: Date(timeIntervalSinceNow: 0.1), inMode: .eventTracking, dequeue: true) else {
-                // Track the delivered gesture rather than global hardware button state;
-                // accessibility/remote-control input can have no physical button pressed.
-                if source.window?.isVisible != true { return }
-                continue
-            }
-            if next.type == .keyDown {
-                if next.keyCode == 53 { return }
-                continue
-            }
-            let point = window.convertPoint(toScreen: next.locationInWindow)
-            if next.type == .leftMouseDragged {
-                if !dragging, hypot(point.x - origin.x, point.y - origin.y) >= 5 {
-                    guard source.canMove(sessionID) else { return }
-                    dragging = true; NSCursor.closedHand.push()
-                }
-                if dragging { coordinator.updatePreview(sessionID, from: source, at: point) }
-            } else {
-                if dragging { coordinator.finishDrag(sessionID, from: source, at: point, cancelled: false) }
-                else { selectTab() }
-                return
-            }
-        }
-    }
-}
-
-@MainActor
 final class SessionMoveCoordinator {
     static let shared = SessionMoveCoordinator()
     private let windows = NSHashTable<SessionWindowController>.weakObjects()
@@ -78,7 +25,7 @@ final class SessionMoveCoordinator {
         for pane in workspace.panes.values {
             let tabPoint = pane.tabBar.convert(local, from: nil)
             if pane.tabBar.bounds.contains(tabPoint) {
-                let rows = pane.tabButtons.compactMap(\.superview)
+                let rows = pane.tabButtons
                 let rowPoint = pane.tabBar.row.convert(local, from: nil)
                 let index = rows.firstIndex(where: { rowPoint.x < $0.frame.midX }) ?? rows.count
                 let x = index < rows.count ? rows[index].frame.minX : (rows.last?.frame.maxX ?? 6)

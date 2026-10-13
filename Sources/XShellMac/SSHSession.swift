@@ -9,6 +9,7 @@ import OSLog
 @MainActor
 final class SSHSession: NSObject, TerminalViewDelegate {
     let id = UUID()
+    let tabAppearance = WorkspaceTabAppearance()
     let profile: ConnectionProfile
     let configuration: SSHLaunchConfiguration
     let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
@@ -64,14 +65,17 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
 
-    init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil) throws {
+    init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
+         colors: TerminalColorSettings = .shared) throws {
         self.profile = profile; configuration = try profile.configuration(); automaticName = profile.name
         endpointLabel = configuration.endpointLabel
         self.helperExecutable = helperExecutable ?? Bundle.main.executableURL!.path
         environmentOverride = environment
         localDirectory = environment?["HOME"] ?? NSHomeDirectory()
         super.init()
-        terminal.colorSchemeOverride = profile.terminalColorScheme
+        terminal.colorSettings = colors
+        terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
+        tabAppearance.connectionColor = profile.tabColorRGB
         view.wantsLayer = true; view.layer?.backgroundColor = terminal.nativeBackgroundColor.cgColor
         terminal.onAppearanceChanged = { [weak self] color in
             self?.view.layer?.backgroundColor = color.cgColor; self?.onChanged?()
