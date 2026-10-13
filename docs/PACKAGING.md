@@ -6,7 +6,7 @@
 
 DMG 中只有两个可见项目：左侧 Docklark.app、右侧指向 `/Applications` 的 Applications 符号链接。隐藏的 Finder 布局指定 660×360 窗口、112 像素图标及左右位置，不通过 AppleScript 控制 Finder。布局是本项目生成的数据，不含个人 Finder 历史。
 
-构建依次执行：版本检查 → 版本规则测试 → 核心/AppKit 测试 → Release 编译 → 版本写入 → 图标生成 → 本地签名 → hdiutil 压缩镜像 → 镜像验证 → 只读挂载 → 版本/链接/布局/应用签名检查 → 模拟拖拽复制后的签名检查 → 卸载 → 输出安装包与校验值。
+构建依次执行：版本检查 → 版本规则/构建副本清理/许可证收集测试 → 核心/AppKit 测试 → Release 编译 → 版本写入 → 图标生成 → 许可证收集 → 本地签名 → hdiutil 压缩镜像 → 镜像验证 → 只读挂载 → 版本/链接/布局/应用签名检查 → 模拟拖拽复制后的签名检查 → 卸载 → 输出安装包与校验值。
 
 脚本不操作真正的 `/Applications`。退出旧版后由用户拖动并确认 Finder 的替换提示；安装完成从 Applications 打开，再推出 DMG。已安装应用的配置位于原 Application Support 目录，正常替换 `.app` 不删除这些资料。
 
@@ -51,6 +51,10 @@ Apple 的 `CFBundleShortVersionString` 要求纯数字三段，因此不把下�
 ## 验证范围
 
 `test-version.sh` 在临时 Git 仓库测试递增、文档/空提交、同提交重建、北京时间跨日、分离 HEAD、脏源码拒绝、9→10、浅克隆及恢复、无效版本格式。不会修改全局 Git 配置；测试提交关闭签名和 hooks。
+
+`collect-third-party-notices.sh REPOSITORY_ROOT OUTPUT_DIRECTORY` 将 `THIRD_PARTY.md` 和依赖根目录的 `LICENSE*`、`COPYING*`、`NOTICE*` 文件收集到应用的 `Contents/Resources/ThirdPartyNotices`。同名依赖优先使用 `Vendor`，忽略 SwiftPM 留存的旧缓存副本，避免混合不同版本的许可证。通过系统 `install -m 0644` 写入打包文件，可替换已有只读目标，不修改源文件的内容和权限；复制错误会中止打包。
+
+`test-third-party-notices.sh` 使用临时目录覆盖只读缓存、Vendor 与缓存内容不同时的来源优先级、仅缓存/仅 Vendor、已有只读目标、重复执行、全部通知文件模式、空依赖和含中文/空格路径，并检查源文件保持不变及失败传播。统一构建入口在 Swift 编译前运行此测试，现有 macOS CI 同步覆盖。
 
 原生打包测试会验证镜像可读、Applications 指向正确、应用和镜像版本一致、签名在复制后仍有效。Finder 实际显示和鼠标拖拽仍需用户在 macOS 27 上验收，不把读取布局数据说成已用真实鼠标安装。旧的非开放接口编译错误已修正；快捷键路由测试使用明确的 key-window 状态正/负用例，保留生产环境真实焦点检查，不要求 CI 宿主抢占桌面焦点。
 

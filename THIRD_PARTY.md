@@ -14,7 +14,7 @@
 
 SwiftTerm 使用本地固定源码，因此不再占用远端依赖锁条目。`Package.resolved` 保留解析图中的 h 1.0.1、swift-argument-parser 1.8.2、swift-png 4.5.1。锁定文件记录完整提交；解析下载不代表每一个包都链接进 macOS 应用。
 
-构建脚本将实际下载及 Vendor 中依赖根目录的 LICENSE / COPYING / NOTICE 收集到本地 app 的 ThirdPartyNotices。正式再分发前仍需核对完整依赖图、链接产物、供应链更新和对应许可义务。依赖更新是后续维护工作，不在未测试时自动追踪上游 main。
+构建脚本将实际下载及 Vendor 中依赖根目录的 LICENSE / COPYING / NOTICE 收集到本地 app 的 ThirdPartyNotices。同名依赖优先采用 Vendor，忽略缓存中的旧副本；打包副本统一使用 0644 权限，不修改依赖源文件。正式再分发前仍需核对完整依赖图、链接产物、供应链更新和对应许可义务。依赖更新是后续维护工作，不在未测试时自动追踪上游 main。
 
 ## ZMODEM
 

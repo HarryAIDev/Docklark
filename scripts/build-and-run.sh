@@ -36,6 +36,7 @@ export MACOSX_DEPLOYMENT_TARGET=27.0
 export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 bash scripts/test-version.sh
 bash scripts/test-build-cleanup.sh
+bash scripts/test-third-party-notices.sh
 /usr/bin/xcrun swift test --arch arm64
 /usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
 bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
@@ -53,16 +54,9 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :DocklarkCommit string $COMMIT_SHA" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :DocklarkVersionDate string $VERSION_DATE" "$app/Contents/Info.plist"
 bash scripts/build-icon.sh "$app/Contents/Resources/Docklark.icns"
-cp THIRD_PARTY.md "$app/Contents/Resources/ThirdPartyNotices/"
+bash scripts/collect-third-party-notices.sh "$root" "$app/Contents/Resources/ThirdPartyNotices"
 shopt -s nullglob
 for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
-for checkout in "$root"/.build/checkouts/* "$root"/Vendor/*; do
-  [[ -d "$checkout" ]] || continue
-  notices="$app/Contents/Resources/ThirdPartyNotices/$(basename "$checkout")"; mkdir -p "$notices"
-  for license in "$checkout"/LICENSE* "$checkout"/COPYING* "$checkout"/NOTICE*; do
-    [[ -f "$license" ]] && cp "$license" "$notices/"
-  done
-done
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
