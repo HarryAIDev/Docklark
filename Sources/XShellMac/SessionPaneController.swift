@@ -66,8 +66,9 @@ final class SessionPaneController: NSViewController {
         composer.textContainerInset = NSSize(width: 4, height: 3)
         composer.textContainer?.widthTracksTextView = true
         composer.textContainer?.heightTracksTextView = false
-        composer.textContainer?.containerSize.height = .greatestFiniteMagnitude
-        composer.maxSize = NSSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        // 明确几何数值类型，避免 NSSize 的 CGFloat / Double 构造重载歧义。
+        composer.textContainer?.containerSize.height = CGFloat.greatestFiniteMagnitude
+        composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         let composeScroll = NSScrollView(); composeScroll.documentView = composer
         composeScroll.hasVerticalScroller = true; composeScroll.borderType = .bezelBorder
         composeScroll.autohidesScrollers = true; composeScroll.scrollerStyle = .overlay
