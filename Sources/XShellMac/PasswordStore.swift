@@ -6,6 +6,10 @@ import SessionCore
 struct ConnectionEdit {
     let profile: ConnectionProfile
     let password: String?
+    let connectAfterSave: Bool
+    init(profile: ConnectionProfile, password: String?, connectAfterSave: Bool = false) {
+        self.profile = profile; self.password = password; self.connectAfterSave = connectAfterSave
+    }
 }
 
 @MainActor

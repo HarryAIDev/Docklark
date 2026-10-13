@@ -1,0 +1,201 @@
+import Foundation
+import CSafeFiles
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+public struct SSHKeyRecord: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public var name: String
+    public let fingerprint: String
+    public let hasPrivateKey: Bool
+    public let createdAt: Date
+}
+
+/// Keys are separate from connection JSON. Each key occupies an immutable UUID directory.
+/// Secret input travels through ssh-keygen's stdin, never argv, environment, logs or metadata.
+public struct SSHKeyLibrary: Sendable {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
+    public static var standard: Self {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return Self(directory: support.appendingPathComponent("XShellMac/Keys"))
+    }
+    public enum Algorithm: String, CaseIterable, Sendable {
+        case ed25519, rsa3072, rsa4096, rsa2048, ecdsa256, ecdsa384, ecdsa521
+        public var title: String {
+            switch self {
+            case .ed25519: "Ed25519（推荐）"
+            case .rsa3072: "RSA 3072"
+            case .rsa4096: "RSA 4096"
+            case .rsa2048: "RSA 2048（兼容）"
+            case .ecdsa256: "ECDSA 256"
+            case .ecdsa384: "ECDSA 384"
+            case .ecdsa521: "ECDSA 521"
+            }
+        }
+        var arguments: [String] {
+            switch self {
+            case .ed25519: ["-t", "ed25519"]
+            case .rsa2048: ["-t", "rsa", "-b", "2048"]
+            case .rsa3072: ["-t", "rsa", "-b", "3072"]
+            case .rsa4096: ["-t", "rsa", "-b", "4096"]
+            case .ecdsa256: ["-t", "ecdsa", "-b", "256"]
+            case .ecdsa384: ["-t", "ecdsa", "-b", "384"]
+            case .ecdsa521: ["-t", "ecdsa", "-b", "521"]
+            }
+        }
+    }
+    private static func validateText(_ value: String, maximum: Int, allowEmpty: Bool = true) throws {
+        guard (allowEmpty || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty), value.utf8.count <= maximum,
+              !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw ConfigurationError("密钥名称、注释或口令过长、为空或包含控制字符。")
+        }
+    }
+    public func privateKeyURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("key") }
+    private func folderURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString) }
+    public func records() throws -> [SSHKeyRecord] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        try requireDirectory(directory)
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { UUID(uuidString: $0.lastPathComponent) != nil }.map { folder in
+                try requireDirectory(folder)
+                let record = try JSONDecoder().decode(SSHKeyRecord.self, from: Self.readRegularFile(folder.appendingPathComponent("metadata.json"), maximumBytes: 16384))
+                guard record.id.uuidString == folder.lastPathComponent else { throw ConfigurationError("密钥元数据与目录不匹配；未修改原文件。") }
+                return record
+            }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    public func publicKey(_ record: SSHKeyRecord) throws -> String {
+        try requireDirectory(directory); try requireDirectory(folderURL(record))
+        return String(decoding: try Self.readRegularFile(folderURL(record).appendingPathComponent("key.pub"), maximumBytes: 65536), as: UTF8.self)
+    }
+    public func privateKeyData(_ record: SSHKeyRecord) throws -> Data {
+        guard record.hasPrivateKey else { throw ConfigurationError("该记录只有公钥，不能用于私钥认证。") }
+        try requireDirectory(directory); try requireDirectory(folderURL(record))
+        return try Self.readRegularFile(privateKeyURL(record), maximumBytes: 1024 * 1024)
+    }
+    public func generate(name: String, algorithm: Algorithm, comment: String, passphrase: String) throws -> SSHKeyRecord {
+        try Self.validateText(name, maximum: 256, allowEmpty: false)
+        try Self.validateText(comment, maximum: 1024)
+        try Self.validateText(passphrase, maximum: 1022)
+        return try install(name: name, privateKey: true) { folder in
+            let key = folder.appendingPathComponent("key")
+            _ = try Self.runKeygen(["-q", "-a", "100"] + algorithm.arguments + ["-C", comment, "-f", key.path], input: passphrase + "\n" + passphrase + "\n")
+        }
+    }
+    public func importKey(from source: URL, name: String, privateKey: Bool, passphrase: String = "") throws -> SSHKeyRecord {
+        try Self.validateText(name, maximum: 256, allowEmpty: false)
+        try Self.validateText(passphrase, maximum: 1022)
+        let data = try Self.readRegularFile(source, maximumBytes: 1024 * 1024)
+        return try install(name: name, privateKey: privateKey) { folder in
+            let destination = folder.appendingPathComponent(privateKey ? "key" : "key.pub")
+            try data.write(to: destination, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+            if privateKey {
+                let publicData = try Self.runKeygen(["-y", "-f", destination.path], input: passphrase + "\n")
+                try publicData.write(to: folder.appendingPathComponent("key.pub"), options: .withoutOverwriting)
+            } else {
+                let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.contains("\n"), ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-"].contains(where: text.hasPrefix) else {
+                    throw ConfigurationError("请选择单行 OpenSSH 公钥。RFC4716、PPK 或 Xshell 专有文件请先导出为 OpenSSH 格式。")
+                }
+            }
+        }
+    }
+    public func remove(_ record: SSHKeyRecord, referencedPaths: [String]) throws {
+        try requireDirectory(directory); try requireDirectory(folderURL(record))
+        let target = privateKeyURL(record).standardizedFileURL.resolvingSymlinksInPath().path
+        guard !referencedPaths.contains(where: { !$0.isEmpty && URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path == target }) else {
+            throw ConfigurationError("仍有保存的连接使用这把私钥，请先修改连接的认证配置。")
+        }
+        try FileManager.default.removeItem(at: folderURL(record))
+    }
+    private func install(name: String, privateKey: Bool, populate: (URL) throws -> Void) throws -> SSHKeyRecord {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try requireDirectory(directory)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let staging = directory.appendingPathComponent(".staging-" + UUID().uuidString)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: staging) }
+        try populate(staging)
+        let publicURL = staging.appendingPathComponent("key.pub")
+        let fingerprint = String(decoding: try Self.runKeygen(["-l", "-E", "sha256", "-f", publicURL.path]), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fingerprint.isEmpty else { throw ConfigurationError("无法验证公钥指纹，密钥未导入。") }
+        let record = SSHKeyRecord(id: UUID(), name: name, fingerprint: fingerprint, hasPrivateKey: privateKey, createdAt: Date())
+        let metadata = staging.appendingPathComponent("metadata.json")
+        try JSONEncoder().encode(record).write(to: metadata, options: .withoutOverwriting)
+        for leaf in privateKey ? ["key", "key.pub", "metadata.json"] : ["key.pub", "metadata.json"] {
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staging.appendingPathComponent(leaf).path)
+        }
+        try manager.moveItem(at: staging, to: folderURL(record))
+        return record
+    }
+    private func requireDirectory(_ url: URL) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ConfigurationError("密钥目录无效或为符号链接，已停止操作。") }
+    }
+    public static func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        var size: Int64 = 0
+        let fd = xs_open_read(url.path, &size)
+        guard fd >= 0 else { throw ConfigurationError("无法读取文件；请选择常规文件，不支持符号链接或设备文件。") }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard size > 0, size <= maximumBytes else { throw ConfigurationError("文件为空或超过允许的大小。") }
+        let data = try file.read(upToCount: maximumBytes + 1) ?? Data()
+        guard data.count <= maximumBytes else { throw ConfigurationError("文件在读取时增大，已停止操作。") }
+        return data
+    }
+    /// Publish a mode-0600 file without overwriting another file or following a symlink.
+    public static func exportData(_ data: Data, to url: URL) throws {
+        let parent = xs_open_directory(url.deletingLastPathComponent().path)
+        guard parent >= 0 else { throw ConfigurationError("无法安全打开导出目录；请勿选择符号链接目录。") }
+        defer { close(parent) }
+        let temporary = ".docklark-export-" + UUID().uuidString
+        let fd = xs_create_at(parent, temporary)
+        guard fd >= 0 else { throw ConfigurationError("无法安全创建导出文件。") }
+        defer { _ = xs_unlink_at(parent, temporary) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        try file.write(contentsOf: data); try file.synchronize(); try file.close()
+        guard xs_publish_at(parent, temporary, url.lastPathComponent) == 0 else {
+            throw ConfigurationError("导出未完成：目标已存在或目录不可写；请选择新的文件名，原文件未覆盖。")
+        }
+    }
+    private static func runKeygen(_ arguments: [String], input: String = "") throws -> Data {
+        let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+        let executable = "/usr/bin/ssh-keygen"
+        // RP_ALLOW_STDIN still prefers /dev/tty; the C helper creates a detached session.
+        // Secrets are only in this bounded pipe, never in the argument/environment arrays.
+        let args = ([executable] + arguments).map { $0.withCString { strdup($0) } }
+        let env = ["PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "SSH_ASKPASS_REQUIRE=never"].map { $0.withCString { strdup($0) } }
+        defer { args.forEach { free($0) }; env.forEach { free($0) } }
+        guard args.allSatisfy({ $0 != nil }), env.allSatisfy({ $0 != nil }) else { throw ConfigurationError("无法分配密钥工具参数。") }
+        try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+        try stdin.fileHandleForWriting.close()
+        let pid = (args + [nil]).withUnsafeBufferPointer { argv in
+            (env + [nil]).withUnsafeBufferPointer { environment in
+                xs_spawn_detached(executable, argv.baseAddress, environment.baseAddress,
+                    stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
+                    stderr.fileHandleForWriting.fileDescriptor)
+            }
+        }
+        try? stdin.fileHandleForReading.close()
+        try? stderr.fileHandleForWriting.close(); try? stdout.fileHandleForWriting.close()
+        guard pid > 0 else { throw ConfigurationError("无法启动隔离的系统 ssh-keygen 子进程。") }
+        // Drain stderr separately so prompts can never become part of the derived public key.
+        let errorDrain = DispatchGroup(); errorDrain.enter()
+        DispatchQueue.global().async { _ = stderr.fileHandleForReading.readDataToEndOfFile(); errorDrain.leave() }
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        let status = xs_wait_child(pid); errorDrain.wait()
+        guard status == 0 else {
+            throw ConfigurationError("ssh-keygen 未完成操作（退出码 \(status)）。请检查密钥格式、口令和目录权限；原文件未被修改。")
+        }
+        guard data.count <= 1024 * 1024 else { throw ConfigurationError("密钥工具输出异常。") }
+        return data
+    }
+}

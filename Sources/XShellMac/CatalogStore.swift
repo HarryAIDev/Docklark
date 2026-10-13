@@ -33,6 +33,16 @@ final class CatalogStore {
         }
         return true
     }
+    private func retainConnectionFolders(_ catalog: inout Catalog) {
+        var folders = Set(catalog.connectionFolders)
+        for connection in catalog.connections {
+            // Preserve legacy labels as-is; only materialize valid directory paths.
+            if (try? ConnectionFolder.validate(connection.group)) != nil {
+                folders.formUnion(ConnectionFolder.ancestors(of: connection.group))
+            }
+        }
+        catalog.connectionFolders = folders.sorted()
+    }
     private func didSave(_ next: Catalog) {
         let previous = value
         value = next
@@ -48,7 +58,7 @@ final class CatalogStore {
     @discardableResult
     func modify(_ body: (inout Catalog) -> Void) -> Bool {
         guard canWrite() else { return false }
-        var next = value; body(&next)
+        var next = value; body(&next); retainConnectionFolders(&next)
         do { try file.save(next); didSave(next); return true }
         catch { reportError("保存失败，原配置保持不变", error.localizedDescription); return false }
     }
@@ -59,6 +69,7 @@ final class CatalogStore {
         var next = value
         if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
         else { next.connections.append(profile) }
+        retainConnectionFolders(&next)
         do {
             try next.validate()
             var previousPassword: String?

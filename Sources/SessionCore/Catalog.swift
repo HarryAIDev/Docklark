@@ -34,6 +34,9 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var terminalColorScheme: TerminalColorScheme?
     public var terminalPaletteID: String?
     public var tabColorRGB: UInt32?
+    public var notes: String?
+    public var modifiedAt: Date?
+    public var sshOptions: ConnectionOptions?
     public var authenticationMethod: SSHAuthenticationMethod {
         authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
     }
@@ -44,21 +47,28 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
                 host: String = "", port: Int = 22, username: String = "", identityFile: String = "",
                 group: String = "默认", favorite: Bool = true, authentication: SSHAuthenticationMethod? = nil,
                 terminalColorScheme: TerminalColorScheme? = nil, terminalPaletteID: String? = nil,
-                tabColorRGB: UInt32? = nil) {
+                tabColorRGB: UInt32? = nil, notes: String? = nil, modifiedAt: Date? = nil,
+                sshOptions: ConnectionOptions? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.host = host; self.port = port
         self.username = username; self.identityFile = identityFile; self.group = group; self.favorite = favorite
         self.authentication = authentication
         self.terminalColorScheme = terminalColorScheme
         self.terminalPaletteID = terminalPaletteID; self.tabColorRGB = tabColorRGB
+        self.notes = notes; self.modifiedAt = modifiedAt; self.sshOptions = sshOptions
     }
     public func configuration() throws -> SSHLaunchConfiguration {
         try SSHLaunchConfiguration(host: host, port: String(port), username: username,
-                                   identityFile: identityFile, authentication: authenticationMethod)
+                                   identityFile: identityFile, authentication: authenticationMethod, options: sshOptions ?? ConnectionOptions())
     }
     public func validate() throws {
         try validateLabel(name, field: "连接名称")
         try validateLabel(group, field: "分组")
         _ = try configuration()
+        if let notes {
+            guard notes.utf8.count <= 16384, !notes.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t"
+            }) else { throw ConfigurationError("说明最多 16384 字节，不能包含隐藏控制字符。") }
+        }
         if let tabColorRGB, tabColorRGB > 0xFFFFFF { throw ConfigurationError("选项卡颜色必须为有效的 RGB 颜色。") }
         if let terminalPaletteID {
             guard !terminalPaletteID.isEmpty, terminalPaletteID.utf8.count <= 128,
@@ -68,7 +78,7 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
         }
     }
     public func matches(_ query: String) -> Bool {
-        query.isEmpty || [name, group, host, username, kind.title].contains { $0.localizedCaseInsensitiveContains(query) }
+        query.isEmpty || [name, group, host, username, kind.title, notes ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -112,13 +122,16 @@ public struct Catalog: Codable, Equatable, Sendable {
     public var connections: [ConnectionProfile] = []
     public var commands: [QuickCommand] = []
     public var terminalPalettes: [TerminalPalette] = []
+    /// Explicit paths retain empty folders; legacy connection groups are also shown.
+    public var connectionFolders: [String] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes, connectionFolders }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         connections = try values.decode([ConnectionProfile].self, forKey: .connections)
         commands = try values.decode([QuickCommand].self, forKey: .commands)
+        connectionFolders = try values.decodeIfPresent([String].self, forKey: .connectionFolders) ?? []
         terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
     }
     public func validate() throws {
@@ -127,6 +140,10 @@ public struct Catalog: Codable, Equatable, Sendable {
         guard Set(connections.map(\.id)).count == connections.count, Set(commands.map(\.id)).count == commands.count
         else { throw ConfigurationError("配置中存在重复 ID。") }
         try connections.forEach { try $0.validate() }; try commands.forEach { try $0.validate() }
+        guard connectionFolders.count <= 10000, Set(connectionFolders).count == connectionFolders.count else {
+            throw ConfigurationError("目录数量超过上限或存在重复目录。")
+        }
+        try connectionFolders.forEach { try ConnectionFolder.validate($0) }
         guard terminalPalettes.count <= 1000, Set(terminalPalettes.map(\.id)).count == terminalPalettes.count,
               terminalPalettes.allSatisfy({ $0.id.hasPrefix("custom.") }) else {
             throw ConfigurationError("自定义配色方案数量超限或存在无效、重复 ID。")

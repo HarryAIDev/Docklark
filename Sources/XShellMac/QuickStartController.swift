@@ -23,8 +23,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     private let document = QuickStartDocument()
     private let titleLabel = label("⚡ Quick Start")
     private let subtitle = label("快速连接", small: true)
-    private let emptyLabel = label("从右侧新建连接，或输入 SSH 地址开始使用")
-    private var newButton: NSButton!
+    private let emptyLabel = label("从右侧连接管理添加连接，或输入 SSH 地址开始使用")
     private var manageButton: NSButton!
     private var tiles: [NSButton] = []
     private var suggestions: [ConnectionProfile] = []
@@ -46,15 +45,10 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         addressField.completes = false; addressField.delegate = self
         addressField.target = self; addressField.action = #selector(connectInput)
         addressField.setAccessibilityLabel("快速连接地址或已保存连接")
-        newButton = ActionButton("") { [weak self] in
-            guard let self else { return }; self.workspace?.select(self.id); self.workspace?.createConnection()
-        }
-        newButton.image = NSImage(systemSymbolName: "plus.rectangle", accessibilityDescription: "新建连接")
-        newButton.toolTip = "新建连接"
         manageButton = ActionButton("") { [weak self] in self?.workspace?.onManageConnections?() }
         manageButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "连接管理")
         manageButton.toolTip = "连接管理"
-        for child in [titleLabel, subtitle, addressField, newButton!, manageButton!, emptyLabel] { document.addSubview(child) }
+        for child in [titleLabel, subtitle, addressField, manageButton!, emptyLabel] { document.addSubview(child) }
         NotificationCenter.default.addObserver(self, selector: #selector(recentChanged(_:)), name: RecentConnectionsStore.changed, object: nil)
         reload()
     }
@@ -93,8 +87,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         if document.frame.size != NSSize(width: width, height: height) { document.frame.size = NSSize(width: width, height: height) }
         titleLabel.frame = NSRect(x: left, y: top, width: 230, height: 30)
         subtitle.frame = NSRect(x: left + 240, y: top + 9, width: max(0, contentWidth - 240), height: 20)
-        addressField.frame = NSRect(x: left, y: top + 42, width: contentWidth - 90, height: 32)
-        newButton.frame = NSRect(x: left + contentWidth - 82, y: top + 43, width: 34, height: 28)
+        addressField.frame = NSRect(x: left, y: top + 42, width: contentWidth - 48, height: 32)
         manageButton.frame = NSRect(x: left + contentWidth - 40, y: top + 43, width: 34, height: 28)
         for (index, tile) in tiles.enumerated() {
             let cellWidth = contentWidth / CGFloat(columns)

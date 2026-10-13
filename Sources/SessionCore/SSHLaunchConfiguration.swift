@@ -13,10 +13,11 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
     public let username: String
     public let identityFile: String?
     public let authentication: SSHAuthenticationMethod
+    public let options: ConnectionOptions
     public let executable = "/usr/bin/ssh"
 
     public init(host: String, port: String, username: String, identityFile: String = "",
-                authentication: SSHAuthenticationMethod? = nil) throws {
+                authentication: SSHAuthenticationMethod? = nil, options: ConnectionOptions = ConnectionOptions()) throws {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let portText = port.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,6 +52,8 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
         if method == .password && !identityFile.isEmpty {
             throw ConfigurationError("密码认证不能同时指定私钥。")
         }
+        try options.validate()
+        self.options = options
         self.host = host
         self.port = portValue
         self.username = username
@@ -65,10 +68,14 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
             "-F", "/dev/null", "-tt",
             "-o", "StrictHostKeyChecking=ask",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
-            "-o", "PermitLocalCommand=no", "-o", "ClearAllForwardings=yes",
+            "-o", "PermitLocalCommand=no",
+            "-o", "ClearAllForwardings=\((options.forwards ?? []).isEmpty ? "yes" : "no")",
+            "-o", "ExitOnForwardFailure=yes", "-o", "GatewayPorts=no",
             "-o", "ControlMaster=no", "-o", "ControlPath=none",
-            "-o", "EscapeChar=none", "-o", "ConnectTimeout=15",
-            "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
+            "-o", "EscapeChar=none", "-o", "ConnectTimeout=\(options.connectTimeout ?? 15)",
+            "-o", "ServerAliveInterval=\(options.keepAliveInterval ?? 30)",
+            "-o", "ServerAliveCountMax=\(options.keepAliveCount ?? 3)",
+            "-o", "Compression=\(options.compression == true ? "yes" : "no")",
             "-p", String(port), "-l", username
         ]
         if authentication == .password {
@@ -79,6 +86,7 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
         if let identityFile {
             result += ["-o", "IdentitiesOnly=yes", "-i", identityFile]
         }
+        for forward in options.forwards ?? [] { result += [forward.kind.flag, forward.specification] }
         return result + [host]
     }
 

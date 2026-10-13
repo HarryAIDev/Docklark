@@ -116,14 +116,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     private func buildInterface() {
         guard let content = window?.contentView else { return }
-        let new = ActionButton("＋ 新建连接") { [weak self] in self?.createConnection() }
         let manage = ActionButton("连接管理") { [weak self] in self?.onManageConnections?() }
         let newWindow = ActionButton("新窗口") { [weak self] in self?.onNewWindow?() }
         disconnectButton = ActionButton("断开") { [weak self] in self?.disconnectSelected() }
         reconnectButton = ActionButton("重连") { [weak self] in self?.reconnectSelected() }
         uploadButton = ActionButton("上传文件") { [weak self] in self?.selected?.requestUpload() }
         let rename = ActionButton("重命名标签") { [weak self] in self?.renameSelected() }
-        let toolbar = NSStackView(views: [new, manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename])
+        let toolbar = NSStackView(views: [manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename])
         toolbar.spacing = 6; toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
         for view in [favoriteBar, toolbar, layoutContainer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
