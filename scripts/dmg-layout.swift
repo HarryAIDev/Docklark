@@ -191,7 +191,7 @@ func render(_ layout: InstallerLayout, output: URL, preview: URL) throws {
     for scale in [1, 2] {
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale,
             pixelsHigh: Int(size.height) * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-            isPlanar: false, colorSpaceName: .sRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
             let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw LayoutError(message: "Cannot create installer artwork.") }
         bitmap.size = size
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
