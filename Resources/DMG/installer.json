@@ -1,0 +1,9 @@
+{
+  "window": [720, 480],
+  "backgroundSize": [720, 440],
+  "app": [180, 240],
+  "applications": [540, 240],
+  "iconSize": 112,
+  "textSize": 15,
+  "backgroundFile": ".background/installer.tiff"
+}

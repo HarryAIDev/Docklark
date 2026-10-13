@@ -22,6 +22,8 @@ jobs:
           uname -m
           xcodebuild -version
           xcrun swift --version
+      - name: Test installer layout and native artwork
+        run: bash scripts/test-dmg-layout.sh
       - name: Test, build, sign and verify drag-install DMG (no server connections)
         env:
           XSHELL_UI_EVIDENCE: ${{ github.workspace }}/build/ui
@@ -66,6 +68,7 @@ jobs:
       - name: Core tests and independent binary interoperability
         run: |
           bash scripts/test-version.sh
+          bash scripts/test-dmg-layout.sh
           swift test
           swift build -c release --product ZModemProbe
           ZMODEM_PROBE="$PWD/.build/release/ZModemProbe" INTEROP_LARGE_MIB=100 python3 scripts/test-zmodem-interop.py

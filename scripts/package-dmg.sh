@@ -23,7 +23,7 @@ read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
 [[ "$(read_key DocklarkDisplayVersion "$plist")" == "$DISPLAY_VERSION" ]]
 [[ "$(read_key DocklarkCommit "$plist")" == "$COMMIT_SHA" ]]
 /usr/bin/codesign --verify --strict "$app"
-mkdir -p "$root/build" "$root/dist" "$root/.build/dmg.noindex"
+mkdir -p "$root/build/ui" "$root/dist" "$root/.build/dmg.noindex"
 work="$(mktemp -d "$root/.build/dmg.noindex/work.XXXXXX")"
 mountpoint="$work/mounted"
 attached=0
@@ -44,14 +44,38 @@ ln -s /Applications "$work/payload/Applications"
 touch "$work/payload/.metadata_never_index"
 /usr/bin/gzip -dc "$root/Resources/DMG/FinderLayout.dsstore.gz" > "$work/payload/.DS_Store"
 [[ -s "$work/payload/.DS_Store" ]]
+layout="$root/Resources/DMG/installer.json"
+/usr/bin/xcrun swiftc -swift-version 6 "$root/scripts/dmg-layout.swift" -o "$work/dmg-layout"
+# Finder still requires a Carbon Alias in icvp, rather than modern bookmark data.
+/usr/bin/xcrun clang -Wall -Wextra -Werror -Wno-deprecated-declarations "$root/scripts/dmg-alias.c" -framework CoreServices -o "$work/dmg-alias"
+"$work/dmg-layout" self-test "$layout" "$work/payload/.DS_Store"
+"$work/dmg-layout" render "$layout" "$work/payload/.background/installer.tiff" "$root/build/ui/installer-background.png"
+# The alias must be created on the real volume, with its actual file IDs.
+# A reference to the build directory or a reusable template alias goes stale.
+scratch="$work/writable.dmg"
 image="$work/Docklark.dmg"
-/usr/bin/hdiutil create -quiet -volname Docklark -srcfolder "$work/payload" -format UDZO -fs HFS+ "$image"
-/usr/bin/hdiutil verify "$image"
+/usr/bin/hdiutil create -quiet -volname Docklark -srcfolder "$work/payload" -format UDRW -fs HFS+ "$scratch"
 attached=1
-/usr/bin/hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint" -plist > "$work/attached.plist"
+/usr/bin/hdiutil attach "$scratch" -nobrowse -mountpoint "$mountpoint" -plist > "$work/attached.plist"
+"$work/dmg-alias" create "$mountpoint/.DS_Store" "$mountpoint/.background/installer.tiff" "$work/background.alias"
+"$work/dmg-layout" configure "$layout" "$mountpoint/.DS_Store" "$work/background.alias"
+cp "$mountpoint/.DS_Store" "$work/expected.DS_Store"
+/usr/bin/hdiutil detach "$mountpoint" -quiet
+attached=0
+/usr/bin/hdiutil convert "$scratch" -format UDZO -o "$image" -quiet
+/usr/bin/hdiutil verify "$image"
+# Verify at a different mount path, with the writable original unmounted.
+mountpoint="$work/verify-mounted"
+mkdir -p "$mountpoint"
+attached=1
+/usr/bin/hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint" -plist > "$work/verified.plist"
 [[ "$(readlink "$mountpoint/Applications")" == /Applications ]]
 [[ -f "$mountpoint/.DS_Store" && -d "$mountpoint/Docklark.app" && -f "$mountpoint/.metadata_never_index" ]]
-cmp "$work/payload/.DS_Store" "$mountpoint/.DS_Store"
+cmp "$work/expected.DS_Store" "$mountpoint/.DS_Store"
+cmp "$work/payload/.background/installer.tiff" "$mountpoint/.background/installer.tiff"
+"$work/dmg-layout" verify "$layout" "$mountpoint/.DS_Store" "$work/verified.alias"
+"$work/dmg-layout" image "$layout" "$mountpoint/.background/installer.tiff"
+"$work/dmg-alias" verify "$mountpoint/.DS_Store" "$mountpoint/.background/installer.tiff" "$work/verified.alias"
 [[ "$(read_key DocklarkDisplayVersion "$mountpoint/Docklark.app/Contents/Info.plist")" == "$DISPLAY_VERSION" ]]
 [[ "$(read_key DocklarkCommit "$mountpoint/Docklark.app/Contents/Info.plist")" == "$COMMIT_SHA" ]]
 /usr/bin/codesign --verify --strict "$mountpoint/Docklark.app"
@@ -67,7 +91,8 @@ mv -f "$image" "$root/dist/$name"
 {
   printf '%s\n' "$metadata"
   printf 'DMG=%s\nFINDER_LAYOUT=Docklark.app (left), Applications -> /Applications (right)\n' "$name"
-  printf 'CHECKS=image verification, read-only mount, metadata, Finder layout, symlink, app signature, simulated drag-copy signature\n'
+  printf 'FINDER_BACKGROUND=English drag-to-install artwork; 720x440 points; 1x/2x TIFF\n'
+  printf 'CHECKS=image verification, relocated read-only mount, metadata, Finder layout, background alias resolution, Retina artwork, symlink, app signature, simulated drag-copy signature\n'
   printf 'SIGNING=ad-hoc local development; not Developer ID notarized\n'
 } > "$root/build/package-info.txt"
 printf '\nInstaller: %s/dist/%s\n' "$root" "$name"

@@ -15,6 +15,17 @@ final class SearchAndLayoutTests: XCTestCase {
         workspace.showWindow(nil); workspace.window?.contentView?.layoutSubtreeIfNeeded()
         return workspace
     }
+    /// Layout tests need a known canvas, not the CI runner's virtual display.
+    /// Only these fixtures drop the title bar: AppKit constrains titled windows
+    /// to the screen when ordered/resized. Production windows are unchanged.
+    private func setLayoutCanvas(_ workspace: SessionWindowController, width: CGFloat = 1280, height: CGFloat = 820) throws {
+        let window = try XCTUnwrap(workspace.window)
+        window.styleMask.remove(.titled)
+        window.setContentSize(NSSize(width: width, height: height))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.contentView!.bounds.width, width, accuracy: 1)
+        XCTAssertEqual(window.contentView!.bounds.height, height, accuracy: 1)
+    }
     @discardableResult
     private func add(_ name: String, to workspace: SessionWindowController, text: String = "") -> SSHSession {
         workspace.open(ConnectionProfile(name: name, host: "example.invalid", username: "offline"), startImmediately: false)
@@ -152,6 +163,7 @@ final class SearchAndLayoutTests: XCTestCase {
     }
     func testSplitNestedMergeAndGreenSelectionForEachPane() async throws {
         let workspace = try makeWorkspace()
+        try setLayoutCanvas(workspace)
         let a = add("开发服务器", to: workspace, text: "OFFLINE DEMO · 开发环境\r\n$ pwd\r\n/home/dev\r\n"),
             b = add("日志监控", to: workspace, text: "OFFLINE DEMO · 日志监控\r\n[INFO] service ready\r\n"),
             c = add("数据库", to: workspace, text: "OFFLINE DEMO · 数据库\r\n$ uptime\r\n14 days\r\n")
@@ -181,6 +193,7 @@ final class SearchAndLayoutTests: XCTestCase {
     }
     func testNativeDividerCanResizeAndRetainsRatioAcrossTabMoves() async throws {
         let workspace = try makeWorkspace()
+        try setLayoutCanvas(workspace)
         let a = add("A", to: workspace), b = add("B", to: workspace), c = add("C", to: workspace)
         try await settle(workspace)
         let firstPane = workspace.layout.activePane
@@ -199,6 +212,25 @@ final class SearchAndLayoutTests: XCTestCase {
         workspace.window?.setContentSize(NSSize(width: 1000, height: 800)); try await settle(workspace)
         XCTAssertGreaterThanOrEqual(workspace.panes[firstPane]!.view.bounds.width, 420)
         XCTAssertTrue(workspace.session(a.id) === a)
+    }
+    func testSmallCanvasRejectsNestedSplitAndClampsDividerWithoutLosingSessions() async throws {
+        let workspace = try makeWorkspace()
+        try setLayoutCanvas(workspace, width: 1000, height: 700)
+        let a = add("A", to: workspace), b = add("B", to: workspace), c = add("C", to: workspace)
+        try await settle(workspace)
+        let pane = workspace.layout.activePane
+        XCTAssertTrue(SessionMoveCoordinator.shared.move(b.id, from: workspace, to: workspace, pane: pane, edge: .right))
+        try await settle(workspace)
+        let before = workspace.layout
+        XCTAssertFalse(SessionMoveCoordinator.shared.move(c.id, from: workspace, to: workspace, pane: pane, edge: .bottom))
+        XCTAssertEqual(workspace.layout, before)
+        let split = try XCTUnwrap(descendants(workspace.layoutContainer).compactMap { $0 as? NSSplitView }.first)
+        split.setPosition(790, ofDividerAt: 0); try await settle(workspace)
+        XCTAssertLessThan(split.arrangedSubviews[0].frame.width, 790)
+        for view in split.arrangedSubviews { XCTAssertGreaterThanOrEqual(view.frame.width, 420) }
+        XCTAssertTrue(workspace.session(a.id) === a)
+        XCTAssertTrue(workspace.session(b.id) === b)
+        XCTAssertTrue(workspace.session(c.id) === c)
     }
     func testTransferAcrossWindowsRetainsObjectHistoryAndCallbacks() async throws {
         let source = try makeWorkspace(), target = try makeWorkspace()
