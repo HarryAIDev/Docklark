@@ -26,6 +26,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private var process: LocalProcess? { state == .local ? localProcess?.child : remoteProcess?.child }
     private var bridge: SessionBridge?
     private var bridgeClient: Int32?
+    private var monitorSocketPath: String?
     private let helperExecutable: String
     private let environmentOverride: [String: String]?
     private var localDirectory = FileManager.default.homeDirectoryForCurrentUser.path
@@ -64,6 +65,15 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var canUpload: Bool { state == .connected && canAcceptInput }
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
+
+    /// Only an authenticated app-managed SSH entry can be monitored. Do not infer an
+    /// asset identity from terminal output, manual commands or a jump-server menu.
+    var resourceMonitorTarget: RemoteMonitorTarget? {
+        guard state == .connected, !disconnecting, lastManualInvocation == nil,
+              let monitorSocketPath else { return nil }
+        return try? RemoteMonitorTarget(generation: inputGeneration, socketPath: monitorSocketPath,
+                                        host: configuration.host, port: configuration.port, username: configuration.username)
+    }
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
          colors: TerminalColorSettings = .shared) throws {
@@ -202,7 +212,15 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 MainActor.assumeIsolated { self?.tickTransfer() }
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
-            let args = control.connectionArguments(lastManualInvocation?.arguments ?? configuration.arguments, ticket: inputGeneration)
+            var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
+            if lastManualInvocation == nil {
+                // Unique to this connection generation; the containing directory is 0700.
+                // First-value-wins overrides the safe default ControlMaster=no only here.
+                let socket = control.directory.appendingPathComponent("m-\(inputGeneration.uuidString)").path
+                monitorSocketPath = socket
+                connectionArguments = RemoteMetricsCommand.masterOptions(socketPath: socket) + connectionArguments
+            } else { monitorSocketPath = nil }
+            let args = control.connectionArguments(connectionArguments, ticket: inputGeneration)
             child.child.startProcess(executable: "/usr/bin/ssh", args: args,
                 environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: lastManualInvocation?.directory)
         } catch {
@@ -249,6 +267,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
         interruptTransfer("SSH 已断开，文件传输已停止。")
+        monitorSocketPath = nil
         transition(next, text, newTarget: true)
         askPassContext?.close(); askPassContext = nil; dismissChooser()
         timer?.invalidate(); timer = nil; transfer.connectionClosed()
@@ -256,6 +275,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if stopLocal { localProcess?.stop() }
     }
     private func cleanRemote() {
+        monitorSocketPath = nil
         askPassContext?.close(); askPassContext = nil; clearWriter()
         dismissChooser(); timer?.invalidate(); timer = nil; transfer.connectionClosed()
         remoteProcess = nil

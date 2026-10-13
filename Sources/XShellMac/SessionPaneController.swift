@@ -4,6 +4,7 @@ import SessionCore
 @MainActor
 final class SessionPaneView: NSView {
     weak var controller: SessionPaneController?
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); controller?.refreshMonitoring() }
 }
 
 @MainActor
@@ -18,7 +19,10 @@ final class SessionPaneController: NSViewController {
     private let status = label("未连接", small: true)
     private let target = label("仅当前会话", small: true)
     private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
-    let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
+    let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 700, height: 22))
+    let monitorBar = ResourceMonitorBar()
+    let resourceMonitor = ResourceMonitor()
+    private var systemSleeping = false
     private var footer: NSStackView!
     private var terminalWithFooter: NSLayoutConstraint!
     private var terminalWithoutFooter: NSLayoutConstraint!
@@ -32,6 +36,22 @@ final class SessionPaneController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         let root = SessionPaneView(frame: NSRect(x: 0, y: 0, width: 420, height: 340)); root.controller = self; view = root
         buildInterface(); reloadCatalog()
+        resourceMonitor.onChange = { [weak self] in
+            guard let self else { return }
+            self.monitorBar.update(self.resourceMonitor.presentation, endpoint: self.selected?.endpointLabel)
+        }
+        resourceMonitor.canPoll = { [weak self] in
+            guard let self else { return false }
+            return self.monitoringVisible && self.selected?.resourceMonitorTarget != nil && self.selected?.isTransferring == false
+        }
+        monitorBar.onPreferencesChanged = { [weak self] in self?.refreshMonitoring() }
+        monitorBar.onRefresh = { [weak self] in self?.resourceMonitor.refreshNow() }
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(monitorVisibilityChanged), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(monitorWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(monitorDidWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
@@ -42,18 +62,24 @@ final class SessionPaneController: NSViewController {
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
         composer.minSize = .zero; composer.isRichText = false; composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
-        composer.isVerticallyResizable = true; composer.autoresizingMask = [.width]
+        composer.isVerticallyResizable = true; composer.isHorizontallyResizable = false; composer.autoresizingMask = [.width]
+        composer.textContainerInset = NSSize(width: 4, height: 3)
+        composer.textContainer?.widthTracksTextView = true
+        composer.textContainer?.heightTracksTextView = false
+        composer.textContainer?.containerSize.height = .greatestFiniteMagnitude
+        composer.maxSize = NSSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         let composeScroll = NSScrollView(); composeScroll.documentView = composer
         composeScroll.hasVerticalScroller = true; composeScroll.borderType = .bezelBorder
-        composeScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        composeScroll.autohidesScrollers = true; composeScroll.scrollerStyle = .overlay
+        composeScroll.heightAnchor.constraint(equalToConstant: 26).isActive = true
         composeScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         composer.onSubmit = { [weak self] in self?.sendComposer() }
         composer.toolTip = "回车执行 · Shift + 回车换行；密码 / 验证码按终端提示输入"
         let composeRow = NSStackView(views: [composeScroll]); composeRow.spacing = 6
-        let footer = NSStackView(views: [quickRow, target, composeRow]); self.footer = footer
+        let footer = NSStackView(views: [monitorBar, quickRow, target, composeRow]); self.footer = footer
         footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
-        for row in [quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
+        for row in [monitorBar, quickRow, composeRow] { row.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -16).isActive = true }
         target.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let content = view
@@ -125,6 +151,7 @@ final class SessionPaneController: NSViewController {
         tabBar.replace(items); refreshStatus()
     }
     func refreshStatus() {
+        refreshMonitoring()
         terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
         guard let s = selected else {
             status.stringValue = "未连接"; target.stringValue = "仅当前标签"
@@ -140,6 +167,28 @@ final class SessionPaneController: NSViewController {
         target.stringValue = "目标：\(s.endpointLabel) · 仅当前标签 · 回车执行 / Shift + 回车换行"
         composer.isEditable = true
     }
+    override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring() }
+    override func viewWillDisappear() { resourceMonitor.stop(); super.viewWillDisappear() }
+    private var monitoringVisible: Bool {
+        !systemSleeping && view.window?.isVisible == true && view.window?.isMiniaturized == false &&
+            !view.isHiddenOrHasHiddenAncestor && !NSApp.isHidden
+    }
+    @objc private func monitorVisibilityChanged() { refreshMonitoring() }
+    @objc private func monitorWillSleep() { systemSleeping = true; refreshMonitoring() }
+    @objc private func monitorDidWake() { systemSleeping = false; refreshMonitoring() }
+    func refreshMonitoring() {
+        let session = selected
+        let reason: String
+        if systemSleeping { reason = "系统休眠 · 暂停采集" }
+        else if !monitoringVisible { reason = "窗口不可见 · 暂停采集" }
+        else if session?.isTransferring == true { reason = "文件传输中 · 暂停采集" }
+        else if session?.lastManualInvocation != nil { reason = "手动 SSH 暂不支持资源采集" }
+        else { reason = "连接后采集 Linux 资源" }
+        let target = monitoringVisible && session?.isTransferring == false ? session?.resourceMonitorTarget : nil
+        resourceMonitor.configure(target: target, interval: monitorBar.preferences.interval,
+                                  enabled: monitorBar.preferences.isEnabled, idleReason: reason)
+        monitorBar.update(resourceMonitor.presentation, endpoint: session?.endpointLabel)
+    }
     private func useCommand(_ command: QuickCommand) {
         guard let s = selected, s.canSendCommands else { message("暂不能发送命令", "当前终端无法输入或正在传输文件。"); return }
         if command.mode == .preview {
@@ -151,7 +200,8 @@ final class SessionPaneController: NSViewController {
         guard !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let s = selected, stagedTarget == nil || stagedTarget == s.id else { message("目标会话已变化", "请重新选择快捷命令。"); return }
         if deliver(composer.string, to: s.id, execute: true, dangerous: stagedDanger, focusTerminal: false) {
-            composer.string = ""; stagedTarget = nil; stagedDanger = false
+            composer.string = ""; composer.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            stagedTarget = nil; stagedDanger = false
         }
     }
     @discardableResult

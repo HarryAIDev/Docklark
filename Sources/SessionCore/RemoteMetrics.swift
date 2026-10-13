@@ -1,0 +1,195 @@
+import Foundation
+
+public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
+    case invalidTarget, invalidSample, outputLimit, timeout, cancelled, launchFailed, commandFailed(Int32)
+    public var errorDescription: String? {
+        switch self {
+        case .invalidTarget: "监控目标无效。"
+        case .invalidSample: "未收到有效的 Linux 资源数据；目标可能不是 Linux 或不允许独立命令通道。"
+        case .outputLimit: "监控响应超过安全上限，已停止本次采集。"
+        case .timeout: "监控采集超时；终端连接不受影响。"
+        case .cancelled: "监控采集已取消。"
+        case .launchFailed: "无法启动系统 SSH 监控子进程。"
+        case .commandFailed: "独立监控通道不可用；请检查服务器是否允许 SSH exec 和连接复用。"
+        }
+    }
+}
+
+/// One bounded, read-only command on a separate SSH channel. No terminal input, sudo,
+/// remote installation, Python dependency, background daemon or remote temporary file.
+public enum RemoteMetricsCommand {
+    public static let maximumBytes = 64 * 1024
+    public static let script = #"""
+    LC_ALL=C; export LC_ALL
+    PATH=/usr/bin:/bin; export PATH
+    for f in /proc/stat /proc/meminfo /proc/loadavg /proc/uptime /proc/sys/kernel/hostname; do
+        [ -r "$f" ] || exit 65
+    done
+    command -v awk >/dev/null 2>&1 || exit 65
+    printf '\nDOCKLARK_METRICS_V1\n'
+    IFS= read -r host < /proc/sys/kernel/hostname
+    printf 'host %s\n' "$host"
+    awk '
+        FILENAME == "/proc/stat" {
+            if ($1 == "cpu" || $1 == "btime") print
+            if ($1 ~ /^cpu[0-9]+$/) cores++
+            next
+        }
+        FILENAME == "/proc/meminfo" {
+            if ($1 ~ /^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):$/) print
+            next
+        }
+        FILENAME == "/proc/loadavg" { print "load", $1, $2, $3; next }
+        FILENAME == "/proc/uptime" { print "uptime", $1; next }
+        END { print "cores", cores + 0 }
+    ' /proc/stat /proc/meminfo /proc/loadavg /proc/uptime || exit 65
+    printf 'DOCKLARK_METRICS_END\n'
+    """#
+    public static var remoteCommand: String {
+        "sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    public static func masterOptions(socketPath: String) -> [String] {
+        ["-o", "ControlMaster=yes", "-o", "ControlPath=\(socketPath)", "-o", "ControlPersist=no"]
+    }
+}
+
+/// A generation-specific, app-owned control socket. Never reuse a socket from another
+/// tab, a new connection, ~/.ssh/config or an interactive jump-server asset selection.
+public struct RemoteMonitorTarget: Equatable, Sendable {
+    public let generation: UUID
+    public let socketPath: String
+    public let host: String
+    public let port: Int
+    public let username: String
+    public var endpointLabel: String { "\(username)@\(host):\(port)" }
+    public init(generation: UUID, socketPath: String, host: String, port: Int, username: String) throws {
+        let allowedHost = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")
+        let allowedPath = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-")
+        guard socketPath.hasPrefix("/tmp/docklark-"), socketPath.utf8.count < 100,
+              socketPath.unicodeScalars.allSatisfy(allowedPath.contains),
+              !host.isEmpty, host.utf8.count <= 253, !host.hasPrefix("-"),
+              host.unicodeScalars.allSatisfy(allowedHost.contains), (1...65535).contains(port),
+              !username.isEmpty, username.utf8.count <= 256, !username.hasPrefix("-"),
+              !username.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+            throw ResourceMonitorError.invalidTarget
+        }
+        self.generation = generation; self.socketPath = socketPath
+        self.host = host; self.port = port; self.username = username
+    }
+    public var arguments: [String] {
+        // OpenSSH normally falls back to a new TCP connection when multiplexing fails.
+        // A fixed failing proxy makes this request fail closed: never reauthenticate,
+        // prompt for credentials, consult local SSH config, or reach a different host.
+        ["-F", "/dev/null", "-S", socketPath, "-T", "-o", "ControlMaster=no",
+         "-o", "ControlPersist=no", "-o", "ProxyCommand=/usr/bin/false",
+         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+         "-o", "RequestTTY=no", "-o", "ClearAllForwardings=yes",
+         "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no",
+         "-o", "ConnectTimeout=5", "-o", "ConnectionAttempts=1", "-o", "LogLevel=ERROR",
+         "-p", String(port), "-l", username, "--", host, RemoteMetricsCommand.remoteCommand]
+    }
+}
+
+public struct RemoteMetricsSample: Equatable, Sendable {
+    public let hostname: String
+    public let bootTime: UInt64
+    public let cpuTicks: [UInt64]
+    public let cpuCount: Int
+    public let memoryTotalKiB: UInt64
+    public let memoryUsedKiB: UInt64
+    public let memoryIsEstimated: Bool
+    public let swapTotalKiB: UInt64
+    public let swapUsedKiB: UInt64
+    public let load: [Double]
+    public let uptime: TimeInterval
+    public var memoryPercent: Double { 100 * Double(memoryUsedKiB) / Double(memoryTotalKiB) }
+    public var swapPercent: Double? { swapTotalKiB == 0 ? nil : 100 * Double(swapUsedKiB) / Double(swapTotalKiB) }
+
+    public static func parse(_ data: Data) throws -> Self {
+        guard data.count <= RemoteMetricsCommand.maximumBytes,
+              let text = String(data: data, encoding: .utf8) else { throw ResourceMonitorError.invalidSample }
+        let lines = text.components(separatedBy: .newlines)
+        guard let begin = lines.firstIndex(of: "DOCKLARK_METRICS_V1"),
+              let end = lines.firstIndex(of: "DOCKLARK_METRICS_END"), begin < end,
+              lines.filter({ $0 == "DOCKLARK_METRICS_V1" }).count == 1,
+              lines.filter({ $0 == "DOCKLARK_METRICS_END" }).count == 1 else { throw ResourceMonitorError.invalidSample }
+        var fields: [String: [Substring]] = [:]
+        for line in lines[(begin + 1)..<end] where !line.isEmpty {
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard let name = parts.first, fields[String(name)] == nil else { throw ResourceMonitorError.invalidSample }
+            fields[String(name)] = Array(parts.dropFirst())
+        }
+        func unsigned(_ value: Substring?) throws -> UInt64 {
+            guard let value, !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let number = UInt64(value) else { throw ResourceMonitorError.invalidSample }
+            return number
+        }
+        func integer(_ key: String) throws -> UInt64 {
+            guard fields[key]?.count == 1 else { throw ResourceMonitorError.invalidSample }
+            return try unsigned(fields[key]?.first)
+        }
+        func memory(_ key: String, optional: Bool = false) throws -> UInt64 {
+            guard let parts = fields[key] else {
+                if optional { return 0 }; throw ResourceMonitorError.invalidSample
+            }
+            guard parts.count == 2, parts[1] == "kB" else { throw ResourceMonitorError.invalidSample }
+            let number = try unsigned(parts[0])
+            guard number <= UInt64(Int64.max / 1024) else { throw ResourceMonitorError.invalidSample }
+            return number
+        }
+        func decimal(_ value: Substring) throws -> Double {
+            guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+                  let number = Double(value), number.isFinite, number >= 0 else { throw ResourceMonitorError.invalidSample }
+            return number
+        }
+        guard let hostParts = fields["host"], hostParts.count == 1 else { throw ResourceMonitorError.invalidSample }
+        let hostname = String(hostParts[0])
+        guard !hostname.isEmpty, hostname.utf8.count <= 253,
+              !hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              let ticks = fields["cpu"], (4...10).contains(ticks.count),
+              let loads = fields["load"], loads.count == 3,
+              let up = fields["uptime"], up.count == 1 else { throw ResourceMonitorError.invalidSample }
+        let cores = try integer("cores")
+        guard (1...1_048_576).contains(cores) else { throw ResourceMonitorError.invalidSample }
+        // user/nice already include guest/guest_nice; do not double-count those fields.
+        var cpu = try ticks.prefix(8).map { try unsigned($0) }
+        while cpu.count < 8 { cpu.append(0) }
+        let total = try memory("MemTotal:")
+        let swap = try memory("SwapTotal:"), swapFree = try memory("SwapFree:")
+        guard total > 0, swapFree <= swap else { throw ResourceMonitorError.invalidSample }
+        let available: UInt64
+        let estimated = fields["MemAvailable:"] == nil
+        if estimated {
+            // Approximation for kernels without MemAvailable, explicitly labelled in UI.
+            let free = try memory("MemFree:")
+            let cached = try ["Buffers:", "Cached:", "SReclaimable:"].map { try memory($0, optional: true) }
+            let shmem = try memory("Shmem:", optional: true)
+            let reclaimable = cached.reduce(Double(free)) { $0 + Double($1) } - Double(shmem)
+            available = UInt64(max(0, min(Double(total), reclaimable)))
+        } else {
+            available = try memory("MemAvailable:")
+            guard available <= total else { throw ResourceMonitorError.invalidSample }
+        }
+        let uptime = try decimal(up[0])
+        guard uptime <= 1_000_000_000_000 else { throw ResourceMonitorError.invalidSample }
+        return Self(hostname: hostname, bootTime: try integer("btime"), cpuTicks: cpu, cpuCount: Int(cores),
+                    memoryTotalKiB: total, memoryUsedKiB: total - available, memoryIsEstimated: estimated,
+                    swapTotalKiB: swap, swapUsedKiB: swap - swapFree, load: try loads.map(decimal), uptime: uptime)
+    }
+    public func cpuPercent(since previous: Self?) -> Double? {
+        guard let previous, hostname == previous.hostname, bootTime == previous.bootTime,
+              cpuCount == previous.cpuCount, uptime > previous.uptime else { return nil }
+        var deltas: [Double] = []
+        for (next, old) in zip(cpuTicks, previous.cpuTicks) {
+            // Reboot, counter reset/hotplug and decreasing iowait need a new baseline.
+            guard next >= old else { return nil }; deltas.append(Double(next - old))
+        }
+        let total = deltas.reduce(0, +)
+        guard total > 0, deltas.count == 8 else { return nil }
+        return max(0, min(100, 100 * (total - deltas[3] - deltas[4]) / total))
+    }
+    public var uptimeLabel: String {
+        let minutes = Int(uptime / 60), hours = minutes / 60, days = hours / 24
+        return days > 0 ? "\(days)天 \(hours % 24)小时" : "\(hours)小时 \(minutes % 60)分"
+    }
+}
