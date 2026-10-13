@@ -1,0 +1,17 @@
+import AppKit
+
+@MainActor
+final class CommandComposerView: NSTextView {
+    var onSubmit: (() -> Void)?
+    override func keyDown(with event: NSEvent) {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if isReturn, !hasMarkedText(),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { onSubmit?() }
+            return
+        }
+        // In particular, an IME's Return must commit composition before another
+        // Return can submit. Shift-Return stays an ordinary editor line break.
+        super.keyDown(with: event)
+    }
+}

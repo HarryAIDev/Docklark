@@ -2,20 +2,39 @@ import AppKit
 import Darwin
 import SessionCore
 import SwiftTerm
+import CSafeFiles
 
-/// A stable object owns a PTY, terminal, transfer engine and FIFO writer. Never route by focus.
+/// A stable tab owns its local/remote PTYs, terminal and FIFO writer. Never route by focus.
 @MainActor
-final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalProcessDelegate {
+final class SSHSession: NSObject, TerminalViewDelegate {
     let id = UUID()
     let profile: ConnectionProfile
     let configuration: SSHLaunchConfiguration
     let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     let view = FileDropView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     weak var ownerWindow: NSWindow?
-    var displayName: String
-    private var process: LocalProcess?
+    private var customName: String?
+    private var automaticName: String
+    var displayName: String {
+        get { customName ?? automaticName }
+        set { customName = newValue }
+    }
+    private var localProcess: SessionProcess?
+    private var remoteProcess: SessionProcess?
+    private var process: LocalProcess? { state == .local ? localProcess?.child : remoteProcess?.child }
+    private var bridge: SessionBridge?
+    private var bridgeClient: Int32?
+    private let helperExecutable: String
+    private let environmentOverride: [String: String]?
+    private var localDirectory = FileManager.default.homeDirectoryForCurrentUser.path
+    private enum StopIntent { case returnLocal, reconnect, close }
+    private var stopIntent: StopIntent = .returnLocal
+    private(set) var lastManualInvocation: ManualSSHInvocation?
+    private(set) var state: TerminalSessionState = .idle
+    private(set) var inputGeneration = UUID()
+    private(set) var endpointLabel: String
     private var askPassContext: SSHAskPassContext?
-    private let transfer = ZModemTransfer()
+    private var transfer = ZModemTransfer()
     private var timer: Timer?
     private var outgoing: [[UInt8]] = []
     private var queuedBytes = 0
@@ -28,21 +47,26 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
     private(set) var transferState = TransferPresentation()
     private(set) var transferWindow: TransferWindowController?
     var approveTransferCancellation: (() -> Bool)?
-    private(set) var isRunning = false
+    var isRunning: Bool { localProcess != nil || remoteProcess != nil }
     private(set) var statusText = "未连接"
     var transferText: String { transferState.message + (transferState.notice.map { " · " + $0 } ?? "") }
     var transferFraction: Double { transferState.fraction }
-    var shellConfirmed = false
     var onChanged: (() -> Void)?
     var onOutputChanged: (() -> Void)?
     var onFinished: (() -> Void)?
-    var isTransferring: Bool { isRunning && !disconnecting && transfer.isBusy && !transfer.hasFailed }
-    var canAcceptInput: Bool { isRunning && !disconnecting && !transfer.isBusy }
-    var canSendCommands: Bool { isRunning && !disconnecting && !transfer.isBusy && shellConfirmed }
-    var isClosing: Bool { disconnecting }
+    var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
+    var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && (!state.isRemote || !transfer.isBusy) }
+    var canSendCommands: Bool { canAcceptInput }
+    var canUpload: Bool { state == .connected && canAcceptInput }
+    var canDisconnect: Bool { state.isRemote && !disconnecting }
+    var isClosing: Bool { state == .switching || state == .closing }
 
-    init(profile: ConnectionProfile) throws {
-        self.profile = profile; configuration = try profile.configuration(); displayName = profile.name
+    init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil) throws {
+        self.profile = profile; configuration = try profile.configuration(); automaticName = profile.name
+        endpointLabel = configuration.endpointLabel
+        self.helperExecutable = helperExecutable ?? Bundle.main.executableURL!.path
+        environmentOverride = environment
+        localDirectory = environment?["HOME"] ?? NSHomeDirectory()
         super.init()
         terminal.colorSchemeOverride = profile.terminalColorScheme
         view.wantsLayer = true; view.layer?.backgroundColor = terminal.nativeBackgroundColor.cgColor
@@ -52,77 +76,237 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         terminal.terminalDelegate = self
         terminal.notifyUpdateChanges = true
         terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
-        terminal.canUpload = { [weak self] in self?.canAcceptInput == true }
+        terminal.canUpload = { [weak self] in self?.canUpload == true }
         terminal.canReconnect = { [weak self] in self?.isClosing == false }
-        terminal.canDisconnect = { [weak self] in self?.isRunning == true && self?.isClosing == false }
+        terminal.canDisconnect = { [weak self] in self?.canDisconnect == true }
+        terminal.canStartLocal = { [weak self] in self?.state == .localFailed }
+        terminal.onStartLocal = { [weak self] in self?.startLocalShell() }
         terminal.sessionLabel = { [weak self] in self?.displayName ?? "当前会话" }
+        terminal.inputTargetToken = { [weak self] in self?.inputGeneration }
         terminal.onUpload = { [weak self] in self?.requestUpload() }
         terminal.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         terminal.unregisterDraggedTypes()
         terminal.frame = view.bounds; terminal.autoresizingMask = [.width, .height]
         view.addSubview(terminal)
         view.onFiles = { [weak self] urls in self?.requestUpload(urls: urls) }
+        configureTransfer()
+    }
+    private func configureTransfer() {
+        transfer = ZModemTransfer()
+        let ticket = inputGeneration
         transfer.onTerminal = { [weak self] bytes in
-            guard let self, !self.disconnecting else { return }
-            self.terminal.feed(byteArray: bytes[...]); self.onOutputChanged?()
+            guard let self, self.inputGeneration == ticket, !self.disconnecting else { return }
+            self.feed(bytes)
         }
-        transfer.onWire = { [weak self] bytes in self?.enqueue(bytes) }
-        transfer.onEvent = { [weak self] event in self?.handleTransfer(event) }
+        transfer.onWire = { [weak self] bytes in
+            guard let self, self.inputGeneration == ticket else { return }; self.enqueue(bytes)
+        }
+        transfer.onEvent = { [weak self] event in
+            guard let self, self.inputGeneration == ticket else { return }; self.handleTransfer(event)
+        }
+    }
+    private func feed(_ bytes: [UInt8]) {
+        terminal.feed(byteArray: bytes[...]); onOutputChanged?()
+    }
+    private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
+        if newTarget {
+            inputGeneration = UUID(); clearWriter()
+            // Cancel a partial escape and leave a dead application's alternate
+            // screen/key modes, preserving the primary buffer and scrollback.
+            terminal.feed(text: "\u{18}\u{1b}[?1047l\u{1b}[<999u\u{1b}[?2004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l")
+            terminal.softReset()
+        }
+        state = next; disconnecting = next == .switching || next == .closing
+        updateStatus(text)
+    }
+    private func clearWriter() {
+        generation = UUID(); outgoing = []; queuedBytes = 0; writing = false
+    }
+    private func environment() -> [String: String] {
+        var result = environmentOverride ?? ProcessInfo.processInfo.environment
+        for key in Array(result.keys) where key.hasPrefix("DOCKLARK_") || key.hasPrefix("SSH_ASKPASS") { result.removeValue(forKey: key) }
+        result["TERM"] = "xterm-256color"; result["SHELL"] = "/bin/zsh"
+        result["LANG"] = result["LANG"] ?? "en_US.UTF-8"
+        result["LC_CTYPE"] = result["LC_CTYPE"] ?? "en_US.UTF-8"
+        result["HOME"] = result["HOME"] ?? NSHomeDirectory()
+        result["USER"] = result["USER"] ?? NSUserName(); result["LOGNAME"] = result["USER"]
+        result["PATH"] = result["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        return result
+    }
+    private func prepareBridge() throws -> SessionBridge {
+        if let bridge { return bridge }
+        let next = try SessionBridge(executable: helperExecutable)
+        next.onRequest = { [weak self] request, fd, pid in self?.handleBridge(request, client: fd, pid: pid) }
+        next.onClientClosed = { [weak self] fd in
+            guard let self, self.bridgeClient == fd else { return }
+            self.bridgeClient = nil; self.disconnect()
+        }
+        bridge = next; return next
+    }
+    private func makeProcess() -> SessionProcess {
+        let child = SessionProcess { [weak self] in self?.getWindowSize() ?? winsize() }
+        child.onData = { [weak self] id, bytes in self?.receive(bytes, from: id) }
+        child.onExit = { [weak self] id, code, error in self?.ended(id, exitCode: code, error: error) }
+        return child
     }
     func start() {
-        guard process == nil, !isRunning else { return }
+        guard !isRunning, !isClosing, state != .closed else { return }; startRemote()
+    }
+    func startLocalShell() {
+        guard remoteProcess == nil, localProcess == nil, stopIntent != .close else { return }
         do {
-            if configuration.authentication == .password { askPassContext = try SSHAskPassContext(profile: profile) }
+            let control = try prepareBridge()
+            let env = try control.shellEnvironment(environment())
+            let child = makeProcess(); localProcess = child
+            endpointLabel = "本机 · \(NSUserName())"; automaticName = "本地终端"
+            transition(.local, "本地终端", newTarget: true)
+            feed(Array("\r\n[已切换到本地终端]\r\n".utf8))
+            child.child.startProcess(executable: "/bin/zsh", args: ["-il"], environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: localDirectory)
         } catch {
-            updateStatus("无法准备图形认证")
-            message("未启动 SSH 连接", error.localizedDescription); return
+            transition(.localFailed, "本地终端启动失败；右键可重试", newTarget: true)
+            feed(Array("\r\n\(error.localizedDescription)\r\n".utf8))
         }
-        let child = LocalProcess(delegate: self, dispatchQueue: .main, directDelivery: false)
-        process = child; isRunning = true; disconnecting = false
-        updateStatus("SSH 进程运行中；登录及目标主机以终端为准")
-        var environment = [
-            "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=en_US.UTF-8",
-            "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=\(FileManager.default.homeDirectoryForCurrentUser.path)",
-            "USER=\(NSUserName())", "LOGNAME=\(NSUserName())"
-        ]
-        if let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"], !socket.isEmpty { environment.append("SSH_AUTH_SOCK=\(socket)") }
-        environment += askPassContext?.environment ?? []
-        timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.transfer.tick() }
+    }
+    private func startRemote() {
+        do {
+            let control = try prepareBridge()
+            var env = environment()
+            if let invocation = lastManualInvocation { env.merge(invocation.environment) { _, local in local } }
+            if lastManualInvocation == nil, configuration.authentication == .password {
+                askPassContext = try SSHAskPassContext(profile: profile)
+                for item in askPassContext!.environment {
+                    let pair = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    env[String(pair[0])] = String(pair[1])
+                }
+            }
+            let child = makeProcess(); remoteProcess = child
+            automaticName = lastManualInvocation?.endpoint ?? profile.name
+            endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
+            transition(.connecting, "正在连接 SSH…", newTarget: true)
+            configureTransfer(); transferState = TransferPresentation(); destination = nil
+            timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.transfer.tick() }
+            }
+            if let timer { RunLoop.main.add(timer, forMode: .common) }
+            let args = control.connectionArguments(lastManualInvocation?.arguments ?? configuration.arguments, ticket: inputGeneration)
+            child.child.startProcess(executable: "/usr/bin/ssh", args: args,
+                environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: lastManualInvocation?.directory)
+        } catch {
+            feed(Array("\r\nSSH 启动失败：\(error.localizedDescription)\r\n".utf8))
+            cleanRemote(); returnToLocal(exitCode: 1)
         }
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
-        child.startProcess(executable: configuration.executable, args: configuration.arguments, environment: environment)
+    }
+    private func handleBridge(_ request: SessionBridgeRequest, client: Int32, pid: pid_t) {
+        guard xs_process_matches_executable(pid, helperExecutable) == 1 else { bridge?.finish(client, exitCode: 1); return }
+        if request.kind == "connected", request.ticket == inputGeneration, state == .connecting,
+           let remote = remoteProcess, xs_process_descends_from(pid, remote.child.shellPid) == 1 {
+            transition(.connected, "SSH 已连接；当前资产以终端为准")
+            bridge?.finish(client, exitCode: 0); return
+        }
+        if request.kind == "ssh", state == .local, bridgeClient == nil,
+           let local = localProcess, xs_process_descends_from(pid, local.child.shellPid) == 1,
+           let invocation = request.invocation {
+            bridgeClient = client; lastManualInvocation = invocation; localDirectory = invocation.directory
+            startRemote(); return
+        }
+        bridge?.finish(client, exitCode: 1)
     }
     func disconnect() {
-        guard isRunning, !disconnecting else { return }
-        interruptTransfer("SSH 已断开，文件传输已停止。")
-        disconnecting = true; shellConfirmed = false; generation = UUID()
-        askPassContext?.close(); askPassContext = nil
-        outgoing = []; queuedBytes = 0; writing = false
-        dismissChooser()
-        timer?.invalidate(); timer = nil; transfer.connectionClosed()
-        updateStatus("正在断开本标签的 SSH 进程…")
-        process?.terminate()
+        guard canDisconnect else { return }
+        stopIntent = .returnLocal; beginStop(.switching, "正在断开 SSH…", stopLocal: false)
     }
-    func sendCommand(_ text: String, execute: Bool) {
-        guard canSendCommands else { message("暂不能发送命令", "请先完成登录、进入目标主机 shell，并勾选“已进入 Shell”；传输期间禁止发送命令。"); return }
+    func reconnect() {
+        guard !isClosing, state != .closed else { return }
+        stopIntent = .reconnect
+        if !isRunning { stopIntent = .returnLocal; startRemote(); return }
+        rememberLocalDirectory()
+        beginStop(.switching, "正在重新连接…", stopLocal: true)
+    }
+    func close() {
+        guard state != .closed, stopIntent != .close else { return }
+        stopIntent = .close
+        beginStop(.closing, "正在关闭终端…", stopLocal: true)
+        finishStopIfReady()
+    }
+    private func rememberLocalDirectory() {
+        guard let local = localProcess else { return }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        if xs_process_directory(local.child.shellPid, &path, Int32(path.count)) == 1 { localDirectory = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
+    }
+    private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
+        interruptTransfer("SSH 已断开，文件传输已停止。")
+        transition(next, text, newTarget: true)
+        askPassContext?.close(); askPassContext = nil; dismissChooser()
+        timer?.invalidate(); timer = nil; transfer.connectionClosed()
+        remoteProcess?.stop()
+        if stopLocal { localProcess?.stop() }
+    }
+    private func cleanRemote() {
+        askPassContext?.close(); askPassContext = nil; clearWriter()
+        dismissChooser(); timer?.invalidate(); timer = nil; transfer.connectionClosed()
+        remoteProcess = nil
+    }
+    private func returnToLocal(exitCode: Int32) {
+        stopIntent = .returnLocal
+        if localProcess != nil {
+            automaticName = "本地终端"; endpointLabel = "本机 · \(NSUserName())"
+            transition(.local, "本地终端", newTarget: true)
+            if let client = bridgeClient { bridgeClient = nil; bridge?.finish(client, exitCode: exitCode) }
+        } else { startLocalShell() }
+    }
+    private func finishStopIfReady() {
+        guard !isRunning else { return }
+        if let client = bridgeClient { bridgeClient = nil; bridge?.finish(client, exitCode: 130) }
+        if stopIntent == .reconnect {
+            stopIntent = .returnLocal; startRemote()
+        } else if stopIntent == .close {
+            bridge?.close(); bridge = nil
+            transition(.closed, "终端已关闭", newTarget: true); transferWindow?.window?.close(); onFinished?()
+        }
+    }
+    private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
+        if remoteProcess?.id == id, state.isRemote, !disconnecting {
+            if state == .connected { transfer.consume(Array(bytes)) } else { feed(Array(bytes)) }
+        }
+        else if localProcess?.id == id, state == .local { feed(Array(bytes)) }
+    }
+    private func ended(_ id: UUID, exitCode: Int32?, error: String?) {
+        if remoteProcess?.id == id {
+            interruptTransfer("SSH 已断开，文件传输已停止。")
+            cleanRemote()
+            feed(Array("\r\n[\(error ?? "SSH 已结束（退出码 \(exitCode ?? 130)）")]\r\n".utf8))
+            if stopIntent == .returnLocal { returnToLocal(exitCode: exitCode ?? 130) }
+            else { finishStopIfReady() }
+        } else if localProcess?.id == id {
+            localProcess = nil
+            if let error, stopIntent == .returnLocal, remoteProcess == nil {
+                transition(.localFailed, error + "；右键可重试", newTarget: true)
+            } else if stopIntent == .returnLocal {
+                close()
+            } else { finishStopIfReady() }
+        }
+    }
+    @discardableResult
+    func sendCommand(_ text: String, execute: Bool, expectedGeneration: UUID? = nil, focusTerminal: Bool = true) -> Bool {
+        guard canSendCommands, expectedGeneration == nil || expectedGeneration == inputGeneration else {
+            message("命令未发送", "当前终端无法输入、正在传输，或目标已变化。"); return false
+        }
         do {
             try QuickCommand(name: "发送", text: text, mode: execute ? .execute : .send).validate()
-            // Explicit command sending is one FIFO write; do not race an asynchronous paste
-            // callback against a separately queued Return. Multi-line execute is intentional.
-            enqueue(Array(text.utf8) + (execute ? [13] : []))
-            ownerWindow?.makeFirstResponder(terminal)
-        } catch { message("命令未发送", error.localizedDescription) }
+            guard enqueue(Array(text.utf8) + (execute ? [13] : [])) else { return false }
+            if focusTerminal { ownerWindow?.makeFirstResponder(terminal) }; return true
+        } catch { message("命令未发送", error.localizedDescription); return false }
     }
-    private func enqueue(_ bytes: [UInt8]) {
-        guard isRunning, !disconnecting, !bytes.isEmpty else { return }
+    @discardableResult
+    private func enqueue(_ bytes: [UInt8]) -> Bool {
+        guard state.acceptsInput, !disconnecting, process != nil, !bytes.isEmpty else { return false }
         guard queuedBytes + bytes.count <= 512 * 1024 else {
-            interruptTransfer("发送队列超限，已停止连接。"); disconnect(); return
+            interruptTransfer("发送队列超限，已停止连接。"); if state.isRemote { disconnect() } else { close() }; return false
         }
-        outgoing.append(bytes); queuedBytes += bytes.count; pumpWriter()
+        outgoing.append(bytes); queuedBytes += bytes.count; pumpWriter(); return true
     }
     private func pumpWriter() {
-        guard !writing, !outgoing.isEmpty, let process, isRunning, !disconnecting else { return }
+        guard !writing, !outgoing.isEmpty, let process, state.acceptsInput, !disconnecting else { return }
         writing = true
         let bytes = outgoing[0], ticket = generation
         process.send(data: bytes[...]) { [weak self] result in
@@ -133,13 +317,14 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
                 switch result {
                 case .success: self.pumpWriter()
                 case .failure:
-                    self.interruptTransfer("写入 SSH 通道失败，连接已停止。"); self.disconnect()
+                    self.interruptTransfer("写入终端失败，连接已停止。")
+                    if self.state.isRemote { self.disconnect() } else { self.close() }
                 }
             }
         }
     }
     func requestUpload(urls: [URL]? = nil) {
-        guard isRunning, !disconnecting, !transfer.isBusy else { message("不能开始上传", "请选择正常运行、没有传输任务的会话。"); return }
+        guard canUpload else { message("不能开始上传", "请先建立 SSH 连接，并等待当前文件传输结束；本地终端不提供远程上传。"); return }
         if let urls { confirmUpload(urls); return }
         guard let ownerWindow, ownerWindow.attachedSheet == nil else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
@@ -152,13 +337,14 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         }
     }
     private func confirmUpload(_ urls: [URL]) {
-        guard isRunning, !disconnecting, !transfer.isBusy else { return }
+        guard canUpload else { return }
+        let ticket = inputGeneration
         guard urls.count <= TransferLimits.fileCount else { message("文件过多", "每批最多 256 个普通文件。"); return }
         let names = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
         guard confirm("上传到“\(displayName)”？",
-            "入口：\(configuration.endpointLabel)\n\(names)\n共 \(urls.count) 个文件。\n\n请确认终端已进入目标服务器 shell 且当前目录可写，不是 JumpServer 菜单、密码提示或编辑器。将向此会话发送 rz -E；实际目标和目录以终端为准。",
+            "入口：\(endpointLabel)\n\(names)\n共 \(urls.count) 个文件。\n\n请确认终端已进入目标服务器 shell 且当前目录可写，不是 JumpServer 菜单、密码提示或编辑器。将向此会话发送 rz -E；实际目标和目录以终端为准。",
             accept: "确认并上传") else { return }
-        guard isRunning, !disconnecting, !transfer.isBusy else { return }
+        guard canUpload, inputGeneration == ticket else { return }
         do {
             let files = try urls.map { try UploadFile(url: $0) }
             try transfer.prepareUpload(files)
@@ -260,32 +446,18 @@ final class SSHSession: NSObject, TerminalViewDelegate, @preconcurrency LocalPro
         }
     }
     private func updateStatus(_ value: String) { statusText = value; onChanged?() }
-    func processFailedToStart(_ source: LocalProcess, error: LocalProcessError) {
-        guard process === source else { return }; ended("启动失败：\(error)")
-    }
-    func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
-        guard process === source else { return }
-        ended("已断开（\(exitCode.map { "退出码 \($0)" } ?? "进程被终止")）")
-    }
-    private func ended(_ detail: String) {
-        interruptTransfer(detail + "；文件传输已停止。")
-        askPassContext?.close(); askPassContext = nil
-        isRunning = false; disconnecting = false; shellConfirmed = false; generation = UUID()
-        outgoing = []; queuedBytes = 0; writing = false
-        dismissChooser(); timer?.invalidate(); timer = nil
-        transfer.connectionClosed(); process = nil; updateStatus(detail); onFinished?()
-    }
-    func dataReceived(slice: ArraySlice<UInt8>) { if !disconnecting { transfer.consume(Array(slice)) } }
     func getWindowSize() -> winsize {
         let size = terminal.terminalDimensions
         return winsize(ws_row: UInt16(clamping: max(1, size.rows)), ws_col: UInt16(clamping: max(1, size.cols)), ws_xpixel: 0, ws_ypixel: 0)
     }
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        var size = getWindowSize(); _ = process?.updateWindowSize(&size); onChanged?(); onOutputChanged?()
+        var size = getWindowSize()
+        _ = localProcess?.child.updateWindowSize(&size); _ = remoteProcess?.child.updateWindowSize(&size)
+        onChanged?(); onOutputChanged?()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
-        guard !transfer.isBusy else { return }; enqueue(Array(data))
+        guard canAcceptInput else { return }; enqueue(Array(data))
     }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}

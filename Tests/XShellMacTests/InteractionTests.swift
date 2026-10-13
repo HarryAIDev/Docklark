@@ -72,6 +72,9 @@ final class InteractionTests: XCTestCase {
         term.paste(term); XCTAssertTrue(pasted.isEmpty)
         term.canPaste = { true }; term.approveMultilinePaste = { _ in true }; term.paste(term)
         XCTAssertEqual(pasted, ["pwd\nwhoami"])
+        var ticket = UUID(); term.inputTargetToken = { ticket }
+        term.approveMultilinePaste = { _ in ticket = UUID(); return true }
+        term.paste(term); XCTAssertEqual(pasted, ["pwd\nwhoami"]) // Same tab, different connection.
     }
     func testContextMenuIsBoundToItsOwnTerminalAndTransferGuards() {
         let first = terminal(), second = terminal(); var calls: [String] = []
@@ -106,7 +109,7 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(window.routeShortcut(event, isKeyWindow: true)); XCTAssertEqual(findCalls, 1)
         let ctrlC = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
-        XCTAssertFalse(window.routeShortcut(ctrlC, isKeyWindow: true)) // Preserve terminal Ctrl+C.
+        XCTAssertTrue(window.routeShortcut(ctrlC, isKeyWindow: true)) // Explicitly route terminal Ctrl+C once.
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
         term.addSubview(input); XCTAssertTrue(window.makeFirstResponder(input))
         XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true))

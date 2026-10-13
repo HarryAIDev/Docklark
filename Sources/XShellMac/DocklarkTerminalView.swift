@@ -9,11 +9,14 @@ final class DocklarkTerminalView: TerminalView {
     var canUpload: () -> Bool = { false }
     var canReconnect: () -> Bool = { true }
     var canDisconnect: () -> Bool = { false }
+    var canStartLocal: () -> Bool = { false }
+    var onStartLocal: (() -> Void)?
     var onReconnect: (() -> Void)?
     var onDisconnect: (() -> Void)?
     var onUpload: (() -> Void)?
     var onFind: (() -> Void)?
     var sessionLabel: () -> String = { "当前会话" }
+    var inputTargetToken: () -> UUID? = { nil }
     // Injectable for offline tests; production asks only for multiline paste.
     var approveMultilinePaste: ((String) -> Bool)?
     var onPasteText: ((String) -> Void)?
@@ -86,6 +89,7 @@ final class DocklarkTerminalView: TerminalView {
         }
         item("重新连接", #selector(reconnectAction), canReconnect(), key: "r")
         item("断开连接", #selector(disconnectAction), canDisconnect())
+        if canStartLocal() { item("重试本地终端", #selector(startLocalAction), true) }
         menu.addItem(.separator())
         item("复制", #selector(copy(_:)), !(getSelection() ?? "").isEmpty, key: "c")
         item("粘贴", #selector(paste(_:)), canPaste() && NSPasteboard.general.string(forType: .string) != nil, key: "v")
@@ -98,13 +102,14 @@ final class DocklarkTerminalView: TerminalView {
     }
     override func paste(_ sender: Any) {
         guard canPaste(), let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        let ticket = inputTargetToken()
         do {
             if try TerminalPastePolicy.needsConfirmation(text) {
                 let permitted = approveMultilinePaste?(text) ?? confirm("粘贴多行文本到“\(sessionLabel())”？",
                     "文本含换行，可能执行多条命令。只粘贴到本终端，不追加回车。\n\n\(text.prefix(600))", accept: "确认粘贴")
                 guard permitted else { return }
             }
-            guard canPaste() else { return } // A file transfer or disconnection may start while the dialog was open.
+            guard canPaste(), inputTargetToken() == ticket else { return }
             window?.makeFirstResponder(self)
             if let onPasteText { onPasteText(text) } else { pasteText(text) }
         } catch { message("未粘贴", error.localizedDescription) }
@@ -114,7 +119,7 @@ final class DocklarkTerminalView: TerminalView {
             return false
         }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased()
+        let key = shortcutCharacter(event)
         if flags == [.control, .shift] {
             switch key {
             case "c": copy(self)
@@ -126,7 +131,46 @@ final class DocklarkTerminalView: TerminalView {
             return true
         }
         if flags == .command, key == "f" { findAction(); return true }
+        if routeTerminalKey(event) { return true }
         return false
+    }
+    private func shortcutCharacter(_ event: NSEvent) -> String? {
+        if event.modifierFlags.contains(.control), let text = event.characters, text.unicodeScalars.count == 1,
+           let scalar = text.unicodeScalars.first, (1...26).contains(scalar.value) {
+            return String(UnicodeScalar(scalar.value + 96)!)
+        }
+        let value = event.characters(byApplyingModifiers: []) ?? event.charactersIgnoringModifiers
+        if let value, value.unicodeScalars.count == 1, let scalar = value.unicodeScalars.first,
+           (1...26).contains(scalar.value) { return String(UnicodeScalar(scalar.value + 96)!) }
+        return value?.lowercased()
+    }
+    /// Handle terminal keys before AppKit's text bindings can turn Home/End into
+    /// scrolling or Ctrl-C into cancelOperation (Escape). Never synthesize Return.
+    private func routeTerminalKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers == .control, shortcutCharacter(event) == "c" {
+            inputContext?.discardMarkedText(); unmarkText(); selectNone()
+            if keyboardEnhancementFlags.isEmpty { send([3]) }
+            else { super.keyDown(with: event) }
+            return true
+        }
+        let character = event.charactersIgnoringModifiers?.unicodeScalars.first?.value
+        let home = event.keyCode == 115 || character == UInt32(NSHomeFunctionKey)
+        let end = event.keyCode == 119 || character == UInt32(NSEndFunctionKey)
+        guard (home || end), modifiers.isEmpty else { return false }
+        selectNone()
+        if keyboardEnhancementFlags.isEmpty {
+            if home { sendKeyHome() } else { sendKeyEnd() }
+        } else {
+            // macOS marks the dedicated navigation cluster as numericPad. It is
+            // not the application's numeric keypad (SS3 w/q when Vim uses DECKPAM).
+            let key = String(UnicodeScalar(home ? NSHomeFunctionKey : NSEndFunctionKey)!)
+            if let normalized = NSEvent.keyEvent(with: .keyDown, location: event.locationInWindow,
+                modifierFlags: event.modifierFlags.subtracting(.numericPad), timestamp: event.timestamp,
+                windowNumber: event.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: event.isARepeat, keyCode: home ? 115 : 119) { super.keyDown(with: normalized) }
+        }
+        return true
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(paste(_:)) { return canPaste() }
@@ -134,6 +178,7 @@ final class DocklarkTerminalView: TerminalView {
     }
     @objc private func reconnectAction() { if canReconnect() { onReconnect?() } }
     @objc private func disconnectAction() { if canDisconnect() { onDisconnect?() } }
+    @objc private func startLocalAction() { if canStartLocal() { onStartLocal?() } }
     @objc private func uploadAction() { if canUpload() { onUpload?() } }
     @objc private func findAction() { onFind?() }
     @objc private func selectAllAction() { selectAll(); copyUserSelection() }
@@ -145,6 +190,7 @@ final class DocklarkTerminalView: TerminalView {
 @MainActor
 final class DocklarkWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, routeShortcut(event, isKeyWindow: isKeyWindow) { return }
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
            let root = contentView {
             var hit = root.hitTest(root.convert(event.locationInWindow, from: nil))

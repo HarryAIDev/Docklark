@@ -8,13 +8,13 @@ final class SessionTabButton: NSButton {
     init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
         sessionID = tab.id; self.pane = pane
         super.init(frame: .zero)
-        title = "\(tab.session?.isRunning == true ? "●" : "○") \(index + 1) \(tab.session?.displayName ?? "新标签")"
+        title = "\(tab.session?.state.indicator ?? "○") \(index + 1) \(tab.session?.displayName ?? "新标签")"
         font = .systemFont(ofSize: 12); bezelStyle = .rounded; setButtonType(.toggle)
         state = selected ? .on : .off; target = self; action = #selector(selectTab)
         let text = NSMutableAttributedString(string: title, attributes: [.font: font!, .foregroundColor: NSColor.labelColor])
         text.addAttribute(.foregroundColor, value: selected ? NSColor.systemGreen : NSColor.secondaryLabelColor, range: NSRange(location: 0, length: 1))
         attributedTitle = text; attributedAlternateTitle = text
-        toolTip = "\(tab.session?.configuration.endpointLabel ?? "快速连接")\n拖动标签可排序、分屏或移到独立窗口。\n标签 ID：\(tab.id)"
+        toolTip = "\(tab.session?.endpointLabel ?? "快速连接")\n拖动标签可排序、分屏或移到独立窗口。\n标签 ID：\(tab.id)"
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     @objc private func selectTab() { pane?.workspace?.select(sessionID) }

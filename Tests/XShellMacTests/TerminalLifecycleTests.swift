@@ -1,0 +1,224 @@
+import AppKit
+import Darwin
+import XCTest
+import SessionCore
+@testable import XShellMac
+
+@MainActor
+private final class TerminalFixture {
+    let directory: URL
+    let session: SSHSession
+    let window: DocklarkWindow
+    var server: Process?
+    init() throws {
+        _ = NSApplication.shared
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("docklark-terminal-test-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try "PROMPT='DOCKLARK_READY> '\nRPROMPT=''\nHISTFILE=''\n".write(to: directory.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        let binary = Bundle(for: TerminalLifecycleTests.self).bundleURL.deletingLastPathComponent().appendingPathComponent("XShellMac")
+        guard FileManager.default.isExecutableFile(atPath: binary.path) else { throw ConfigurationError("Build XShellMac before PTY tests: \(binary.path)") }
+        session = try SSHSession(profile: ConnectionProfile(name: "原收藏", host: "127.0.0.1", port: 1, username: NSUserName()),
+            helperExecutable: binary.path, environment: ["HOME": directory.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm-256color"])
+        window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = session.view
+        session.ownerWindow = window; window.makeFirstResponder(session.terminal)
+    }
+    func cleanup() async {
+        session.close()
+        for _ in 0..<150 where session.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        window.close()
+        if let server, server.isRunning { server.terminate(); server.waitUntilExit() }
+        try? FileManager.default.removeItem(at: directory)
+    }
+    func wait(_ predicate: () -> Bool, timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(predicate(), "PTY output: \(output.suffix(1800))", file: file, line: line)
+        if !predicate() { throw ConfigurationError("PTY test timed out") }
+    }
+    var output: String { String(decoding: session.terminal.getBufferAsData(), as: UTF8.self) }
+    func type(_ text: String) { session.send(source: session.terminal, data: Array(text.utf8)[...]) }
+    func key(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+            isARepeat: false, keyCode: code)!
+        XCTAssertTrue(window.routeShortcut(event, isKeyWindow: true))
+    }
+    func local() async throws {
+        session.startLocalShell(); try await wait { output.contains("DOCKLARK_READY>") }
+    }
+    func startServer() throws -> Int {
+        for name in ["host", "identity"] {
+            let keygen = Process(); keygen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+            keygen.arguments = ["-q", "-t", "ed25519", "-N", "", "-f", directory.appendingPathComponent(name).path]
+            keygen.standardOutput = FileHandle.nullDevice; keygen.standardError = FileHandle.nullDevice
+            try keygen.run(); keygen.waitUntilExit(); XCTAssertEqual(keygen.terminationStatus, 0)
+        }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in(); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET); address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, length) }
+        }
+        XCTAssertEqual(bound, 0)
+        _ = withUnsafeMutablePointer(to: &address) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        // Release the reservation before sshd binds. These files and keys are
+        // disposable and never touch the user's ssh config or known_hosts.
+        Darwin.close(fd)
+        let config = """
+        Port \(port)
+        ListenAddress 127.0.0.1
+        HostKey \(directory.path)/host
+        PidFile \(directory.path)/sshd.pid
+        AuthorizedKeysFile \(directory.path)/identity.pub
+        StrictModes no
+        UsePAM no
+        PasswordAuthentication no
+        KbdInteractiveAuthentication no
+        LogLevel ERROR
+        ForceCommand /bin/zsh -f
+        """
+        let path = directory.appendingPathComponent("sshd_config")
+        try config.write(to: path, atomically: true, encoding: .utf8)
+        let server = Process(); server.executableURL = URL(fileURLWithPath: "/usr/sbin/sshd")
+        server.arguments = ["-D", "-e", "-f", path.path]
+        server.standardOutput = FileHandle.nullDevice; server.standardError = FileHandle.nullDevice
+        try server.run(); self.server = server; return port
+    }
+    func connectCommand(port: Int) -> String {
+        let arguments = ["ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "IdentitiesOnly=yes",
+            "-o", "UserKnownHostsFile=\(directory.path)/known_hosts", "-i", directory.appendingPathComponent("identity").path,
+            "-p", String(port), "\(NSUserName())@127.0.0.1"]
+        return arguments.map(SessionBridge.shellQuote).joined(separator: " ") + "\r"
+    }
+}
+
+@MainActor
+final class TerminalLifecycleTests: XCTestCase {
+    private func fixture() throws -> TerminalFixture {
+        let fixture = try TerminalFixture()
+        addTeardownBlock { await fixture.cleanup() }; return fixture
+    }
+    func testRealLocalShellControlCCancelsInputAndRunningJob() async throws {
+        let f = try fixture(); try await f.local()
+        f.type("printf BAD > cancelled-command")
+        f.key("\u{03}", code: 8, flags: .control)
+        f.type("printf GOOD > first-result\r")
+        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("first-result").path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("cancelled-command").path))
+        f.type("sleep 30\r"); try await Task.sleep(for: .milliseconds(100))
+        f.key("\u{03}", code: 8, flags: .control); f.type("printf OK > after-interrupt\r")
+        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("after-interrupt").path) }
+        XCTAssertEqual(f.session.state, .local); XCTAssertTrue(f.session.canSendCommands); XCTAssertFalse(f.session.canUpload)
+    }
+    func testRealVimHomeEndInNormalAndInsertMode() async throws {
+        for remote in [false, true] {
+            let f = try fixture(); try await f.local()
+            if remote {
+                let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+                f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+            }
+            let file = f.directory.appendingPathComponent("vim.txt")
+            try "abcdef\n".write(to: file, atomically: true, encoding: .utf8)
+            f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
+            try await f.wait { f.output.contains("abcdef") }
+            try await Task.sleep(for: .milliseconds(120))
+            f.key(String(UnicodeScalar(NSEndFunctionKey)!), code: 119, flags: [.numericPad, .function])
+            f.type("aZ\u{1b}")
+            f.key(String(UnicodeScalar(NSHomeFunctionKey)!), code: 115, flags: [.numericPad, .function])
+            f.type("iY")
+            f.key(String(UnicodeScalar(NSEndFunctionKey)!), code: 119, flags: [.numericPad, .function])
+            f.type("X")
+            f.key(String(UnicodeScalar(NSHomeFunctionKey)!), code: 115, flags: [.numericPad, .function])
+            f.type("W\u{1b}:wq\r")
+            try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "WYabcdefZX\n" }
+            f.session.close(); try await f.wait { f.session.state == .closed }
+        }
+    }
+    func testFailedProfileFallsBackThenManualSSHTracksTargetAndReconnects() async throws {
+        let f = try fixture(), id = f.session.id, terminal = f.session.terminal
+        var finished = 0; f.session.onFinished = { finished += 1 }
+        f.session.start()
+        try await f.wait { f.session.state == .local && f.output.contains("DOCKLARK_READY>") }
+        XCTAssertEqual(finished, 0); XCTAssertTrue(f.session.terminal === terminal)
+        let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+        f.type(f.connectCommand(port: port))
+        try await f.wait { f.session.state == .connected }
+        XCTAssertTrue(f.session.endpointLabel.contains(String(port))); XCTAssertEqual(f.session.id, id)
+        XCTAssertNotNil(f.session.lastManualInvocation); XCTAssertEqual(f.session.configuration.port, 1)
+        f.type("exit\r")
+        try await f.wait { f.session.state == .local }
+        f.type("printf KEPT > returned-to-original-directory\r")
+        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("returned-to-original-directory").path) }
+        f.session.reconnect(); try await f.wait { f.session.state == .connected }
+        XCTAssertEqual(f.session.id, id); XCTAssertTrue(f.session.terminal === terminal)
+        f.session.disconnect(); try await f.wait { f.session.state == .local }
+        XCTAssertEqual(finished, 0)
+        f.session.close(); try await f.wait { f.session.state == .closed }
+        XCTAssertEqual(finished, 1); XCTAssertFalse(f.session.isRunning)
+    }
+    func testRemoteProcessFailureReturnsLocalAndLocalExitFinishesTab() async throws {
+        let f = try fixture(); try await f.local()
+        let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+        f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+        let generation = f.session.inputGeneration
+        f.type("kill -KILL $$\r")
+        try await f.wait { f.session.state == .local }
+        XCTAssertNotEqual(f.session.inputGeneration, generation); XCTAssertTrue(f.session.canAcceptInput)
+        f.type("exit\r"); try await f.wait { f.session.state == .closed }
+        XCTAssertFalse(f.session.isRunning)
+        f.session.start(); f.session.reconnect(); f.session.startLocalShell()
+        XCTAssertEqual(f.session.state, .closed); XCTAssertFalse(f.session.isRunning)
+    }
+    func testTransferCancellationNeverWritesToLocalAndNextConnectionHasFreshEngine() async throws {
+        let f = try fixture(); try await f.local()
+        let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+        f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+        f.session.approveTransferCancellation = { true }
+        let header = ZCodec.header(ZHeader(.rqinit)).map { String(format: "\\%03o", $0) }.joined()
+        for attempt in 0..<2 {
+            f.type("stty raw -echo; printf '\(header)'; sleep 10\r")
+            try await f.wait { f.session.isTransferring }
+            XCTAssertFalse(f.session.canAcceptInput); XCTAssertFalse(f.session.canSendCommands)
+            f.key("\u{03}", code: 8, flags: .control)
+            XCTAssertTrue(f.session.isTransferring)
+            XCTAssertTrue(f.session.cancelTransfer())
+            try await f.wait { f.session.state == .local }
+            f.type("printf CLEAN > after-transfer-\(attempt)\r")
+            try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("after-transfer-\(attempt)").path) }
+            if attempt == 0 {
+                f.session.reconnect(); try await f.wait { f.session.state == .connected }
+                XCTAssertFalse(f.session.isTransferring); XCTAssertTrue(f.session.canUpload)
+            }
+        }
+    }
+    func testComposerSubmitsClearsKeepsFocusAndInvalidatesOnTargetChange() async throws {
+        let f = try fixture()
+        let store = CatalogStore(url: f.directory.appendingPathComponent("catalog.json"))
+        let workspace = SessionWindowController(store: store, allowsConnections: false,
+            recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+        defer { workspace.window?.close() }
+        var layout = workspace.layout; layout.insert(f.session.id, in: layout.activePane)
+        workspace.applyMovedLayout(layout, receiving: .ssh(f.session))
+        let pane = try XCTUnwrap(workspace.panes[layout.activePane])
+        try await f.local()
+        workspace.window?.makeFirstResponder(pane.composer)
+        pane.composer.string = "printf COMPOSED > composer-result"
+        pane.sendComposer()
+        XCTAssertEqual(pane.composer.string, ""); XCTAssertTrue(workspace.window?.firstResponder === pane.composer)
+        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("composer-result").path) }
+        pane.composer.string = "printf A > first-line\nprintf B > second-line"
+        pane.sendComposer()
+        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("second-line").path) }
+        XCTAssertEqual(try String(contentsOf: f.directory.appendingPathComponent("first-line"), encoding: .utf8), "A")
+        pane.composer.string = "old-target-draft"
+        f.session.reconnect()
+        XCTAssertEqual(pane.composer.string, "")
+        try await f.wait { f.session.state == .local }
+        f.session.close(); try await f.wait { f.session.state == .closed }
+    }
+}

@@ -18,12 +18,11 @@ final class SessionPaneController: NSViewController {
     private let status = label("未连接", small: true)
     private let target = label("仅当前会话", small: true)
     private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
+    let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
     private var footer: NSStackView!
     private var terminalWithFooter: NSLayoutConstraint!
     private var terminalWithoutFooter: NSLayoutConstraint!
-    private var sendButton: NSButton!
-    private var executeButton: NSButton!
+    private var shownGeneration: UUID?
     private var stagedTarget: UUID?
     private var stagedDanger = false
     var state: WorkspacePane? { workspace?.layout.pane(id) }
@@ -48,9 +47,9 @@ final class SessionPaneController: NSViewController {
         composeScroll.hasVerticalScroller = true; composeScroll.borderType = .bezelBorder
         composeScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
         composeScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        sendButton = ActionButton("发送不回车") { [weak self] in self?.sendComposer(execute: false) }
-        executeButton = ActionButton("执行 ⏎") { [weak self] in self?.sendComposer(execute: true) }
-        let composeRow = NSStackView(views: [composeScroll, sendButton, executeButton]); composeRow.spacing = 6
+        composer.onSubmit = { [weak self] in self?.sendComposer() }
+        composer.toolTip = "回车执行 · Shift + 回车换行；密码 / 验证码按终端提示输入"
+        let composeRow = NSStackView(views: [composeScroll]); composeRow.spacing = 6
         let footer = NSStackView(views: [quickRow, target, composeRow]); self.footer = footer
         footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 5, right: 8)
@@ -132,29 +131,38 @@ final class SessionPaneController: NSViewController {
         guard let s = selected else {
             status.stringValue = "未连接"; target.stringValue = "仅当前标签"
             status.toolTip = nil
-            [sendButton, executeButton].forEach { $0?.isEnabled = false }; return
+            composer.isEditable = false; return
+        }
+        if shownGeneration != s.inputGeneration {
+            shownGeneration = s.inputGeneration; composer.string = ""; stagedTarget = nil; stagedDanger = false
         }
         let dimensions = s.terminal.terminalDimensions
-        status.stringValue = "\(s.configuration.endpointLabel) | \(s.statusText) | \(dimensions.cols)×\(dimensions.rows)"
+        status.stringValue = "\(s.endpointLabel) | \(s.statusText) | \(dimensions.cols)×\(dimensions.rows)"
         status.toolTip = status.stringValue
-        target.stringValue = "仅当前标签：\(s.displayName) · \(s.id.uuidString.prefix(8))"
-        sendButton.isEnabled = s.canSendCommands; executeButton.isEnabled = s.canSendCommands
+        target.stringValue = "目标：\(s.endpointLabel) · 仅当前标签 · 回车执行 / Shift + 回车换行"
+        composer.isEditable = true
     }
     private func useCommand(_ command: QuickCommand) {
-        guard let s = selected, s.canSendCommands else { message("请先确认输入位置", "完成登录并进入目标主机 shell 后，勾选工具栏“已进入 Shell”。文件传输期间不能发送命令。"); return }
+        guard let s = selected, s.canSendCommands else { message("暂不能发送命令", "当前终端无法输入或正在传输文件。"); return }
         if command.mode == .preview {
             composer.string = command.text; stagedTarget = s.id; stagedDanger = command.dangerous
             view.window?.makeFirstResponder(composer)
         } else { deliver(command.text, to: s.id, execute: command.mode == .execute, dangerous: command.dangerous) }
     }
-    private func sendComposer(execute: Bool) {
+    func sendComposer() {
+        guard !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let s = selected, stagedTarget == nil || stagedTarget == s.id else { message("目标会话已变化", "请重新选择快捷命令。"); return }
-        deliver(composer.string, to: s.id, execute: execute, dangerous: stagedDanger)
+        if deliver(composer.string, to: s.id, execute: true, dangerous: stagedDanger, focusTerminal: false) {
+            composer.string = ""; stagedTarget = nil; stagedDanger = false
+        }
     }
-    private func deliver(_ text: String, to id: UUID, execute: Bool, dangerous: Bool) {
-        guard let s = workspace?.session(id), s.canSendCommands, state?.selected == id else { return }
-        if dangerous && !confirm("向“\(s.displayName)”发送危险命令？", "\(s.configuration.endpointLabel)\n\n\(text.prefix(500))", accept: execute ? "确认执行" : "确认发送") { return }
-        guard state?.selected == id, s.canSendCommands else { message("会话状态已变化，未发送"); return }
-        s.sendCommand(text, execute: execute)
+    @discardableResult
+    private func deliver(_ text: String, to id: UUID, execute: Bool, dangerous: Bool, focusTerminal: Bool = true) -> Bool {
+        guard let s = workspace?.session(id), s.canSendCommands, state?.selected == id,
+              shownGeneration == s.inputGeneration else { message("命令未发送", "终端无法输入、正在传输，或目标已变化。"); return false }
+        let generation = s.inputGeneration
+        if dangerous && !confirm("向“\(s.displayName)”发送危险命令？", "\(s.endpointLabel)\n\n\(text.prefix(500))", accept: execute ? "确认执行" : "确认发送") { return false }
+        guard state?.selected == id, s.canSendCommands, s.inputGeneration == generation else { message("会话状态已变化，未发送"); return false }
+        return s.sendCommand(text, execute: execute, expectedGeneration: generation, focusTerminal: focusTerminal)
     }
 }

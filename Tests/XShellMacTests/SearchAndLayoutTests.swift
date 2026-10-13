@@ -203,7 +203,7 @@ final class SearchAndLayoutTests: XCTestCase {
     func testTransferAcrossWindowsRetainsObjectHistoryAndCallbacks() async throws {
         let source = try makeWorkspace(), target = try makeWorkspace()
         let session = add("移动会话", to: source, text: "retained output\r\n")
-        session.shellConfirmed = true
+        let inputGeneration = session.inputGeneration
         let terminal = session.terminal
         _ = add("另一会话", to: target)
         try await settle()
@@ -211,7 +211,7 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertTrue(SessionMoveCoordinator.shared.move(session.id, from: source, to: target, pane: target.layout.activePane))
         XCTAssertTrue(source.sessions.isEmpty); XCTAssertFalse(source.window!.isVisible)
         XCTAssertTrue(target.selected === session); XCTAssertTrue(target.selected?.terminal === terminal)
-        XCTAssertTrue(session.ownerWindow === target.window); XCTAssertTrue(session.shellConfirmed)
+        XCTAssertTrue(session.ownerWindow === target.window); XCTAssertEqual(session.inputGeneration, inputGeneration)
         XCTAssertEqual(terminal.getBufferAsData(), bytes)
         target.selectRelative(1); session.terminal.onFind?()
         XCTAssertEqual(target.selected?.id, session.id)

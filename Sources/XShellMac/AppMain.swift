@@ -5,6 +5,7 @@ import Darwin
 @MainActor
 struct AppMain {
     static func main() {
+        if let result = SessionBridgeHelper.runIfRequested() { Darwin.exit(result) }
         // OpenSSH invokes the same signed executable in accessory mode, before catalog/singleton setup.
         if SSHAskPass.isInvocation { Darwin.exit(SSHAskPass.run()) }
         let application = NSApplication.shared
@@ -108,7 +109,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func reconnect(_ sender: Any?) { workspace()?.reconnectSelected() }
     @objc private func help(_ sender: Any?) {
         message("Docklark \(AppIdentity.version) · 使用说明",
-            "顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“外观 → 终端配色”或连接编辑窗口设置。\n\n快捷命令前人工勾选“已进入 Shell”。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n不支持云同步、SFTP 浏览器、断点续传或目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
+            "顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“外观 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序，Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n不支持云同步、SFTP 浏览器、断点续传或目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !quitPending else { return false }
@@ -121,7 +122,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         return false // The workspace was restored explicitly; AppKit need not choose another window.
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard controllers.contains(where: { $0.hasRunningSession }) else { return .terminateNow }
+        guard controllers.contains(where: { $0.hasRunningSession }) else {
+            controllers.forEach { $0.stopSession() }; return .terminateNow
+        }
         if quitPending { return .terminateLater }
         guard confirm("退出并断开全部工作窗口？", "本应用的 SSH 和文件传输会结束。不会终止其他终端的 SSH。", accept: "断开并退出") else { return .terminateCancel }
         quitPending = true; controllers.forEach { $0.stopSession() }

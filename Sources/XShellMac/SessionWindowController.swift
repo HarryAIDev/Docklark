@@ -10,8 +10,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private var storage: [UUID: WorkspaceTabContent] = [:]
     private(set) var panes: [UUID: SessionPaneController] = [:]
     private var closingIDs = Set<UUID>()
-    private var reconnectingIDs = Set<UUID>()
-    private var runningState: [UUID: Bool] = [:]
+    private var runningState: [UUID: String] = [:]
     private(set) var searchController: TerminalSearchController?
     private(set) var closeAfterExit = false
     private var isClosed = false
@@ -19,7 +18,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let layoutContainer = NSView()
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
-    private let shell = NSButton(checkboxWithTitle: "已进入 Shell", target: nil, action: nil)
     private var disconnectButton: NSButton!
     private var reconnectButton: NSButton!
     private var uploadButton: NSButton!
@@ -95,14 +93,15 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
         session.onChanged = { [weak self, weak session] in
             guard let self, let session, self.storage[session.id]?.session === session else { return }
-            if self.runningState[session.id] != session.isRunning {
-                self.runningState[session.id] = session.isRunning; self.refreshAll()
+            let presentation = "\(session.state)|\(session.displayName)|\(session.endpointLabel)"
+            if self.runningState[session.id] != presentation {
+                self.runningState[session.id] = presentation; self.refreshAll()
             } else { self.refreshStatus() }
         }
         session.onFinished = { [weak self, weak session] in
             guard let self, let session, self.storage[session.id]?.session === session else { return }
-            if self.reconnectingIDs.remove(session.id) != nil, !self.closeAfterExit { self.replaceSession(session) }
-            if self.closingIDs.remove(session.id) != nil { self.removeSession(session.id) }
+            self.closingIDs.remove(session.id)
+            if session.state == .closed { self.removeSession(session.id) }
             self.refreshAll(); self.onSessionChanged?()
             if self.closeAfterExit && !self.hasRunningSession { self.window?.performClose(nil) }
         }
@@ -116,9 +115,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         reconnectButton = ActionButton("重连") { [weak self] in self?.reconnectSelected() }
         uploadButton = ActionButton("上传文件") { [weak self] in self?.selected?.requestUpload() }
         let rename = ActionButton("重命名标签") { [weak self] in self?.renameSelected() }
-        shell.target = self; shell.action = #selector(toggleShell)
-        shell.toolTip = "只确认当前活动分屏的输入位置。登录、菜单、vim 等状态不要启用。"
-        let toolbar = NSStackView(views: [new, manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename, shell])
+        let toolbar = NSStackView(views: [new, manage, newWindow, disconnectButton, reconnectButton, uploadButton, rename])
         toolbar.spacing = 6; toolbar.edgeInsets = NSEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
         for view in [favoriteBar, toolbar, layoutContainer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
@@ -183,15 +180,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private func refreshStatus() {
         panes.values.forEach { $0.refreshStatus() }
         let s = selected
-        disconnectButton.isEnabled = s?.isRunning == true && s?.isClosing == false
+        disconnectButton.isEnabled = s?.canDisconnect == true
         reconnectButton.isEnabled = s != nil && s?.isClosing == false
-        uploadButton.isEnabled = s?.canAcceptInput == true
-        shell.isEnabled = s?.canAcceptInput == true; shell.state = s?.shellConfirmed == true ? .on : .off
+        uploadButton.isEnabled = s?.canUpload == true
         window?.title = s.map { "\($0.displayName) · Docklark" } ?? "Docklark · 运维工作台"
-    }
-    @objc private func toggleShell() {
-        guard let selected, selected.canAcceptInput else { shell.state = .off; return }
-        selected.shellConfirmed = shell.state == .on; refreshStatus()
     }
     func showSearch() {
         guard !sessions.isEmpty else { return }
@@ -201,26 +193,17 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func activateSearchResult(_ id: UUID) { select(id, focusTerminal: false) }
     func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
     private func disconnect(_ id: UUID) {
-        guard let s = storage[id]?.session, s.isRunning,
+        guard let s = storage[id]?.session, s.canDisconnect,
               confirm("断开“\(s.displayName)”？", "只断开这个标签。传输中的临时文件将清理。", accept: "断开") else { return }
         s.disconnect(); refreshStatus()
     }
     func reconnectSelected() { if let id = selected?.id { reconnect(id) } }
     private func reconnect(_ id: UUID) {
-        guard let old = storage[id]?.session, !old.isClosing else { return }
-        if old.isRunning {
-            guard confirm("重新连接“\(old.displayName)”？", "将断开此标签并重新登录；正在进行的任务和传输不会自动恢复。", accept: "重新连接") else { return }
-            reconnectingIDs.insert(id); old.disconnect()
-        } else { replaceSession(old) }
-    }
-    private func replaceSession(_ old: SSHSession) {
-        guard let pane = layout.containing(old.id), let index = pane.tabs.firstIndex(of: old.id) else { return }
-        do {
-            let next = try SSHSession(profile: old.profile); next.displayName = old.displayName
-            // Insert first so reconnecting a sole tab does not destroy its pane.
-            layout.insert(next.id, in: pane.id, at: index); storage[next.id] = .ssh(next); bind(next)
-            removeSession(old.id); select(next.id); if allowsConnections { next.start() }
-        } catch { message("不能重新连接", error.localizedDescription) }
+        guard let session = storage[id]?.session, !session.isClosing, allowsConnections else { return }
+        if session.isRunning {
+            guard confirm("重新连接“\(session.displayName)”？", "将结束当前终端进程，按本标签最近的 SSH 目标重新登录；正在进行的任务和传输不会自动恢复。", accept: "重新连接") else { return }
+        }
+        session.reconnect(); refreshAll()
     }
     func renameSelected() {
         guard let s = selected else { return }
@@ -240,8 +223,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard let s = entry.session else { removeSession(id); return }
         if s.isRunning {
             guard confirm("关闭“\(s.displayName)”并断开？", "本标签的连接和传输会结束，其他标签不受影响。", accept: "关闭") else { return }
-            closingIDs.insert(id); s.disconnect()
-        } else { removeSession(id) }
+            closingIDs.insert(id); s.close()
+        } else { s.close() }
     }
     private func removeSession(_ id: UUID) {
         let entry = storage.removeValue(forKey: id)
@@ -256,7 +239,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         select(pane.tabs[(index + delta + pane.tabs.count) % pane.tabs.count])
     }
     func canMove(_ id: UUID) -> Bool {
-        acceptsSessionMoves && storage[id] != nil && storage[id]?.session?.isClosing != true && !reconnectingIDs.contains(id) && !closingIDs.contains(id)
+        acceptsSessionMoves && storage[id] != nil && storage[id]?.session?.isClosing != true && !closingIDs.contains(id)
     }
     func applyMovedLayout(_ next: WorkspaceLayout, removing id: UUID? = nil, receiving entry: WorkspaceTabContent? = nil) {
         if let id, let entry = storage.removeValue(forKey: id) {
@@ -280,7 +263,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if closeIfEmpty && layout.tabs.isEmpty { window?.close() }
         else { focusSelected() }
     }
-    func stopSession() { reconnectingIDs.removeAll(); sessions.forEach { $0.disconnect() } }
+    func stopSession() { sessions.forEach { $0.close() } }
     func windowDidBecomeKey(_ notification: Notification) { onFocused?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
@@ -289,7 +272,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         closeAfterExit = true; stopSession(); return false
     }
     func windowWillClose(_ notification: Notification) {
-        isClosed = true; searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
+        isClosed = true; stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
     }
 }
 
