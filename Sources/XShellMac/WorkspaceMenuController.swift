@@ -1,0 +1,397 @@
+import AppKit
+import SessionCore
+
+/// An explicit scope is essential: a closed in-window menu must never fall back to another workspace.
+@MainActor
+final class WorkspaceMenuScope {
+    let isSystem: Bool
+    weak var owner: SessionWindowController?
+    init(system: Bool, owner: SessionWindowController? = nil) { isSystem = system; self.owner = owner }
+}
+
+@MainActor
+final class WorkspaceCommandMenu: NSMenu {
+    enum Contents { case section(WorkspaceMenuSection), submenu(WorkspaceMenuSubmenu) }
+    let contents: Contents
+    let scope: WorkspaceMenuScope
+    let pullDown: Bool
+    init(title: String, contents: Contents, scope: WorkspaceMenuScope, pullDown: Bool = false) {
+        self.contents = contents; self.scope = scope; self.pullDown = pullDown
+        super.init(title: title)
+    }
+    required init(coder: NSCoder) { fatalError("Use init(title:contents:scope:)") }
+}
+
+@MainActor
+private final class WorkspaceCommandBinding: NSObject {
+    let command: WorkspaceMenuCommand
+    let scope: WorkspaceMenuScope
+    init(_ command: WorkspaceMenuCommand, _ scope: WorkspaceMenuScope) { self.command = command; self.scope = scope }
+}
+
+@MainActor
+final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
+    private let appearance: AppearanceSettings
+    private let store: CatalogStore
+    private let windows: () -> [SessionWindowController]
+    private let newWindow: () -> Void
+    private let manageConnections: () -> Void
+    private let manageCommands: () -> Void
+    private let showHelp: () -> Void
+    private let showAbout: () -> Void
+    private let isQuitting: () -> Bool
+    // Injectable without asking a headless test runner to own the macOS key window.
+    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+
+    init(appearance: AppearanceSettings, store: CatalogStore,
+         windows: @escaping () -> [SessionWindowController], newWindow: @escaping () -> Void,
+         manageConnections: @escaping () -> Void, manageCommands: @escaping () -> Void,
+         showHelp: @escaping () -> Void, showAbout: @escaping () -> Void,
+         isQuitting: @escaping () -> Bool = { false }) {
+        self.appearance = appearance; self.store = store; self.windows = windows; self.newWindow = newWindow
+        self.manageConnections = manageConnections; self.manageCommands = manageCommands
+        self.showHelp = showHelp; self.showAbout = showAbout; self.isQuitting = isQuitting
+        super.init()
+    }
+
+    func installSystemMenu() {
+        let root = NSMenu()
+        let scope = WorkspaceMenuScope(system: true)
+        let app = NSMenu(title: AppIdentity.name)
+        app.addItem(commandItem(.about, scope: scope))
+        app.addItem(.separator())
+        let services = NSMenu(title: "服务")
+        let servicesItem = NSMenuItem(title: "服务", action: nil, keyEquivalent: "")
+        servicesItem.submenu = services; app.addItem(servicesItem); NSApp.servicesMenu = services
+        app.addItem(.separator())
+        app.addItem(withTitle: "隐藏 Docklark", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: "隐藏其他应用", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "退出 Docklark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let appItem = NSMenuItem(title: AppIdentity.name, action: nil, keyEquivalent: "")
+        appItem.submenu = app; root.addItem(appItem)
+        for section in WorkspaceMenuSection.allCases {
+            let item = NSMenuItem(title: section.title, action: nil, keyEquivalent: "")
+            let menu = makeMenu(section, scope: scope)
+            item.submenu = menu; root.addItem(item)
+            if section == .help { NSApp.helpMenu = menu }
+        }
+        // The shared "工作窗口" submenu supplies our window list on both surfaces.
+        // Do not let AppKit append a second, system-only list while we rebuild menus.
+        NSApp.windowsMenu = nil
+        NSApp.mainMenu = root
+    }
+
+    func installMenuRow(in workspace: SessionWindowController) {
+        guard let window = workspace.window,
+              !window.titlebarAccessoryViewControllers.contains(where: { $0 is WorkspaceMenuBarController }) else { return }
+        window.addTitlebarAccessoryViewController(WorkspaceMenuBarController(menus: self, workspace: workspace))
+    }
+
+    func makeMenu(_ section: WorkspaceMenuSection, scope: WorkspaceMenuScope, pullDown: Bool = false) -> WorkspaceCommandMenu {
+        let menu = WorkspaceCommandMenu(title: section.title, contents: .section(section), scope: scope, pullDown: pullDown)
+        menu.delegate = self; populate(menu); return menu
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let menu = menu as? WorkspaceCommandMenu { populate(menu) }
+    }
+    private func populate(_ menu: WorkspaceCommandMenu) {
+        menu.removeAllItems(); menu.autoenablesItems = true
+        if menu.pullDown { menu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "") }
+        switch menu.contents {
+        case .section(let section):
+            for entry in section.entries {
+                switch entry {
+                case .command(let command): menu.addItem(commandItem(command, scope: menu.scope))
+                case .separator: menu.addItem(.separator())
+                case .submenu(let kind):
+                    let sub = WorkspaceCommandMenu(title: kind.title, contents: .submenu(kind), scope: menu.scope)
+                    sub.delegate = self; populate(sub)
+                    let item = NSMenuItem(title: kind.title, action: nil, keyEquivalent: "")
+                    item.submenu = sub; menu.addItem(item)
+                }
+            }
+        case .submenu(let kind): populateSubmenu(kind, menu: menu)
+        }
+    }
+
+    func workspace(for scope: WorkspaceMenuScope) -> SessionWindowController? {
+        guard !isQuitting(), NSApp.modalWindow == nil else { return nil }
+        let key = keyWindow()
+        let candidate = scope.isSystem ? windows().first(where: { $0.window === key }) : scope.owner
+        guard let candidate, let window = candidate.window, key === window,
+              windows().contains(where: { $0 === candidate }), candidate.acceptsSessionMoves else { return nil }
+        return candidate
+    }
+    private func actionWindow(for scope: WorkspaceMenuScope) -> NSWindow? {
+        guard !isQuitting(), NSApp.modalWindow == nil else { return nil }
+        let window = scope.isSystem ? keyWindow() : workspace(for: scope)?.window
+        guard let window, window.attachedSheet == nil else { return nil }
+        return window
+    }
+    private func commandItem(_ command: WorkspaceMenuCommand, scope: WorkspaceMenuScope) -> NSMenuItem {
+        let shortcut = command.shortcut
+        let item = NSMenuItem(title: command.title, action: #selector(performCommand(_:)), keyEquivalent: shortcut?.key ?? "")
+        item.identifier = NSUserInterfaceItemIdentifier("Docklark.Command." + command.rawValue)
+        if let shortcut {
+            item.keyEquivalentModifierMask = shortcut.modifiers.reduce(NSEvent.ModifierFlags()) { result, flag in
+                let modifier: NSEvent.ModifierFlags = switch flag {
+                case .command: .command
+                case .shift: .shift
+                case .control: .control
+                case .option: .option
+                }
+                return result.union(modifier)
+            }
+        }
+        item.representedObject = WorkspaceCommandBinding(command, scope)
+        if let action = command.responderAction {
+            item.action = NSSelectorFromString(action); item.target = nil
+        } else {
+            item.target = self
+            item.isEnabled = validateMenuItem(item)
+        }
+        if command == .splitRight || command == .splitBottom {
+            item.toolTip = "将当前标签移入新分屏，不重连 SSH。同组至少两个标签，且窗口须有足够空间。"
+        }
+        return item
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let binding = item.representedObject as? WorkspaceCommandBinding else { return false }
+        let command = binding.command
+        if command == .selectAll {
+            guard !isQuitting(), binding.scope.isSystem || workspace(for: binding.scope) != nil else { return false }
+            if keyWindow()?.firstResponder is DocklarkTerminalView { return true }
+            return NSApp.target(forAction: NSSelectorFromString("selectAll:"), to: nil, from: item) != nil
+        }
+        guard !isQuitting(), NSApp.modalWindow == nil else { return false }
+        let workspace = workspace(for: binding.scope)
+        let session = workspace?.selected
+        switch command {
+        case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .about, .opacity, .bringAllToFront:
+            return true
+        case .closeTab:
+            item.title = workspace == nil ? "关闭当前窗口" : binding.command.title
+            return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
+        case .closeWindow:
+            return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
+        case .minimize:
+            return actionWindow(for: binding.scope)?.styleMask.contains(.miniaturizable) == true
+        case .zoom:
+            return actionWindow(for: binding.scope)?.styleMask.contains(.resizable) == true
+        case .newConnection: return workspace != nil && store.loadError == nil
+        case .newTab: return workspace != nil || (binding.scope.isSystem && keyWindow() == nil)
+        case .disconnect: return session?.canDisconnect == true
+        case .reconnect: return session != nil && session?.isClosing == false
+        case .upload: return session?.canUpload == true
+        case .find: return workspace?.sessions.isEmpty == false
+        case .clearSelection: return session?.terminal.selectionActive == true
+        case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
+        case .smallerFont: return session != nil && session!.terminal.font.pointSize > 8
+        case .defaultFont, .focusTerminal, .renameTab: return session != nil
+        case .focusComposer: return session != nil && session?.isClosing == false
+        case .alwaysOnTop:
+            item.state = workspace?.window?.level == .floating ? .on : .off
+            return workspace != nil && workspace?.window?.styleMask.contains(.fullScreen) == false
+        case .fullScreen:
+            let fullScreen = workspace?.window?.styleMask.contains(.fullScreen) == true
+            item.state = fullScreen ? .on : .off; item.title = fullScreen ? "退出全屏" : "进入全屏"
+            return workspace != nil
+        case .previousTab, .nextTab:
+            return workspace.flatMap { $0.layout.pane($0.layout.activePane)?.tabs.count }.map { $0 > 1 } ?? false
+        case .splitRight, .splitBottom:
+            guard let workspace, let id = workspace.selectedTabID else { return false }
+            return SessionMoveCoordinator.shared.canDrop(id, from: workspace, to: workspace,
+                pane: workspace.layout.activePane, edge: command == .splitRight ? .right : .bottom)
+        case .detachTab:
+            guard let workspace, let id = workspace.selectedTabID else { return false }
+            return workspace.canMove(id) && workspace.onCreateDetachedWindow != nil
+        case .undo, .redo, .cut, .copy, .paste, .selectAll: return false // Native responders own these.
+        }
+    }
+
+    @objc func performCommand(_ item: NSMenuItem) {
+        guard let binding = item.representedObject as? WorkspaceCommandBinding, validateMenuItem(item) else { return }
+        let workspace = workspace(for: binding.scope)
+        let session = workspace?.selected
+        switch binding.command {
+        case .newWindow: newWindow()
+        case .connections: manageConnections()
+        case .commands: manageCommands()
+        case .help: showHelp()
+        case .about: showAbout()
+        case .website: NSWorkspace.shared.open(AppIdentity.website)
+        case .reportIssue: NSWorkspace.shared.open(URL(string: "https://github.com/13361663234/xshell_for_mac/issues")!)
+        case .configurationFolder: NSWorkspace.shared.activateFileViewerSelecting([store.file.url])
+        case .opacity: WindowOpacitySettings.shared.showSettings()
+        case .newConnection: workspace?.createConnection()
+        case .newTab:
+            if let workspace { workspace.addHomeTab() } else { newWindow() }
+        case .closeTab:
+            if let workspace { workspace.closeSelected() } else { actionWindow(for: binding.scope)?.performClose(nil) }
+        case .closeWindow: actionWindow(for: binding.scope)?.performClose(nil)
+        case .disconnect: workspace?.disconnectSelected()
+        case .reconnect: workspace?.reconnectSelected()
+        case .upload: session?.requestUpload()
+        case .find: workspace?.showSearch()
+        case .renameTab: workspace?.renameSelected()
+        case .previousTab: workspace?.selectRelative(-1)
+        case .nextTab: workspace?.selectRelative(1)
+        case .selectAll:
+            if let terminal = keyWindow()?.firstResponder as? DocklarkTerminalView {
+                terminal.selectAll(); terminal.copyUserSelection()
+            } else { NSApp.sendAction(NSSelectorFromString("selectAll:"), to: nil, from: item) }
+        case .clearSelection: session?.terminal.selectNone()
+        case .largerFont, .smallerFont, .defaultFont:
+            guard let terminal = session?.terminal else { return }
+            let size = binding.command == .defaultFont ? WorkspaceMenuRules.defaultFontSize :
+                WorkspaceMenuRules.fontSize(current: Double(terminal.font.pointSize), delta: binding.command == .largerFont ? 1 : -1)
+            terminal.font = NSFontManager.shared.convert(terminal.font, toSize: CGFloat(size))
+        case .focusTerminal: workspace?.focusSelected()
+        case .focusComposer:
+            if let workspace, let composer = workspace.panes[workspace.layout.activePane]?.composer {
+                workspace.window?.makeFirstResponder(composer)
+            }
+        case .alwaysOnTop:
+            if let window = workspace?.window { window.level = window.level == .floating ? .normal : .floating }
+        case .fullScreen:
+            if let window = workspace?.window {
+                if !window.styleMask.contains(.fullScreen) { window.level = .normal }
+                window.toggleFullScreen(nil)
+            }
+        case .minimize: actionWindow(for: binding.scope)?.performMiniaturize(nil)
+        case .zoom: actionWindow(for: binding.scope)?.performZoom(nil)
+        case .bringAllToFront: NSApp.arrangeInFront(nil)
+        case .splitRight, .splitBottom:
+            guard let workspace, let id = workspace.selectedTabID else { return }
+            SessionMoveCoordinator.shared.move(id, from: workspace, to: workspace,
+                pane: workspace.layout.activePane, edge: binding.command == .splitRight ? .right : .bottom)
+        case .detachTab:
+            guard let workspace, let id = workspace.selectedTabID, workspace.canMove(id),
+                  let target = workspace.onCreateDetachedWindow?() else { return }
+            if !SessionMoveCoordinator.shared.move(id, from: workspace, to: target, pane: target.layout.activePane) {
+                target.window?.close()
+            }
+        case .undo, .redo, .cut, .copy, .paste: break
+        }
+    }
+
+    private func addAction(_ title: String, to menu: NSMenu, enabled: Bool = true, checked: Bool = false,
+                           action: @escaping () -> Void) {
+        let item = ActionMenuItem(title) { [weak self] in
+            guard let self, !self.isQuitting(), NSApp.modalWindow == nil else { return }
+            action()
+        }
+        item.isEnabled = enabled; item.state = checked ? .on : .off; menu.addItem(item)
+    }
+    private func placeholder(_ text: String, in menu: NSMenu) {
+        let item = NSMenuItem(title: text, action: nil, keyEquivalent: ""); item.isEnabled = false; menu.addItem(item)
+    }
+    private func moveItems(from source: NSMenu, to menu: NSMenu) {
+        menu.autoenablesItems = source.autoenablesItems
+        for item in source.items { source.removeItem(item); menu.addItem(item) }
+    }
+    private func populateSubmenu(_ kind: WorkspaceMenuSubmenu, menu: WorkspaceCommandMenu) {
+        menu.autoenablesItems = false
+        let scope = menu.scope
+        let workspace = workspace(for: scope)
+        switch kind {
+        case .appearance:
+            // Build from current settings whenever either surface opens; no stale check marks.
+            moveItems(from: appearance.makeMenu(), to: menu)
+        case .terminalColors: moveItems(from: TerminalColorSettings.shared.makeMenu(), to: menu)
+        case .keyboard:
+            if let submenu = workspace?.selected?.terminal.makeKeyboardMenu().submenu { moveItems(from: submenu, to: menu) }
+            else { placeholder("请先选择终端标签", in: menu) }
+        case .recents:
+            guard let workspace else { placeholder("请先激活工作窗口", in: menu); return }
+            for entry in workspace.recents.value.entries.prefix(20) {
+                guard let profile = resolveRecent(entry, in: workspace) else { continue }
+                addAction(WorkspaceMenuRules.displayTitle(profile.name), to: menu) { [weak self] in
+                    guard let self, let workspace = self.workspace(for: scope),
+                          workspace.recents.value.entries.contains(entry),
+                          let current = self.resolveRecent(entry, in: workspace) else { return }
+                    workspace.open(current)
+                }
+            }
+            if menu.items.isEmpty { placeholder("暂无最近连接", in: menu) }
+        case .openTabs:
+            guard let workspace else { placeholder("请先激活工作窗口", in: menu); return }
+            for (index, id) in workspace.layout.tabs.enumerated() {
+                guard let tab = workspace.tab(id) else { continue }
+                let title = tab.session?.displayName ?? "快速连接"
+                addAction("\(index + 1)  " + WorkspaceMenuRules.displayTitle(title), to: menu, checked: id == workspace.selectedTabID) { [weak self] in
+                    guard let workspace = self?.workspace(for: scope), workspace.tab(id) != nil else { return }
+                    workspace.select(id)
+                }
+            }
+        case .workspaces:
+            for windowController in windows() {
+                guard let window = windowController.window else { continue }
+                addAction(WorkspaceMenuRules.displayTitle(window.title), to: menu, checked: window === keyWindow()) { [weak self, weak windowController] in
+                    guard let self, let controller = windowController, self.windows().contains(where: { $0 === controller }),
+                          let window = controller.window else { return }
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+            if menu.items.isEmpty { placeholder("暂无工作窗口", in: menu) }
+        case .tabColor:
+            guard let workspace, let id = workspace.selectedTabID, let tab = workspace.tab(id) else {
+                placeholder("请先选择标签", in: menu); return
+            }
+            addAction("自定义颜色…", to: menu) { [weak self] in self?.workspace(for: scope)?.chooseTabColor(id) }
+            addAction("跟随连接默认颜色", to: menu, checked: tab.appearance.colorOverride == nil) { [weak self] in
+                self?.workspace(for: scope)?.setTabColor(nil, for: id)
+            }
+            addAction("保存为连接默认颜色", to: menu, enabled: workspace.savedProfile(for: id) != nil && store.loadError == nil) { [weak self] in
+                _ = self?.workspace(for: scope)?.saveTabColorAsDefault(id)
+            }
+        case .monitor: populateMonitor(menu)
+        }
+    }
+    private func resolveRecent(_ entry: RecentConnection, in workspace: SessionWindowController) -> ConnectionProfile? {
+        switch entry {
+        case .saved(let id): return workspace.store.value.connections.first { $0.id == id }
+        // A temporary profile gets a new UUID each time. Its stable identity is the saved endpoint.
+        case .temporary(let target): return try? target.profile()
+        }
+    }
+    private func populateMonitor(_ menu: WorkspaceCommandMenu) {
+        let preferences = ResourceMonitorPreferences.shared
+        let scope = menu.scope
+        let session = workspace(for: scope)?.selected
+        let ready = preferences.isEnabled && session?.resourceMonitorTarget != nil && session?.isTransferring == false
+        addAction("立即刷新当前标签", to: menu, enabled: ready) { [weak self] in
+            guard preferences.isEnabled, let workspace = self?.workspace(for: scope),
+                  workspace.selected?.resourceMonitorTarget != nil, workspace.selected?.isTransferring == false else { return }
+            workspace.panes[workspace.layout.activePane]?.resourceMonitor.refreshNow()
+        }
+        addAction(preferences.isEnabled ? "暂停监控（全部窗口）" : "恢复监控（全部窗口）", to: menu) {
+            preferences.setEnabled(!preferences.isEnabled)
+        }
+        menu.addItem(.separator()); placeholder("刷新间隔 · 全局设置", in: menu)
+        for seconds in [1, 2, 5, 10, 30, 60] {
+            addAction("\(seconds) 秒" + (seconds == 5 ? "（默认）" : ""), to: menu, checked: preferences.interval == seconds) {
+                _ = preferences.setInterval(seconds)
+            }
+        }
+        addAction("自定义间隔…", to: menu) { [weak self] in self?.customMonitorInterval() }
+    }
+    private func customMonitorInterval() {
+        let preferences = ResourceMonitorPreferences.shared
+        let input = NSTextField(string: String(preferences.interval)); input.frame.size = NSSize(width: 220, height: 26)
+        let alert = NSAlert(); alert.messageText = "监控刷新间隔"
+        alert.informativeText = "请输入 1～3600 秒的整数，默认 5 秒。设置保存到本机并用于全部窗口；慢请求不会叠加。"
+        alert.accessoryView = input; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = input
+        while alert.runModal() == .alertFirstButtonReturn {
+            let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }),
+               let seconds = Int(text), preferences.setInterval(seconds) { return }
+            message("刷新间隔无效", "请输入 1～3600 秒之间的整数。")
+        }
+    }
+}
