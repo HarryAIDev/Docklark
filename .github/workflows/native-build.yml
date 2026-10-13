@@ -23,7 +23,11 @@ jobs:
           xcodebuild -version
           xcrun swift --version
       - name: Test installer layout and native artwork
-        run: bash scripts/test-dmg-layout.sh
+        run: |
+          bash scripts/test-dmg-layout.sh
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          bash scripts/build-icon.sh "$work/Docklark.icns"
       - name: Test, build, sign and verify drag-install DMG (no server connections)
         env:
           XSHELL_UI_EVIDENCE: ${{ github.workspace }}/build/ui

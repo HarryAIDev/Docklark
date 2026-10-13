@@ -78,7 +78,8 @@ private enum IconShapeCheck {
     }
 
     static func image(at url: URL) throws -> CGImage {
-        guard let bitmap = NSBitmapImageRep(contentsOf: url), let image = bitmap.cgImage else {
+        let data = try Data(contentsOf: url)
+        guard let bitmap = NSBitmapImageRep(data: data), let image = bitmap.cgImage else {
             throw IconCheckError(message: "Cannot decode icon: \(url.path)")
         }
         return image
