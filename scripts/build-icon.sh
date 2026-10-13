@@ -34,9 +34,22 @@ cp "$work/icon-info.plist" "$root/build/icon-info.plist"
 /usr/bin/xcrun swiftc "$root/Sources/XShellMac/BrandArtwork.swift" "$root/scripts/check-icon.swift" -o "$work/check-icon"
 "$work/check-icon" --self-test
 /usr/bin/iconutil -c iconset "$resources/Docklark.icns" -o "$work/compiled.iconset"
-"$work/check-icon" "$resources/Docklark-light.png" "$resources/Docklark-dark.png" \
-  "$work/compiled.iconset/icon_128x128.png" "$work/compiled.iconset/icon_256x256.png" \
-  "$work/compiled.iconset/icon_512x512.png" "$work/compiled.iconset/icon_512x512@2x.png"
-cp "$work/compiled.iconset/icon_256x256.png" "$root/build/ui/icon-native-default-256.png"
-cp "$work/compiled.iconset/icon_512x512@2x.png" "$root/build/ui/icon-native-default-1024.png"
+"$work/check-icon" "$resources/Docklark-light.png" "$resources/Docklark-dark.png"
+# Native actool exports may contain only 16@2x, 128 and 128@2x ICNS entries.
+# Larger/system appearances live in Assets.car. Do not invent missing ICNS filenames.
+native_checked=0
+largest=0
+preview=""
+shopt -s nullglob
+for image in "$work/compiled.iconset"/*.png; do
+  pixels="$(/usr/bin/sips -g pixelWidth "$image" | /usr/bin/awk '/pixelWidth:/ {print $2}')"
+  [[ "$pixels" =~ ^[0-9]+$ ]] || { echo "Cannot read icon size: $image" >&2; exit 1; }
+  if [[ "$pixels" -ge 128 ]]; then
+    "$work/check-icon" "$image"
+    native_checked=$((native_checked + 1))
+    if [[ "$pixels" -gt "$largest" ]]; then largest="$pixels"; preview="$image"; fi
+  fi
+done
+[[ "$native_checked" -ge 1 && "$largest" -ge 256 ]] || { echo 'No sufficiently detailed native ICNS representation.' >&2; exit 1; }
+cp "$preview" "$root/build/ui/icon-native-default.png"
 printf 'Native icon catalog and light/dark Dock artwork generated and silhouette-checked.\n'
