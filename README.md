@@ -26,7 +26,7 @@ dist/Docklark_x.x.x_yyyy.mm.dd_arm64.dmg.sha256
 直接调试：`bash scripts/build-and-run.sh --run-app`，应用以前台进程运行，退出后自动删除临时应用包。
 日志和构建信息：`build/build.log`、`build/package-info.txt`。
 
-默认流程只保留 DMG，不再留下每次构建一个的 `build/stage.XXXXXX/Docklark.app`。临时打包目录放在 `.build/*.noindex` 下并在退出时清理；下一次构建会清理本仓库内确认属于旧流程、且未运行的应用副本。不会删除 `/Applications` 中的应用、用户配置或其他目录，也不会重置系统应用索引。安装镜像中的副本不再直接启动工作台；重复启动已安装的应用会尝试激活现有实例。
+默认流程只保留 DMG，不再留下每次构建一个的 `build/stage.XXXXXX/Docklark.app`。临时打包目录放在 `.build/*.noindex` 下并在退出时清理；下一次构建会清理本仓库内确认属于旧流程、且未运行的应用副本，包括早期的 `XShellMac.app`。不会删除 `/Applications` 中的应用、用户配置或其他目录，也不会重置系统应用索引。安装镜像中的副本不再直接启动工作台；重复打开当前安装的应用会恢复工作窗口。若另一位置的旧副本仍在运行，会明确提示其路径并要求先退出，不再静默切换到旧版。关闭最后一个窗口不等于退出应用，可用 `⌘Q` 完全退出。
 
 无需额外安装 Homebrew、Node.js、lrzsz 或 Python 包；制作 DMG 不控制 Finder、不弹出自动化授权，也不会自动覆盖 `/Applications`。首次构建需联网下载锁定的 Swift 依赖。
 

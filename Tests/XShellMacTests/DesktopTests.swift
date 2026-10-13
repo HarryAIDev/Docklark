@@ -61,6 +61,57 @@ final class DesktopTests: XCTestCase {
         XCTAssertEqual(second.selected?.id, remaining)
         XCTAssertEqual(second.sessions.count, 1)
     }
+    func testReopenAfterClosingLastWindowCreatesExactlyOneWorkspace() async throws {
+        let app = NSApplication.shared
+        let delegate = ApplicationDelegate(store: try store())
+        let previous = Set(app.windows.map(ObjectIdentifier.init))
+        func workspaces() -> [NSWindow] {
+            app.windows.filter { !previous.contains(ObjectIdentifier($0)) && $0.delegate is SessionWindowController }
+        }
+        defer { workspaces().forEach { $0.close() } }
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        let first = try XCTUnwrap(workspaces().first(where: \.isVisible))
+        // Keep the closed controller alive to catch stale focus references as well.
+        let closedController = first.windowController
+        first.close()
+        XCTAssertFalse(first.isVisible)
+        withExtendedLifetime(closedController) {
+            _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        }
+        let reopened = try XCTUnwrap(workspaces().first(where: \.isVisible))
+        XCTAssertFalse(first === reopened)
+        for _ in 0..<3 { _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true) }
+        XCTAssertEqual(workspaces().filter(\.isVisible).count, 1)
+        XCTAssertTrue(reopened.isVisible)
+    }
+    func testReopenRestoresHiddenAndMinimizedWorkspaceWithoutReplacingSessions() async throws {
+        let app = NSApplication.shared
+        let catalog = try store(), delegate = ApplicationDelegate(store: catalog)
+        let previous = Set(app.windows.map(ObjectIdentifier.init))
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        let window = try XCTUnwrap(app.windows.first {
+            !previous.contains(ObjectIdentifier($0)) && $0.delegate is SessionWindowController
+        })
+        defer { window.close() }
+        let controller = try XCTUnwrap(window.delegate as? SessionWindowController)
+        controller.open(catalog.value.connections[0], startImmediately: false)
+        let session = try XCTUnwrap(controller.selected)
+        window.orderOut(nil)
+        XCTAssertFalse(window.isVisible)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        XCTAssertTrue(window.isVisible)
+        window.miniaturize(nil)
+        // Dock animations complete asynchronously; allow AppKit's run loop to finish them.
+        for _ in 0..<40 where !window.isMiniaturized { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(window.isMiniaturized)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        for _ in 0..<40 where window.isMiniaturized { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(window.isMiniaturized)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(controller.selected === session)
+        XCTAssertEqual(controller.sessions.count, 1)
+        XCTAssertFalse(controller.hasRunningSession)
+    }
     func testManagersFilterAndCatalogPersists() async throws {
         _ = NSApplication.shared
         let catalog = try store(), manager = CatalogManagerController(kind: .connections, store: catalog)

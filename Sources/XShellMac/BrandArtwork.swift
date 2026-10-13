@@ -1,6 +1,6 @@
 import AppKit
 
-/// Exact geometry and sRGB palette of Docklark_site's logo/favicons (pinned in Resources/Brand).
+/// Website geometry and sRGB palette (pinned in Resources/Brand), inset for macOS icon spacing.
 /// Shared by the runtime Dock icon and the build-time PNG/ICNS exporter; no network or bundle writes.
 @MainActor
 enum BrandArtwork {
@@ -12,8 +12,13 @@ enum BrandArtwork {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let background: [CGFloat] = dark ? [237, 240, 232] : [24, 35, 31]
         let foreground: [CGFloat] = dark ? [20, 32, 21] : [212, 239, 135]
-        context.translateBy(x: 0, y: CGFloat(pixels))
-        context.scaleBy(x: CGFloat(pixels) / 40, y: -CGFloat(pixels) / 40)
+        // Match the native macOS icon footprint: 824 px centered on a 1024 px canvas.
+        // Apply the inset to the whole website artwork; the native .icon gets its own system mask.
+        let inset = CGFloat(pixels) * 100 / 1024
+        let artworkSize = CGFloat(pixels) - 2 * inset
+        context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        context.translateBy(x: inset, y: CGFloat(pixels) - inset)
+        context.scaleBy(x: artworkSize / 40, y: -artworkSize / 40)
         context.setFillColor(CGColor(colorSpace: colorSpace, components: background.map { $0 / 255 } + [1])!)
         context.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: 40, height: 40),
                               cornerWidth: 12, cornerHeight: 12, transform: nil))

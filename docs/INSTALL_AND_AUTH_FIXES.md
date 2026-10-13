@@ -11,10 +11,18 @@
 
 - 保留 Bundle ID `dev.harry.xshellmac.prototype` 和旧配置路径，避免改名再次制造新应用身份。
 - 新打包临时目录使用 `.build/packaging.noindex`、`.build/dmg.noindex`，正常/失败退出均清理本次工作区。默认只保留 DMG 和校验文件。
-- 旧副本清理仅扫描本仓库 `build/stage.` 加六位字母数字目录，并检查 Bundle ID、应用结构和运行状态；拒绝跟随应用/目录符号链接，不扫描或删除 Applications，不终止进程。
+- 旧副本清理仅扫描本仓库 `build/stage.` 加六位字母数字目录，同时识别 `Docklark.app` 和更早的 `XShellMac.app`，并检查 Bundle ID、对应可执行文件和运行状态；拒绝跟随应用/目录符号链接，不扫描或删除 Applications，不终止进程。
 - 对确定清理的旧构建应用执行定点取消注册，不做全局 Launch Services/Spotlight/Launchpad 重置。系统现有缓存及其他仓库的应用副本仍可能需要用户自行核实路径。
 - DMG 加入 `.metadata_never_index`；安装镜像/隔离转移路径的应用不会直接加载连接配置。此标记不是“任何 macOS 搜索中都绝不会出现镜像副本”的保证。
 - `--run-app` 改为前台调试，退出后删除该临时应用包；普通构建仍使用 `bash scripts/build-and-run.sh`。
+
+### 点击打开无窗口的修复
+
+本机发现早期 `build/stage.EA6aem/XShellMac.app` 仍在后台运行并持有配置锁。新版的单实例逻辑只调用 `activate` 后就退出；激活进程不会触发关闭全部窗口后的重新打开处理，因此看起来没有响应。旧清理脚本也只识别 `Docklark.app`，遗漏了更早的应用名称。
+
+现在另一位置的副本会显示明确的路径和退出说明，不再静默激活旧版。同一路径的重复启动通过系统打开应用的接口发送重新打开请求；重新打开处理会创建缺失的工作窗口、恢复隐藏或最小化的窗口，并保留现有会话。清理脚本补充原名称识别，并测试运行中副本、符号链接、其他 Bundle ID 和无关文件的保护。
+
+2026-10-13 在 macOS 27 / Apple Silicon 本机验证：完整 Swift 测试 92 项通过（AppKit 29 项、SessionCore 63 项），包含关闭最后一个窗口后重复打开、隐藏/最小化恢复及会话保留；清理脚本测试、shell 语法检查、`git diff --check` 和 Release 编译通过。退出并删除旧开发副本后，已安装的 `/Applications/Docklark.app` 0.2.5 正常显示工作台，清理前后的连接配置校验值一致。本次源码修改未重新制作正式 DMG 或替换已安装应用，也未将这些测试视为真实 SSH 服务端验收。
 
 ## 凭据和认证边界
 

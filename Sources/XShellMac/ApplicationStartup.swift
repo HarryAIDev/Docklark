@@ -13,15 +13,27 @@ enum ApplicationStartup {
         guard path.hasPrefix("/Volumes/") else { return false }
         return readOnlyVolume ?? ((try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) ?? false)
     }
-    private static func activateExisting() -> Bool {
+    private static func handleExistingInstance() -> Bool {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
             .first(where: { $0.processIdentifier != ownPID && !$0.isTerminated && $0.activationPolicy == .regular }) else { return false }
-        existing.activate(options: [.activateAllWindows])
+        guard let url = existing.bundleURL,
+              url.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath() else {
+            NSApp.activate(ignoringOtherApps: true)
+            message("另一份 Docklark / XShellMac 仍在运行",
+                    "正在运行的程序：\n\(existing.bundleURL?.path ?? "无法确定位置")\n\n请先退出这份程序，再打开当前版本。关闭窗口不等于退出，请使用应用菜单中的“退出”或 ⌘Q。")
+            return true
+        }
+        // Activation alone does not send a reopen event when the last window was closed.
+        // Opening the bundle lets the running app restore its workspace without a second catalog.
+        if !NSWorkspace.shared.open(url) {
+            NSApp.activate(ignoringOtherApps: true)
+            message("无法恢复 Docklark 窗口", "请退出正在运行的 Docklark 后重新打开。\n\n\(url.path)")
+        }
         return true
     }
     static func prepare() -> Bool {
-        if activateExisting() { return false }
+        if handleExistingInstance() { return false }
         if isInstallerCopy(Bundle.main.bundleURL) {
             let candidates = [URL(fileURLWithPath: "/Applications/Docklark.app"),
                               FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Docklark.app")]
@@ -39,7 +51,10 @@ enum ApplicationStartup {
             processLock = try CatalogLock(url: support.appendingPathComponent("XShellMac/application.lock"))
             return true
         } catch {
-            if !activateExisting() { message("Docklark 未重复启动", error.localizedDescription) }
+            if !handleExistingInstance() {
+                NSApp.activate(ignoringOtherApps: true)
+                message("Docklark 未重复启动", error.localizedDescription)
+            }
             return false
         }
     }
