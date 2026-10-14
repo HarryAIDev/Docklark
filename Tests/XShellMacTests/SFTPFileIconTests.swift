@@ -70,6 +70,63 @@ final class SFTPFileIconTests: XCTestCase {
         XCTAssertEqual(name.lineBreakMode, .byTruncatingMiddle)
     }
     @MainActor
+    func testNameCellRelayoutsAfterResizeAndReuseIncludingZeroSize() throws {
+        _ = NSApplication.shared
+        let cell = SFTPFileNameCell(frame: .zero)
+        let image = NSImage(size: NSSize(width: 512, height: 512))
+        let icon = try XCTUnwrap(cell.imageView), name = try XCTUnwrap(cell.textField)
+        for size in [NSSize(width: 230, height: 25), NSSize(width: 130, height: 25),
+                     .zero, NSSize(width: 20, height: 10), NSSize(width: 420, height: 25),
+                     NSSize(width: 130, height: 25)] {
+            cell.configure(name: "很长的文件名-very-long-filename-that-needs-truncation.tar.gz", image: image)
+            cell.setFrameSize(size); cell.layoutSubtreeIfNeeded()
+            for view in [icon, name] {
+                XCTAssertGreaterThanOrEqual(view.frame.width, 0)
+                XCTAssertGreaterThanOrEqual(view.frame.height, 0)
+                XCTAssertGreaterThanOrEqual(view.frame.minX, cell.bounds.minX)
+                XCTAssertLessThanOrEqual(view.frame.maxX, cell.bounds.maxX)
+                XCTAssertGreaterThanOrEqual(view.frame.minY, cell.bounds.minY)
+                XCTAssertLessThanOrEqual(view.frame.maxY, cell.bounds.maxY)
+            }
+            XCTAssertGreaterThanOrEqual(name.frame.minX, icon.frame.maxX)
+            if size.width >= 30 && size.height >= 16 {
+                XCTAssertEqual(icon.frame.width, 16, accuracy: 0.5)
+                XCTAssertEqual(name.frame.minX, 26, accuracy: 0.5)
+                XCTAssertEqual(name.frame.maxX, size.width - 4, accuracy: 0.5)
+            }
+            cell.configure(name: "短名.txt", image: image); cell.layoutSubtreeIfNeeded()
+            XCTAssertEqual(name.stringValue, "短名.txt")
+            XCTAssertLessThanOrEqual(name.frame.maxX, cell.bounds.maxX)
+        }
+        XCTAssertEqual(image.size, NSSize(width: 512, height: 512))
+        XCTAssertEqual(name.lineBreakMode, .byTruncatingMiddle)
+    }
+    @MainActor
+    func testNameCellStaysWithinActualTableColumnAfterResize() throws {
+        _ = NSApplication.shared
+        let pane = SFTPFilePane(remote: true, path: "/remote", dragIdentity: UUID())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 440),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = pane
+        defer { window.close() }
+        pane.table.columnAutoresizingStyle = .noColumnAutoresizing
+        pane.show(path: pane.directory, entries: [SFTPEntry(
+            name: "very-long-filename-that-needs-truncation.tar.gz",
+            attributes: SFTPAttributes(size: 42, permissions: 0o100644))])
+        let column = try XCTUnwrap(pane.table.tableColumns.first)
+        for width: CGFloat in [230, 130, 420, 130] {
+            column.width = width; pane.layoutSubtreeIfNeeded()
+            let cell = try XCTUnwrap(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SFTPFileNameCell)
+            cell.layoutSubtreeIfNeeded()
+            let icon = try XCTUnwrap(cell.imageView), name = try XCTUnwrap(cell.textField)
+            XCTAssertGreaterThan(cell.bounds.width, 30)
+            XCTAssertLessThanOrEqual(cell.bounds.width, width)
+            XCTAssertEqual(icon.frame.width, 16, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(name.frame.minX, icon.frame.maxX)
+            XCTAssertLessThanOrEqual(name.frame.maxX, cell.bounds.maxX)
+        }
+    }
+    @MainActor
     func testBothFilePanesUseIconsWithoutChangingColumnsOrSelection() throws {
         _ = NSApplication.shared
         for remote in [false, true] {

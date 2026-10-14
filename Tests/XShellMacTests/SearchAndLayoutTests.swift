@@ -297,6 +297,18 @@ final class SearchAndLayoutTests: XCTestCase {
         session.terminal.feed(text: "target\r\n")
         try await settle(workspace)
         XCTAssertEqual(finder.matchCount, 3)
+        // New output must preserve an existing match, not restore the old
+        // revision-based cursor reset that caused navigation to jump.
+        XCTAssertEqual(finder.currentMatch?.id, session.id)
+        XCTAssertEqual(finder.currentMatch?.index, 0)
+        XCTAssertEqual(session.terminal.searchHighlightSummary.total, 3)
+        XCTAssertTrue(finder.find(backward: false))
+        XCTAssertEqual(finder.currentMatch?.index, 1)
+        XCTAssertTrue(finder.find(backward: true))
+        XCTAssertEqual(finder.currentMatch?.index, 0)
+        // Changing the query is different from appending output: it resets navigation.
+        finder.query.stringValue = "tar"; XCTAssertTrue(finder.refreshMatches())
+        XCTAssertEqual(finder.matchCount, 3)
         XCTAssertNil(finder.currentMatch)
     }
     func testDetachOutsideWindowsRetainsSessionAndClosesEmptySource() async throws {

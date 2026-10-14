@@ -184,16 +184,34 @@ final class TerminalLifecycleTests: XCTestCase {
         let f = try fixture(); try await f.local()
         let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
         f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
-        f.session.approveTransferCancellation = { true }
+        var allowCancellation = false, cancellationRequests = 0
+        f.session.approveTransferCancellation = { cancellationRequests += 1; return allowCancellation }
         let header = ZCodec.header(ZHeader(.rqinit)).map { String(format: "\\%03o", $0) }.joined()
         for attempt in 0..<2 {
             f.type("stty raw -echo; printf '\(header)'; sleep 10\r")
             try await f.wait { f.session.isTransferring }
             XCTAssertFalse(f.session.canAcceptInput); XCTAssertFalse(f.session.canSendCommands)
+            let generation = f.session.inputGeneration
+            // Ctrl-C now uses the same confirmation as the transfer window. A
+            // refusal must keep the batch and generation, with ordinary input blocked.
+            allowCancellation = false
             f.key("\u{03}", code: 8, flags: .control)
+            XCTAssertEqual(cancellationRequests, attempt * 2 + 1)
             XCTAssertTrue(f.session.isTransferring)
-            XCTAssertTrue(f.session.cancelTransfer())
+            XCTAssertEqual(f.session.state, .connected)
+            XCTAssertEqual(f.session.inputGeneration, generation)
+            XCTAssertFalse(f.session.canAcceptInput); XCTAssertFalse(f.session.canSendCommands)
+            // Approval cancels through the key route itself; do not cancel twice
+            // or expect the transfer to remain active after the accepted key.
+            allowCancellation = true
+            f.key("\u{03}", code: 8, flags: .control)
+            XCTAssertEqual(cancellationRequests, attempt * 2 + 2)
             try await f.wait { f.session.state == .local }
+            XCTAssertFalse(f.session.isTransferring)
+            XCTAssertNotEqual(f.session.inputGeneration, generation)
+            XCTAssertTrue(f.session.canAcceptInput); XCTAssertTrue(f.session.canSendCommands)
+            XCTAssertFalse(f.session.cancelTransfer())
+            XCTAssertEqual(cancellationRequests, attempt * 2 + 2)
             f.type("printf CLEAN > after-transfer-\(attempt)\r")
             try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("after-transfer-\(attempt)").path) }
             if attempt == 0 {
