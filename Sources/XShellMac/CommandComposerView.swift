@@ -3,6 +3,8 @@ import AppKit
 @MainActor
 final class CommandComposerView: NSTextView {
     var onSubmit: (() -> Void)?
+    /// Whitespace is still a draft. Never intercept editing or IME composition.
+    var canForwardInterrupt: Bool { string.isEmpty && !hasMarkedText() }
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn, !hasMarkedText(),

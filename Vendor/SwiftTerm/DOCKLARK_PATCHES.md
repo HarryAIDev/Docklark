@@ -7,12 +7,16 @@
 本地修改限于搜索与搜索着色：
 
 - `SearchHighlights.swift`、`TerminalViewSearchHighlights.swift`：可复制、带所属终端及版本校验的全部匹配快照；独立搜索装饰、颜色、当前命中及定位接口。不修改 SelectionService，也不触发剪贴板或输入。
-- `SearchService.swift`：缓存全部匹配；输出和尺寸改变时使快照失效并清除过期装饰。
+- `SearchService.swift`：输出和尺寸改变立即使旧坐标快照失效，但保留实时搜索意图；在渲染快照读取装饰时、持有同一终端锁重新计算并原子替换，不再先清空高亮后等待上层 250 毫秒任务。
+- `SearchHighlightIndex.swift`、`SearchEngine.swift`：按完整逻辑行缓存匹配，检查行身份、变更代数和回收代数；只对变化的逻辑行重新转换文本并匹配。移动或淘汰历史行时重建坐标，释放已移除行的身份引用；首个保留行是软换行片段时仍可搜索。
+- `SearchHighlights.swift`、`SearchOptions.swift`：快照保留值类型搜索条件；当前命中以不可变行身份、回收代数、列宽、位置及匹配文本跟踪。追加无关输出不重置当前命中；回收、内容不再匹配或列宽重排时不复用旧锚点。搜索选项显式遵守 Sendable。
 - `TerminalViewSearch.swift`：复用现有按行定位逻辑。
 - `Apple/TerminalSnapshot.swift`、`Apple/TerminalRenderOwner.swift`：在持有终端锁时复制搜索装饰，在渲染快照中传递，不从绘制线程读取可变主线程状态。
 - `Apple/SnapshotTextBuilder.swift`：可见字符使用普通/当前匹配背景和前景色；真实鼠标选区优先；Core Graphics 和 Metal 共用属性构建。
 - `SearchLineCache.swift`：宽字符尾格不能作为换行填充空格删除，避免中文恰好占满上一行时漏匹配。
 
-回归测试位于宿主 `Tests/XShellMacTests/SearchAndLayoutTests.swift`，同时覆盖实际像素着色、鼠标选区、Unicode 软换行、失效快照及超过 1000 个匹配。更新依赖时先将以上文件与固定提交比较，再重放补丁并运行宿主完整测试。不要直接替换为未验证的上游最新版本。
+回归测试位于宿主 `Tests/XShellMacTests/SearchAndLayoutTests.swift` 和 `Tests/XShellMacTests/LiveSearchRegressionTests.swift`，同时覆盖实际像素着色、鼠标选区、Unicode 软换行、失效快照及超过 1000 个匹配。更新依赖时先将以上文件与固定提交比较，再重放补丁并运行宿主完整测试。不要直接替换为未验证的上游最新版本。
 
 打包脚本收集本目录 LICENSE；版本脚本将整个 Vendor 目录作为构建输入检查，拒绝未提交的依赖修改。
+
+2026-10-14 的实现边界及验证记录见 `docs/terminal-interrupt-and-live-search.md`。独立缓冲区模型测试不是 macOS 原生渲染验收。

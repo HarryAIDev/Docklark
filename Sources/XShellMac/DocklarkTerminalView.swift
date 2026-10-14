@@ -160,14 +160,29 @@ final class DocklarkTerminalView: TerminalView {
     /// Handle terminal keys before AppKit's text bindings can turn Home/End into
     /// scrolling or Ctrl-C into cancelOperation (Escape). Never synthesize Return.
     private func routeTerminalKey(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers == .control, shortcutCharacter(event) == "c" {
-            inputContext?.discardMarkedText(); unmarkText(); selectNone()
-            if keyboardEnhancementFlags.isEmpty { send([3]) }
-            else { super.keyDown(with: event) }
+        if TerminalInterruptRouting.isControlC(event) {
+            _ = forwardInterruptKeyDown(event, origin: .terminal)
             return true
         }
         return routePhysicalTerminalKey(event)
+    }
+    /// Both the terminal and the empty composer use this one encoder. False means
+    /// consumed but not forwarded (busy, stale target, or key auto-repeat).
+    @discardableResult
+    func forwardInterruptKeyDown(_ event: NSEvent, origin: TerminalInterruptOrigin) -> Bool {
+        guard TerminalInterruptRouting.isControlC(event), !event.isARepeat else { return false }
+        let ticket = inputTargetToken()
+        inputContext?.discardMarkedText(); unmarkText(); selectNone()
+        guard inputTargetToken() == ticket else { return false }
+        if let receiver = terminalDelegate as? any TerminalInterruptReceiver {
+            return receiver.forwardInterrupt(origin: origin) { self.encodeInterrupt(event) }
+        }
+        encodeInterrupt(event)
+        return true
+    }
+    private func encodeInterrupt(_ event: NSEvent) {
+        if keyboardEnhancementFlags.isEmpty { send([3]) }
+        else { super.keyDown(with: event) }
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(paste(_:)) { return canPaste() }
@@ -186,6 +201,11 @@ final class DocklarkTerminalView: TerminalView {
 /// NSWindow instead of patching/swizzling the dependency or installing global key hooks.
 @MainActor
 final class DocklarkWindow: NSWindow {
+    private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
+    override func resignKey() {
+        interruptPresses.removeAll()
+        super.resignKey()
+    }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, routeShortcut(event, isKeyWindow: isKeyWindow) { return }
         if event.type == .keyUp, routeKeyRelease(event, isKeyWindow: isKeyWindow) { return }
@@ -207,14 +227,41 @@ final class DocklarkWindow: NSWindow {
         return super.performKeyEquivalent(with: event)
     }
     func routeKeyRelease(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
-        guard isKeyWindow, event.type == .keyUp,
-              let terminal = firstResponder as? DocklarkTerminalView else { return false }
+        guard event.type == .keyUp else { return false }
+        if let press = interruptPresses.removeValue(forKey: event.keyCode) {
+            if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+               let terminal = press.terminal, terminal.window === self,
+               terminal.inputTargetToken() == press.generation {
+                // Kitty release belongs to the original press, never a newly selected tab.
+                terminal.keyUp(with: event)
+            }
+            return true
+        }
+        guard isKeyWindow, let terminal = firstResponder as? DocklarkTerminalView else { return false }
         return terminal.routePhysicalTerminalKey(event)
     }
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
     /// routing branches testable without requesting focus from a headless CI WindowServer.
     func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
-        guard isKeyWindow, let terminal = firstResponder as? DocklarkTerminalView else { return false }
+        guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if TerminalInterruptRouting.isControlC(event) {
+            let target: DocklarkTerminalView?
+            let origin: TerminalInterruptOrigin
+            if let terminal = firstResponder as? DocklarkTerminalView {
+                target = terminal; origin = .terminal
+            } else if let composer = firstResponder as? CommandComposerView, composer.canForwardInterrupt,
+                      let workspace = windowController as? SessionWindowController {
+                // Deliberately ignore the command broadcast scope.
+                target = workspace.selected?.terminal; origin = .composer
+            } else { return false }
+            guard let target, target.window === self else { return false }
+            let generation = target.inputTargetToken()
+            if target.forwardInterruptKeyDown(event, origin: origin) {
+                interruptPresses[event.keyCode] = TerminalInterruptPress(terminal: target, generation: generation)
+            }
+            return true
+        }
+        guard let terminal = firstResponder as? DocklarkTerminalView else { return false }
         return terminal.handleShortcut(event, fromKeyWindow: isKeyWindow)
     }
 }

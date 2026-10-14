@@ -14,7 +14,21 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"; cd "$root"
 mkdir -p build
 log="$root/build/build.log"
 exec > >(tee "$log") 2>&1
-trap 'echo "Build stopped. Log: $log" >&2' ERR
+phase="环境检查"
+artifact_ready=0
+failure() {
+  local status="$1"
+  printf '\n构建停止：%s（退出码 %s）\n完整日志：%s\n' "$phase" "$status" "$log" >&2
+  if [[ "$artifact_ready" == 1 ]]; then
+    echo 'DMG 已生成并核验；失败发生在后续打开或运行阶段。' >&2
+  else
+    echo '本次构建未完成 DMG 打包；dist 中已有的文件可能属于旧版本。' >&2
+  fi
+  exit "$status"
+}
+trap 'failure $?' ERR
+source "$root/scripts/build-reporting.sh"
+run_logs="$root/build/steps/$(date +%Y%m%d-%H%M%S)-$$"
 stage=""
 cleanup() { if [[ -n "$stage" && -d "$stage" ]]; then rm -rf -- "$stage"; fi; }
 trap cleanup EXIT
@@ -37,14 +51,26 @@ export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 bash scripts/test-version.sh
 bash scripts/test-build-cleanup.sh
 bash scripts/test-third-party-notices.sh
-/usr/bin/xcrun swift test --arch arm64
-/usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
+bash scripts/test-build-reporting.sh
+phase="编译测试目标"
+run_logged_step "$phase" "$run_logs/test-build.log" /usr/bin/xcrun swift build --arch arm64 --build-tests
+# Run AppKit first: its failure must be visible before a long successful core suite.
+# Keep all XCTest cases; do not bypass the gate or run UI tests concurrently.
+for product in XShellMacTests SessionCoreTests; do
+  phase="运行 $product"
+  run_logged_step "$phase" "$run_logs/$product.log" /usr/bin/xcrun swift test --arch arm64 \
+    --skip-build --test-product "$product" --enable-xctest --disable-swift-testing --no-parallel --verbose
+  require_xctest_completion "$product" "$run_logs/$product.log"
+done
+phase="Release 编译"
+run_logged_step "$phase" "$run_logs/release-build.log" /usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
 bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
 binary="$bin_dir/XShellMac"
 [[ -x "$binary" ]] || { echo 'Expected executable was not produced.' >&2; exit 1; }
 mkdir -p "$root/.build/packaging.noindex"
 stage="$(mktemp -d "$root/.build/packaging.noindex/stage.XXXXXX")"
 app="$stage/Docklark.app"
+phase="组装应用和本地签名"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/ThirdPartyNotices"
 cp "$binary" "$app/Contents/MacOS/Docklark"
 cp Resources/Info.plist "$app/Contents/Info.plist"
@@ -61,8 +87,15 @@ for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename 
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
 /usr/bin/file "$app/Contents/MacOS/Docklark"
-bash scripts/package-dmg.sh "$app"
+phase="制作并验证 DMG"
+run_logged_step "$phase" "$run_logs/package-dmg.log" bash scripts/package-dmg.sh "$app"
 dmg="$root/dist/Docklark_${DISPLAY_VERSION}_arm64.dmg"
+[[ -f "$dmg" && -s "$dmg" && -f "$dmg.sha256" && -s "$dmg.sha256" ]] || {
+  echo '打包命令结束，但未找到预期的 DMG 或校验文件。' >&2; failure 1
+}
+(cd "$root/dist" && /usr/bin/shasum -a 256 -c "$(basename "$dmg").sha256")
+artifact_ready=1
+phase="打开安装镜像或运行应用"
 printf '\nDMG: %s\n' "$dmg"
 echo 'Local ad-hoc signature only; this package is not Developer ID notarized.'
 echo 'Drag Docklark to Applications, choose Replace when upgrading, then eject the installer.'

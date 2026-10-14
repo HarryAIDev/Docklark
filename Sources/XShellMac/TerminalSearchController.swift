@@ -67,7 +67,7 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
     @objc private func colorEdited(_ sender: NSColorWell) { colors.set(sender.color, current: sender === currentColor) }
     @objc private func colorsChanged() {
         matchColor.color = SearchColorSettings.color(colors.matchRGB); currentColor.color = SearchColorSettings.color(colors.currentRGB)
-        paint()
+        if active { refreshMatches() } else { paint() }
     }
     @objc private func nextAction() {
         // Search-cell completion/accessibility actions are not navigation requests.
@@ -89,6 +89,8 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         signature = ""
     }
     func workspaceChanged() { if active && !navigating { schedule() } }
+    // Live decoration updates happen in the render transaction. This timer only
+    // refreshes the result count/navigation model and reuses unchanged snapshots.
     func outputChanged() { if active { schedule(restart: false) } }
     private func schedule(restart: Bool = true) {
         if !restart && debounce != nil { return } // Continuous output must not starve refreshes.
@@ -118,8 +120,14 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         let newSignature = "\(text)|\(options.caseSensitive)|\(options.regex)|\(scope.indexOfSelectedItem)|\(candidates.map(\.id))"
         let next = candidates.map { (session: $0, snapshot: $0.terminal.searchSnapshot(text, options: options)) }
         if newSignature != signature { cursor = nil }
-        else if let cursor, let old = snapshots.first(where: { $0.session.id == cursor.id }),
-                next.first(where: { $0.session.id == cursor.id })?.snapshot != old.snapshot { self.cursor = nil }
+        else if let cursor {
+            if let old = snapshots.first(where: { $0.session.id == cursor.id })?.snapshot,
+               old.matches.indices.contains(cursor.index),
+               let updated = next.first(where: { $0.session.id == cursor.id })?.snapshot,
+               let index = updated.index(of: old.matches[cursor.index]) {
+                self.cursor = (cursor.id, index)
+            } else { self.cursor = nil }
+        }
         let ids = Set(candidates.map(\.id))
         snapshots.filter { !ids.contains($0.session.id) }.forEach { $0.session.terminal.clearSearchHighlights() }
         snapshots = next; signature = newSignature; paint()

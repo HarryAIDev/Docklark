@@ -17,15 +17,32 @@ final class SearchService {
     private let snapshotOwner = UUID()
     private var revision: UInt64 = 0
     private var cachedHighlights: (term: String, options: SearchOptions, snapshot: TerminalSearchSnapshot)?
-    var highlights = SearchHighlights.empty
+    private var storedHighlights = SearchHighlights.empty
+    /// Render snapshot capture already owns TerminalLock. Refresh here, after parsing,
+    /// so a frame can never combine new text with cleared or stale decorations.
+    /// Several output batches before one frame are coalesced into one index update.
+    var highlights: SearchHighlights {
+        get {
+            if let previous = storedHighlights.snapshot, previous.revision != revision {
+                let next = highlightSnapshot(term: previous.term, options: previous.options)
+                let current = storedHighlights.current.flatMap { index -> Int? in
+                    guard previous.matches.indices.contains(index) else { return nil }
+                    return next.index(of: previous.matches[index])
+                }
+                storedHighlights = SearchHighlights(snapshot: next, current: current,
+                    cols: terminal.cols, palette: storedHighlights.palette)
+            }
+            return storedHighlights
+        }
+        set { storedHighlights = newValue }
+    }
+    var lastHighlightRecomputedLineCount: Int { highlightIndex.recomputedLineCount }
     func accepts(_ snapshot: TerminalSearchSnapshot) -> Bool { snapshot.owner == snapshotOwner && snapshot.revision == revision }
     func highlightSnapshot(term: String, options: SearchOptions) -> TerminalSearchSnapshot {
         if let cache = cachedHighlights, cache.term == term, cache.options == options { return cache.snapshot }
-        let matches = findAll(term: term, options: options, limit: Int.max).map { result in
-            let range = selectionRange(for: result)
-            return TerminalSearchMatch(start: range.start, end: range.end)
-        }
-        let snapshot = TerminalSearchSnapshot(matches: matches, owner: snapshotOwner, revision: revision)
+        let matches = state.isValidSearchTerm(term) ? highlightIndex.matches(term: term, options: options) : []
+        let snapshot = TerminalSearchSnapshot(matches: matches, owner: snapshotOwner, revision: revision,
+                                              term: term, options: options)
         cachedHighlights = (term, options, snapshot); return snapshot
     }
 
@@ -33,6 +50,7 @@ final class SearchService {
     private let state = SearchState()
     private let lineCache: SearchLineCache
     private let engine: SearchEngine
+    private let highlightIndex: SearchHighlightIndex
     private var lastSelection: SearchSelection?
 
     private(set) var lastResult: SearchResult?
@@ -41,7 +59,9 @@ final class SearchService {
         self.terminal = terminal
         let cache = SearchLineCache(terminal: terminal)
         self.lineCache = cache
-        self.engine = SearchEngine(terminal: terminal, lineCache: cache)
+        let engine = SearchEngine(terminal: terminal, lineCache: cache)
+        self.engine = engine
+        self.highlightIndex = SearchHighlightIndex(terminal: terminal, engine: engine)
     }
 
     /**
@@ -50,14 +70,16 @@ final class SearchService {
      * because the snapshot has direct mappings to buffer line and locations.
     */
     func invalidate () {
-        revision &+= 1; cachedHighlights = nil; highlights = .empty
+        // Invalidate coordinate snapshots immediately, not the live search intent.
+        revision &+= 1; cachedHighlights = nil
         lineCache.invalidate()
         lastResult = nil
         lastSelection = nil
     }
 
     func reset () {
-        revision &+= 1; cachedHighlights = nil; highlights = .empty
+        revision &+= 1; cachedHighlights = nil; storedHighlights = .empty
+        highlightIndex.reset()
         lineCache.invalidate()
         state.reset()
         lastResult = nil

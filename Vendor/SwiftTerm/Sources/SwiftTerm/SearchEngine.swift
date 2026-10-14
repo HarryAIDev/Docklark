@@ -59,6 +59,25 @@ final class SearchEngine {
         return result
     }
 
+    /// Search one complete logical line without scanning later, unchanged lines.
+    /// Start columns are relative to the root, even for a soft-wrapped match.
+    func findAllInLogicalLine(term: String, rows: Range<Int>, options: SearchOptions) -> [SearchResult] {
+        guard !term.isEmpty, !rows.isEmpty else { return [] }
+        lineCache.initLinesCache()
+        var results: [SearchResult] = []
+        var column = 0
+        let cols = max(terminal.cols, 1)
+        while column < rows.count * cols {
+            var position = SearchPosition(startCol: column, startRow: rows.lowerBound)
+            guard let match = findInLine(term: term, searchPosition: &position, searchOptions: options),
+                  rows.contains(match.row) else { break }
+            let next = (match.row - rows.lowerBound) * cols + match.col + max(match.size, 1)
+            guard next > column else { break }
+            results.append(match); column = next
+        }
+        return results
+    }
+
     func findNextWithSelection (term: String, searchOptions: SearchOptions? = nil, cachedSearchTerm: String?, previousSelection: SearchSelection?) -> SearchResult? {
         if term.isEmpty {
             return nil
@@ -215,7 +234,7 @@ final class SearchEngine {
         }
 
         let firstLine = buffer.lines[row]
-        if firstLine.isWrapped {
+        if firstLine.isWrapped && row > 0 {
             if isReverseSearch {
                 searchPosition.startCol += terminal.cols
                 return nil

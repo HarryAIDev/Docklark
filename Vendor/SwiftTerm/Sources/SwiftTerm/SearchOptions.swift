@@ -9,7 +9,7 @@
 import Foundation
 
 /// Options that control terminal text search behavior.
-public struct SearchOptions: Equatable {
+public struct SearchOptions: Equatable, Sendable {
     /// Whether the search is case sensitive.
     public var caseSensitive: Bool
     /// Whether the search term should be interpreted as a regular expression.
