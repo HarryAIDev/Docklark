@@ -1,38 +1,57 @@
 import AppKit
+import SessionCore
 
 @MainActor
 final class ActionMenuItem: NSMenuItem {
     private let handler: () -> Void
-    init(_ title: String, action: @escaping () -> Void) {
+    private let actionFile: String
+    private let actionLine: UInt
+    init(_ title: String, file: String = #fileID, line: UInt = #line, action: @escaping () -> Void) {
+        actionFile = file; actionLine = line
         handler = action; super.init(title: title, action: nil, keyEquivalent: "")
         target = self; self.action = #selector(invoke)
     }
     required init(coder: NSCoder) { fatalError("Use init") }
-    @objc private func invoke() { handler() }
+    @objc private func invoke() {
+        let trace = RuntimeTrace("ui", "dynamic_menu_action", file: actionFile, line: actionLine)
+        handler(); trace.finish("returned")
+    }
 }
 
 @MainActor
 final class ActionButton: NSButton {
     var handler: (() -> Void)?
-    init(_ title: String, action: @escaping () -> Void) {
+    private let actionFile: String
+    private let actionLine: UInt
+    init(_ title: String, file: String = #fileID, line: UInt = #line, action: @escaping () -> Void) {
+        actionFile = file; actionLine = line
         handler = action
         super.init(frame: .zero)
         self.title = title; bezelStyle = .rounded; target = self; self.action = #selector(invoke)
         font = .systemFont(ofSize: 12)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
-    @objc private func invoke() { handler?() }
+    @objc private func invoke() {
+        let trace = RuntimeTrace("ui", "button_action", file: actionFile, line: actionLine)
+        handler?(); trace.finish(handler == nil ? "no_handler" : "returned")
+    }
 }
 @MainActor
-func message(_ title: String, _ detail: String = "") {
+func message(_ title: String, _ detail: String = "", file: String = #fileID, line: UInt = #line) {
+    // Dialog titles/details can include server output or credentials. Log the call site only.
+    let trace = RuntimeTrace("ui", "message_dialog", file: file, line: line)
+    defer { trace.finish("dismissed") }
     let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
     alert.addButton(withTitle: "确定"); alert.runModal()
 }
 @MainActor
-func confirm(_ title: String, _ detail: String, accept: String = "继续") -> Bool {
+func confirm(_ title: String, _ detail: String, accept: String = "继续", file: String = #fileID, line: UInt = #line) -> Bool {
+    let trace = RuntimeTrace("ui", "confirmation_dialog", file: file, line: line)
     let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
     alert.addButton(withTitle: accept); alert.addButton(withTitle: "取消")
-    return alert.runModal() == .alertFirstButtonReturn
+    let accepted = alert.runModal() == .alertFirstButtonReturn
+    trace.finish(accepted ? "accepted" : "cancelled")
+    return accepted
 }
 @MainActor
 func label(_ text: String, small: Bool = false) -> NSTextField {
@@ -110,6 +129,7 @@ final class FileDropView: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { urls(sender).isEmpty ? [] : .copy }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let selected = urls(sender)
+        RuntimeLog.shared.debug("ui", "terminal_file_drop", fields: ["file_count": String(selected.count), "has_handler": String(onFiles != nil)])
         guard !selected.isEmpty, let onFiles else { return false }
         onFiles(selected); return true
     }

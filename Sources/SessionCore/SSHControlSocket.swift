@@ -29,12 +29,13 @@ public struct SSHControlSocketError: Error, LocalizedError, Sendable {
 }
 public enum SSHControlSocket {
     public static func inspect(_ path: String) -> SSHControlSocketStatus {
-        var fields = ["path_bytes": String(path.utf8.count), "path_limit": String(SSHControlPath.maximumPathBytes)]
+        let validation = SSHControlPath.validation(path)
+        var fields = validation.fields
         func result(_ code: String) -> SSHControlSocketStatus {
             var values = fields; values["socket_state"] = code
             return SSHControlSocketStatus(code: code, fields: values)
         }
-        guard SSHControlPath.isSafeForMultiplexing(path) else { return result("invalid_path") }
+        guard validation.isValid else { return result("invalid_path") }
         fields["socket_path"] = path
         let parent = String(path[..<path.lastIndex(of: "/")!])
         var info = stat()

@@ -246,6 +246,9 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let session = workspace?.selected
         RuntimeLog.shared.record(.info, "ui", "menu_action", fields: ["action": binding.command.rawValue,
             "tab": session?.id.uuidString ?? "none"])
+        let trace = RuntimeTrace("ui", "menu_dispatch", fields: ["action": binding.command.rawValue,
+            "tab": session?.id.uuidString ?? "none", "system_menu": String(binding.scope.isSystem)])
+        defer { trace.finish("returned") }
         switch binding.command {
         case .newWindow: newWindow()
         case .connections: manageConnections()
@@ -381,6 +384,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
                 _ = self?.workspace(for: scope)?.saveTabColorAsDefault(id)
             }
         case .monitor: populateMonitor(menu)
+        case .logLevel: moveItems(from: RuntimeLogMenu.make(), to: menu)
         }
     }
     private func resolveRecent(_ entry: RecentConnection, in workspace: SessionWindowController) -> ConnectionProfile? {

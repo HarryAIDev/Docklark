@@ -11,6 +11,7 @@ final class RuntimeDiagnostics: NSObject {
     }
     var sessions: () -> [SSHSession] = { [] }
     private var states: [UUID: String] = [:]
+    private var selections: [UUID: String] = [:]
     private var transferStates: [UUID: ZTransferDiagnostic] = [:]
     private var observing = false
     private var exporting = false
@@ -19,7 +20,10 @@ final class RuntimeDiagnostics: NSObject {
     private var metadata: [String: String] {
         var values = ["version": AppIdentity.version, "build": AppIdentity.build,
                       "os": ProcessInfo.processInfo.operatingSystemVersionString,
-                      "diagnostics_revision": "20261014-runtime-v1",
+                      "diagnostics_revision": "20261014-runtime-v2",
+                      "log_level": RuntimeLog.shared.verbosity.rawValue.uppercased(),
+                      "source_commit": Bundle.main.object(forInfoDictionaryKey: "DocklarkCommit") as? String ?? "unpackaged",
+                      "path_validator": SSHControlPath.validatorRevision,
                       "ssh_executable_available": String(FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh"))]
         #if arch(arm64)
         values["architecture"] = "arm64"
@@ -30,22 +34,59 @@ final class RuntimeDiagnostics: NSObject {
         return values
     }
     func start() {
+        RuntimeLogPreferences.shared.apply()
         do {
             try RuntimeLog.shared.start(directory: Self.defaultDirectory)
             startupError = nil
             RuntimeLog.shared.record(.info, "app", "started", fields: metadata)
+            recordPathSelfCheck()
         } catch {
             let error = error as NSError
             startupError = "\(error.domain)：\(error.code)"
         }
+    }
+    func setVerbosity(_ value: RuntimeLog.Verbosity) {
+        RuntimeLogPreferences.shared.setVerbosity(value)
+        if value == .debug {
+            RuntimeLog.shared.record(.info, "diagnostics", "debug_enabled", fields: metadata)
+            recordPathSelfCheck()
+            captureSessions(force: true)
+        }
+    }
+    private func recordPathSelfCheck() {
+        let path = SSHControlPath.sessionDirectoryPath() + "/m"
+        let validation = SSHControlPath.validation(path)
+        RuntimeLog.shared.record(validation.isValid && validation.aliasFits ? .info : .error,
+                                 "diagnostics", "control_path_self_check", fields: validation.fields)
     }
     func observeWorkspaces() {
         guard !observing else { return }; observing = true
         // refreshStatus posts this on MainActor for both state changes and transfer updates.
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged(_:)),
             name: WorkspaceCommandController.recipientsChanged, object: nil)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: nil)
+        }
     }
-    @objc private func workspaceChanged(_ notification: Notification) { captureSessions() }
+    @objc private func workspaceChanged(_ notification: Notification) {
+        if let workspace = notification.object as? SessionWindowController {
+            let tab = workspace.selectedTabID?.uuidString ?? "none", pane = workspace.layout.activePane.uuidString
+            let signature = tab + ":" + pane
+            if selections[workspace.workspaceID] != signature {
+                if selections.count >= 128 { selections.removeAll() }
+                selections[workspace.workspaceID] = signature
+                RuntimeLog.shared.debug("ui", "workspace_selection_changed", fields: ["workspace": workspace.workspaceID.uuidString,
+                    "tab": tab, "pane": pane, "session_count": String(workspace.sessions.count)])
+            }
+        }
+        captureSessions()
+    }
+    @objc private func windowChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        RuntimeLog.shared.debug("ui", "window_event", fields: ["notification": notification.name.rawValue,
+            "window_number": String(window.windowNumber), "key": String(window.isKeyWindow)])
+    }
     private func captureSessions(force: Bool = false) {
         let sessions = self.sessions(), ids = Set(sessions.map(\.id))
         for id in Array(states.keys) where !ids.contains(id) {
@@ -88,8 +129,10 @@ final class RuntimeDiagnostics: NSObject {
         }
     }
     func exportLogs() {
-        guard !exporting else { return }
+        let trace = RuntimeTrace("diagnostics", "export_dialog")
+        guard !exporting else { trace.finish("already_exporting"); return }
         guard RuntimeLog.shared.directoryURL != nil else {
+            trace.finish("storage_unavailable")
             message("运行日志不可用", "\(storageError ?? "日志尚未初始化。")\n请检查 \(Self.defaultDirectory.path) 的权限和磁盘空间。")
             return
         }
@@ -99,7 +142,8 @@ final class RuntimeDiagnostics: NSObject {
         panel.allowedContentTypes = [UTType(filenameExtension: "log") ?? .plainText]
         let formatter = DateFormatter(); formatter.dateFormat = "yyyyMMdd-HHmmss"
         panel.nameFieldStringValue = "Docklark-diagnostics-\(formatter.string(from: Date())).log"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard panel.runModal() == .OK, let destination = panel.url else { trace.finish("cancelled"); return }
+        trace.event("destination_chosen")
         captureSessions(force: true)
         RuntimeLog.shared.record(.info, "diagnostics", "export_requested", fields: metadata)
         exporting = true
@@ -111,9 +155,11 @@ final class RuntimeDiagnostics: NSObject {
             switch result {
             case .success:
                 RuntimeLog.shared.record(.info, "diagnostics", "export_completed")
+                trace.finish()
                 NSWorkspace.shared.activateFileViewerSelecting([destination])
             case .failure(let error):
-                RuntimeLog.shared.record(.error, "diagnostics", "export_failed", fields: RuntimeLog.errorFields(error))
+                RuntimeLog.shared.record(.error, "diagnostics", "export_failed", fields: RuntimeLog.detailedErrorFields(error))
+                trace.fail(error)
                 message("诊断日志导出失败", "\(error.localizedDescription)\n请选择日志目录以外的位置，并检查磁盘空间和写入权限。")
             }
         }

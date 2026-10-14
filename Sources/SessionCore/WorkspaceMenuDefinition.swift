@@ -39,7 +39,7 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
              .command(.minimize), .command(.zoom), .command(.bringAllToFront), .submenu(.workspaces)]
         case .help:
             [.command(.help), .command(.website), .command(.reportIssue), .separator,
-             .command(.openLogs), .command(.exportLogs), .separator, .command(.about)]
+             .submenu(.logLevel), .command(.openLogs), .command(.exportLogs), .separator, .command(.about)]
         }
     }
 }
@@ -49,7 +49,7 @@ public enum WorkspaceMenuEntry: Equatable, Sendable {
 }
 
 public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
-    case recents, appearance, terminalColors, keyboard, monitor, tabColor, openTabs, workspaces
+    case recents, appearance, terminalColors, keyboard, monitor, tabColor, openTabs, workspaces, logLevel
     public var title: String {
         switch self {
         case .recents: "最近的连接"
@@ -60,6 +60,7 @@ public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
         case .tabColor: "选项卡颜色"
         case .openTabs: "切换到标签"
         case .workspaces: "工作窗口"
+        case .logLevel: "日志等级"
         }
     }
 }

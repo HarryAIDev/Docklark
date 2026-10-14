@@ -13,9 +13,20 @@ protocol SFTPBrowserSession: AnyObject {
 
 extension SSHSession: SFTPBrowserSession {
     var sftpEndpoint: SFTPEndpoint? {
-        guard canOpenSFTP, let target = try? prepareConnectionChannel().target else { return nil }
-        return try? SFTPEndpoint(generation: target.generation, socketPath: target.socketPath,
-                                 host: target.host, port: target.port, username: target.username)
+        guard canOpenSFTP else { return nil }
+        do {
+            let target = try prepareConnectionChannel().target
+            let endpoint = try SFTPEndpoint(generation: target.generation, socketPath: target.socketPath,
+                                            host: target.host, port: target.port, username: target.username)
+            RuntimeLog.shared.debug("ssh", "sftp_endpoint_resolved", fields: ["tab": id.uuidString,
+                "generation": inputGeneration.uuidString, "socket_path": target.socketPath])
+            return endpoint
+        } catch {
+            RuntimeLog.shared.record(.error, "ssh", "sftp_endpoint_failed",
+                fields: RuntimeLog.detailedErrorFields(error).merging(["tab": id.uuidString,
+                    "generation": inputGeneration.uuidString]) { _, new in new })
+            return nil
+        }
     }
 }
 
@@ -24,6 +35,9 @@ final class SFTPBrowserCoordinator {
     static let shared = SFTPBrowserCoordinator()
     private var windows: [UUID: SFTPBrowserWindowController] = [:]
     func open(_ session: any SFTPBrowserSession) {
+        let trace = RuntimeTrace("sftp_ui", "open_window", fields: ["tab": session.id.uuidString,
+            "generation": session.inputGeneration.uuidString, "can_open": String(session.canOpenSFTP)])
+        defer { trace.finish("returned") }
         guard session.canOpenSFTP else {
             message("当前标签不能打开 SFTP", session.auxiliaryUnavailableReason ?? "当前连接缺少独立 SFTP 通道；请重连。堡垒机菜单内的资产不会自动映射为 SSH 入口，仍可使用原有 rz/sz。")
             return
@@ -43,6 +57,7 @@ final class SFTPBrowserCoordinator {
 
 private enum SFTPBrowserRequest: Sendable {
     case upload(URL, String), download(String, URL)
+    var diagnosticKind: String { switch self { case .upload: "upload"; case .download: "download" } }
     var name: String {
         switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): String(path.split(separator: "/").last ?? "") }
     }
@@ -68,6 +83,7 @@ private struct SFTPBrowserJob: Sendable {
 }
 private enum SFTPBrowserMutation: Sendable {
     case create(String), rename(String, String), remove([SFTPEntry])
+    var diagnosticKind: String { switch self { case .create: "create_directory"; case .rename: "rename"; case .remove: "remove" } }
     func run(remote: Bool, directory: String, client: SFTPClient?, cancellation: SFTPCancellation) throws {
         try cancellation.check()
         guard remote == (client != nil) else { throw SFTPError.invalidTarget }
@@ -213,16 +229,21 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func checkSession() {
         guard valid, !closed, !isAvailable else { return }
+        RuntimeLog.shared.debug("sftp_ui", "session_invalidated", fields: ["generation": generation.uuidString])
         valid = false; cancelAll()
         banner.stringValue = "原 SSH 连接已结束或重连。此窗口已停用；请从新连接的标签重新打开文件传输，不会自动切换到另一台机器。"
         localPane.available = false; remotePane.available = false
     }
     private func connectRemote(path: String) {
+        RuntimeLog.shared.debug("sftp_ui", "resolve_endpoint", fields: ["generation": generation.uuidString,
+            "available": String(isAvailable), "has_endpoint": String(endpoint != nil)])
         guard isAvailable else { checkSession(); return }
         connectionError = nil
         guard let endpoint = session?.sftpEndpoint, endpoint.generation == generation else {
             let reason = session?.auxiliaryUnavailableReason ?? "SSH 入口信息暂不可用。"
             connectionError = reason
+            RuntimeLog.shared.record(.error, "sftp_ui", "endpoint_unavailable", fields: ["generation": generation.uuidString,
+                "session_present": String(session != nil), "can_open": String(session?.canOpenSFTP == true)])
             remotePane.showError(reason + " 点击“刷新”重试；终端连接不受影响。")
             return
         }
@@ -230,12 +251,17 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         navigate(remote: true, path: path)
     }
     private func navigate(remote: Bool, path: String) {
+        RuntimeLog.shared.debug("sftp_ui", "navigation_requested", fields: ["generation": generation.uuidString,
+            "side": remote ? "remote" : "local", "available": String(isAvailable), "has_endpoint": String(endpoint != nil)])
         guard isAvailable else { checkSession(); return }
         if remote, endpoint == nil { connectRemote(path: path); return }
         let pane = remote ? remotePane : localPane
         let requested = path.isEmpty ? (remote ? "." : NSHomeDirectory()) : path
         let path = remote ? requested : (requested as NSString).expandingTildeInPath
         let token = SFTPCancellation(), id = UUID(), endpoint = self.endpoint
+        let trace = RuntimeTrace("sftp_ui", "list_directory", fields: ["generation": generation.uuidString,
+            "listing_id": id.uuidString, "side": remote ? "remote" : "local",
+            "replaces_pending": String(listingTokens[remote] != nil)])
         listingTokens[remote]?.1.cancel(); listingTokens[remote] = (id, token)
         pane.busy = true
         if remote { remoteReady = false; connectionError = nil; remotePane.mayMutate = false } else { localReady = false }
@@ -251,13 +277,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                     let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
                     result = .success((url.path, try SFTPLocalBrowser.list(url)))
                 }
-            } catch { result = .failure(error) }
+            } catch { trace.fail(error); result = .failure(error) }
             await MainActor.run {
-                guard let self, self.isAvailable, self.listingTokens[remote]?.0 == id else { return }
+                guard let self, self.isAvailable, self.listingTokens[remote]?.0 == id else {
+                    trace.finish("stale_reply_ignored"); return
+                }
                 self.listingTokens.removeValue(forKey: remote)
                 let pane = remote ? self.remotePane : self.localPane
                 switch result {
                 case .success(let listing):
+                    trace.finish("displayed", fields: ["entries": String(listing.1.count)])
                     pane.show(path: listing.0, entries: listing.1)
                     if remote {
                         self.remoteReady = true; self.connectionError = nil
@@ -274,22 +303,34 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private func refreshBoth() {
         navigate(remote: false, path: localPane.directory); navigate(remote: true, path: remotePane.directory)
     }
-    @objc private func toggleHidden(_ button: NSButton) { localPane.showsHidden = button.state == .on; remotePane.showsHidden = button.state == .on }
+    @objc private func toggleHidden(_ button: NSButton) {
+        RuntimeLog.shared.debug("sftp_ui", "hidden_files_changed", fields: ["visible": String(button.state == .on), "generation": generation.uuidString])
+        localPane.showsHidden = button.state == .on; remotePane.showsHidden = button.state == .on
+    }
     private func chooseUpload() {
         guard isAvailable, remoteReady else { message("请先读取远端目录", "远端 SFTP 目录尚未就绪。可点击刷新重试。"); return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
         panel.prompt = "加入上传队列"
-        if panel.runModal() == .OK { enqueueUploads(panel.urls) }
+        let accepted = panel.runModal() == .OK
+        RuntimeLog.shared.debug("sftp_ui", "upload_chooser_returned", fields: ["accepted": String(accepted),
+            "selected_count": String(accepted ? panel.urls.count : 0), "generation": generation.uuidString])
+        if accepted { enqueueUploads(panel.urls) }
     }
     private func enqueueUploads(_ urls: [URL]) {
+        RuntimeLog.shared.debug("sftp_ui", "upload_requested", fields: ["items": String(urls.count), "generation": generation.uuidString,
+            "available": String(isAvailable), "remote_ready": String(remoteReady), "remote_busy": String(remotePane.busy)])
         guard isAvailable, remoteReady, !remotePane.busy else { return }
         enqueue(urls.map { .upload($0, remotePane.directory) })
     }
     private func enqueueDownloads(_ paths: [String]) {
+        RuntimeLog.shared.debug("sftp_ui", "download_requested", fields: ["items": String(paths.count), "generation": generation.uuidString,
+            "available": String(isAvailable), "remote_ready": String(remoteReady), "local_ready": String(localReady)])
         guard isAvailable, remoteReady, localReady, !localPane.busy else { return }
         enqueue(paths.map { .download($0, URL(fileURLWithPath: localPane.directory, isDirectory: true)) })
     }
     private func enqueue(_ requests: [SFTPBrowserRequest]) {
+        RuntimeLog.shared.debug("sftp_ui", "queue_append", fields: ["generation": generation.uuidString,
+            "requested": String(requests.count), "existing": String(jobs.count)])
         guard jobs.count + requests.count <= 200 else { message("队列已满", "最多保留 200 个任务，请先清理已结束任务。"); return }
         jobs.append(contentsOf: requests.map { SFTPBrowserJob(request: $0) }); updateQueue(); runNext()
     }
@@ -298,6 +339,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
               let index = jobs.firstIndex(where: { $0.state == .waiting }) else { return }
         jobs[index].state = .running; jobs[index].started = ProcessInfo.processInfo.systemUptime
         let job = jobs[index]
+        let trace = RuntimeTrace("sftp_ui", "transfer_job", fields: ["generation": generation.uuidString,
+            "job": job.id.uuidString, "direction": job.request.diagnosticKind])
         localPane.mayMutate = false; remotePane.mayMutate = false; updateQueue()
         Task.detached(priority: .utility) { [weak self] in
             let result: Result<Void, Error>
@@ -307,12 +350,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                     Task { @MainActor [weak self] in self?.receive(progress, for: job.id) }
                 }
                 result = .success(())
-            } catch { result = .failure(error) }
+            } catch { trace.fail(error); result = .failure(error) }
+            if case .success = result { trace.finish() }
             await MainActor.run { self?.finished(job.id, result: result) }
         }
     }
     private func receive(_ progress: SFTPProgress, for id: UUID) {
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .running else { return }
+        RuntimeLog.shared.debug("sftp_ui", "transfer_progress", fields: ["job": id.uuidString,
+            "bytes": String(progress.completedBytes), "total_bytes": String(progress.totalBytes),
+            "files": String(progress.completedFiles), "total_files": String(progress.totalFiles)])
         jobs[index].progress = progress; updateQueue()
     }
     private func finished(_ id: UUID, result: Result<Void, Error>) {
@@ -327,6 +374,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         updateQueue(); refreshBoth(); runNext()
     }
     private func cancelSelected() {
+        RuntimeLog.shared.debug("sftp_ui", "cancel_selected", fields: ["generation": generation.uuidString, "items": String(queue.selectedRowIndexes.count)])
         for index in queue.selectedRowIndexes where jobs.indices.contains(index) {
             jobs[index].cancellation.cancel()
             if jobs[index].state == .waiting { jobs[index].state = .cancelled }
@@ -334,6 +382,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         updateQueue()
     }
     private func retrySelected() {
+        RuntimeLog.shared.debug("sftp_ui", "retry_selected", fields: ["generation": generation.uuidString, "items": String(queue.selectedRowIndexes.count)])
         guard isAvailable else { return }
         let requests = queue.selectedRowIndexes.compactMap { index -> SFTPBrowserRequest? in
             guard jobs.indices.contains(index), jobs[index].state == .failed || jobs[index].state == .cancelled else { return nil }
@@ -342,6 +391,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         enqueue(requests)
     }
     private func cancelAll() {
+        RuntimeLog.shared.debug("sftp_ui", "cancel_all", fields: ["generation": generation.uuidString,
+            "jobs": String(jobs.count), "listings": String(listingTokens.count), "mutation": String(mutationToken != nil)])
         listingTokens.values.forEach { $0.1.cancel() }; listingTokens.removeAll()
         mutationToken?.cancel()
         for index in jobs.indices {
@@ -417,9 +468,14 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         mutate(.remove(entries), remote: remote)
     }
     private func mutate(_ operation: SFTPBrowserMutation, remote: Bool) {
-        guard isAvailable, !hasActiveJobs, mutationToken == nil else { message("暂不能修改文件", "请等待当前传输／文件操作结束。"); return }
+        let trace = RuntimeTrace("sftp_ui", "file_mutation", fields: ["generation": generation.uuidString,
+            "side": remote ? "remote" : "local", "operation": operation.diagnosticKind,
+            "available": String(isAvailable), "jobs_active": String(hasActiveJobs)])
+        guard isAvailable, !hasActiveJobs, mutationToken == nil else {
+            trace.finish("blocked"); message("暂不能修改文件", "请等待当前传输／文件操作结束。"); return
+        }
         let pane = remote ? remotePane : localPane
-        guard !pane.busy, remote ? remoteReady : localReady else { return }
+        guard !pane.busy, remote ? remoteReady : localReady else { trace.finish("pane_not_ready"); return }
         let directory = pane.directory, endpoint = self.endpoint, token = SFTPCancellation()
         mutationToken = token; localPane.mayMutate = false; remotePane.mayMutate = false
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -433,9 +489,10 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 } else { client = nil }
                 defer { client?.close() }
                 try operation.run(remote: remote, directory: directory, client: client, cancellation: token); result = .success(())
-            } catch { result = .failure(error) }
+            } catch { trace.fail(error); result = .failure(error) }
             await MainActor.run {
-                guard let self, !self.closed, self.mutationToken === token else { return }
+                guard let self, !self.closed, self.mutationToken === token else { trace.finish("stale_reply_ignored"); return }
+                if case .success = result { trace.finish() }
                 self.mutationToken = nil; self.localPane.mayMutate = true; self.remotePane.mayMutate = true
                 if case .failure(let error) = result, self.isAvailable { message("文件操作未完成", error.localizedDescription) }
                 self.refreshBoth(); self.runNext()
@@ -446,6 +503,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         (!hasActiveJobs && mutationToken == nil) || confirm("关闭文件传输窗口？", "将取消本窗口待处理的传输／文件操作。终端不会断开；已完成的文件操作保留，远端可能留下 .docklark-*.part 临时文件。", accept: "取消任务并关闭")
     }
     func windowWillClose(_ notification: Notification) {
+        RuntimeLog.shared.debug("sftp_ui", "window_closed", fields: ["generation": generation.uuidString])
         closed = true; cancelAll(); monitorTimer?.invalidate(); monitorTimer = nil; onClosed?()
     }
 }

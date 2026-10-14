@@ -40,11 +40,10 @@ public final class SSHMultiplexingDirectory {
         // bridge-parent + second UUID filename consumed the Unix socket path budget.
         directoryPath = SSHControlPath.sessionDirectoryPath(id: generation)
         socketPath = directoryPath + "/m"
-        let fields = ["generation": generation.uuidString, "socket_path": socketPath,
-                      "path_bytes": String(socketPath.utf8.count),
-                      "path_limit": String(SSHControlPath.maximumPathBytes), "alias_reserve_bytes": "8"]
-        guard SSHControlPath.isSafeForMultiplexing(socketPath),
-              socketPath.utf8.count + "/private".utf8.count <= SSHControlPath.maximumPathBytes else {
+        let validation = SSHControlPath.validation(socketPath)
+        let fields = validation.fields.merging(["generation": generation.uuidString, "socket_path": socketPath]) { _, new in new }
+        RuntimeLog.shared.debug("ssh", "control_path_validated", fields: fields)
+        guard validation.isValid, validation.aliasFits else {
             RuntimeLog.shared.record(.error, "ssh", "control_path_invalid", fields: fields)
             throw SSHMultiplexingDirectoryError.invalidPath
         }

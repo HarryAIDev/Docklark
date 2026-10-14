@@ -94,12 +94,20 @@ public final class ResourceMonitor {
         presentation = ResourceMonitorPresentation(); onChange?()
     }
     private func invalidate() {
+        RuntimeLog.shared.debug("monitor", "request_invalidated", fields: ["generation": target?.generation.uuidString ?? "none",
+            "collecting": String(isCollecting), "epoch": epoch.uuidString])
         epoch = UUID(); timer?.cancel(); timer = nil
         let cancel = cancelRequest; cancelRequest = nil; isCollecting = false; cancel?()
     }
     public func refreshNow() {
-        guard enabled, let target else { return }
+        RuntimeLog.shared.debug("monitor", "refresh_requested", fields: ["generation": target?.generation.uuidString ?? "none",
+            "enabled": String(enabled), "collecting": String(isCollecting)])
+        guard enabled, let target else {
+            RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": enabled ? "no_target" : "disabled"])
+            return
+        }
         guard canPoll() else {
+            RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "not_visible", "generation": target.generation.uuidString])
             // A hidden/minimised pane retains no apparently-live values. Resume from
             // a fresh baseline when it becomes visible; never stack pending requests.
             if isCollecting {
@@ -108,21 +116,30 @@ public final class ResourceMonitor {
             previous = nil; presentation.isStale = presentation.sample != nil
             presentation.message = "窗口不可见 · 暂停采集"; onChange?(); return
         }
-        guard !isCollecting else { return }
+        guard !isCollecting else {
+            RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "request_in_flight", "generation": target.generation.uuidString])
+            return
+        }
         if let date = presentation.updatedAt, Date().timeIntervalSince(date) > Double(interval) + 8 {
             presentation.isStale = true; presentation.message = "数据已过期 · 正在重新采集"; onChange?()
         }
         isCollecting = true
         let ticket = epoch
+        let trace = RuntimeTrace("monitor", "sample", fields: ["generation": target.generation.uuidString, "epoch": ticket.uuidString])
         cancelRequest = runner(target) { [weak self] result in
-            guard let self, self.epoch == ticket, self.target == target else { return }
+            guard let self, self.epoch == ticket, self.target == target else {
+                trace.finish("stale_reply_ignored"); return
+            }
             self.isCollecting = false; self.cancelRequest = nil
             guard self.canPoll() else {
+                trace.finish("not_visible")
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
                 self.presentation.message = "窗口不可见 · 暂停采集"; self.onChange?(); return
             }
             do {
-                let sample = try RemoteMetricsSample.parse(result.get())
+                let bytes = try result.get()
+                trace.event("response", fields: ["sample_bytes": String(bytes.count)])
+                let sample = try RemoteMetricsSample.parse(bytes)
                 self.presentation.cpuPercent = sample.cpuPercent(since: self.previous)
                 self.previous = sample; self.presentation.sample = sample
                 self.presentation.updatedAt = Date(); self.presentation.isStale = false
@@ -131,13 +148,17 @@ public final class ResourceMonitor {
                     RuntimeLog.shared.record(.info, "monitor", "sample_ready", fields: ["generation": target.generation.uuidString,
                         "recovered": String(self.lastDiagnosticState != nil), "cpu_baseline_ready": String(self.presentation.cpuPercent != nil)])
                 }
+                trace.finish("parsed", fields: ["platform": sample.platform.rawValue,
+                    "cpu_baseline_ready": String(self.presentation.cpuPercent != nil),
+                    "cpu_count": String(sample.cpuCount), "memory_estimated": String(sample.memoryIsEstimated)])
                 self.lastDiagnosticState = "ready"
             } catch {
                 let state = RuntimeLog.errorFields(error).sorted { $0.key < $1.key }.map { $0.value }.joined(separator: ":")
                 RuntimeLog.shared.record(.error, "monitor", "sample_failed",
-                    fields: RuntimeLog.errorFields(error).merging(["generation": target.generation.uuidString,
+                    fields: RuntimeLog.detailedErrorFields(error).merging(["generation": target.generation.uuidString,
                         "stage": { if case .success = result { return "parse" }; return "exec" }()]) { _, new in new },
                     throttleKey: self.lastDiagnosticState == state ? "monitor.sample." + target.generation.uuidString + state : nil)
+                trace.event("failed", fields: RuntimeLog.detailedErrorFields(error))
                 self.lastDiagnosticState = state
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
                 self.presentation.message = error.localizedDescription

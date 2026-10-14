@@ -10,7 +10,14 @@ import Glibc
 /// All mutable state and file access are serialized by lock; normal writes never throw to callers.
 public final class RuntimeLog: @unchecked Sendable {
     public static let shared = RuntimeLog()
-    public enum Level: String, Sendable { case info, warning, error }
+    public enum Level: String, Sendable { case debug, info, warning, error }
+    public enum Verbosity: String, CaseIterable, Sendable {
+        case info, debug
+        public var title: String { self == .info ? "INFO · 常规日志" : "DEBUG · 详细诊断" }
+    }
+    private var configuredVerbosity: Verbosity = .info
+    private var sequence: UInt64 = 0
+    private let startedAt = ProcessInfo.processInfo.systemUptime
     private let lock = NSLock()
     private var directory: URL?
     private var directoryFD: Int32 = -1
@@ -29,6 +36,28 @@ public final class RuntimeLog: @unchecked Sendable {
     }
     public var directoryURL: URL? { lock.lock(); defer { lock.unlock() }; return directory }
     public var lastError: String? { lock.lock(); defer { lock.unlock() }; return failure }
+
+    public var verbosity: Verbosity { lock.lock(); defer { lock.unlock() }; return configuredVerbosity }
+    public var isDebugEnabled: Bool { verbosity == .debug }
+    public func setVerbosity(_ value: Verbosity) {
+        let old: Verbosity = lock.withLock {
+            let old = configuredVerbosity
+            configuredVerbosity = value
+            if old != value { repeats.removeAll() }
+            return old
+        }
+        if old != value {
+            record(.info, "diagnostics", "log_level_changed", fields: ["previous": old.rawValue, "current": value.rawValue])
+        }
+    }
+    /// A synchronous, lazy field builder: INFO does not construct DEBUG-only diagnostics.
+    /// Evaluate outside the writer lock so callers may safely query logger state.
+    public func debug(_ category: String, _ event: String,
+                      fields: @autoclosure () -> [String: String] = [:],
+                      file: String = #fileID, function: String = #function, line: UInt = #line) {
+        guard isDebugEnabled else { return }
+        record(.debug, category, event, fields: fields(), file: file, function: function, line: line)
+    }
 
     public func start(directory: URL) throws {
         lock.lock(); defer { lock.unlock() }
@@ -59,11 +88,12 @@ public final class RuntimeLog: @unchecked Sendable {
     /// Repeated identical polling failures are summarized, rather than written every five seconds.
     public func record(_ level: Level = .info, _ category: String, _ event: String,
                        fields: [String: String] = [:], throttleKey: String? = nil,
-                       interval: TimeInterval = 60) {
+                       interval: TimeInterval = 60, file: String = #fileID,
+                       function: String = #function, line: UInt = #line) {
         lock.lock(); defer { lock.unlock() }
-        guard directoryFD >= 0 else { return }
+        guard directoryFD >= 0, level != .debug || configuredVerbosity == .debug else { return }
         var fields = fields
-        if let key = throttleKey {
+        if configuredVerbosity != .debug, let key = throttleKey {
             let now = ProcessInfo.processInfo.systemUptime
             if let previous = repeats[key], now - previous.time < interval {
                 repeats[key] = (previous.time, previous.count + 1); return
@@ -75,14 +105,18 @@ public final class RuntimeLog: @unchecked Sendable {
         let sensitive = ["password", "passphrase", "secret", "token", "authorization", "private_key",
                          "command", "payload", "environment", "stdout", "stderr", "username", "hostname"]
         var safe: [String: String] = [:]
-        for key in fields.keys.sorted().prefix(24) {
+        for key in fields.keys.sorted().prefix(48) {
             let name = String(key.prefix(64))
             safe[name] = sensitive.contains(where: { name.lowercased().contains($0) })
                 ? "<redacted>" : String(fields[key, default: ""].prefix(256))
         }
-        var entry: [String: Any] = ["time": formatter.string(from: Date()), "run": runID,
+        sequence &+= 1
+        var entry: [String: Any] = ["sequence": sequence, "uptime_ms": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000), "time": formatter.string(from: Date()), "run": runID,
             "level": level.rawValue, "category": String(category.prefix(64)),
             "event": String(event.prefix(96)), "fields": safe]
+        if configuredVerbosity == .debug || level == .error {
+            entry["source"] = ["file": String(file.prefix(160)), "function": String(function.prefix(160)), "line": String(line)]
+        }
         do {
             var data = try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys])
             if data.count + 1 > min(maximumBytes, 16_384) {
@@ -98,6 +132,25 @@ public final class RuntimeLog: @unchecked Sendable {
         let error = error as NSError
         // No localizedDescription/userInfo: these may include paths, credentials or remote output.
         return ["error_domain": error.domain, "error_code": String(error.code)]
+    }
+    /// Only fixed system explanations and numeric underlying errors, never arbitrary userInfo text.
+    public static func detailedErrorFields(_ error: Error) -> [String: String] {
+        var fields = errorFields(error)
+        fields["error_type"] = String(reflecting: type(of: error))
+        var current = error as NSError
+        var seen = Set<ObjectIdentifier>()
+        for depth in 0..<4 {
+            guard seen.insert(ObjectIdentifier(current)).inserted else { break }
+            let prefix = depth == 0 ? "" : "underlying_\(depth)_"
+            fields[prefix + "error_domain"] = current.domain
+            fields[prefix + "error_code"] = String(current.code)
+            if current.domain == NSPOSIXErrorDomain, (1...255).contains(current.code) {
+                fields[prefix + "system_reason"] = String(cString: strerror(Int32(current.code)))
+            }
+            guard let next = current.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
+            current = next
+        }
+        return fields
     }
     /// Classify bounded OpenSSH stderr without persisting untrusted banners or echoed secrets.
     public static func sshDiagnostic(_ bytes: Data) -> String {
@@ -122,7 +175,7 @@ public final class RuntimeLog: @unchecked Sendable {
     public func snapshot() throws -> Data {
         lock.lock(); defer { lock.unlock() }
         guard directoryFD >= 0 else { throw Self.unsafeFile() }
-        var result = Data("Docklark diagnostics v1\nNo terminal content, commands, credentials or raw SSH stderr are collected.\n".utf8)
+        var result = Data("Docklark diagnostics v2\nLog level: \(configuredVerbosity.rawValue.uppercased())\nNo terminal content, commands, credentials or raw SSH stderr are collected.\n".utf8)
         for index in stride(from: archives, through: 0, by: -1) {
             let name = fileName(index)
             let fd = openat(directoryFD, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)

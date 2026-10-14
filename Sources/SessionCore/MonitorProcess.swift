@@ -34,6 +34,9 @@ final class MonitorProcess {
             diagnostics.merge(status.fields) { _, new in new }
             diagnosticKey = arguments[index + 1]
         }
+        diagnostics["timeout_seconds"] = String(timeout)
+        diagnostics["maximum_sample_bytes"] = String(maximumBytes)
+        RuntimeLog.shared.debug("monitor", "process_preparing", fields: diagnostics)
         // Do not inherit askpass credentials/context, shell startup hooks or SSH_AUTH_SOCK.
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "LC_ALL": "C",
                                "LANG": "C", "SHELL": "/bin/sh", "SSH_ASKPASS_REQUIRE": "never"]
@@ -63,7 +66,7 @@ final class MonitorProcess {
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, timeout), execute: deadline)
         } catch {
             RuntimeLog.shared.record(.error, "monitor", "process_launch_failed",
-                                     fields: diagnostics.merging(RuntimeLog.errorFields(error)) { _, new in new },
+                                     fields: diagnostics.merging(RuntimeLog.detailedErrorFields(error)) { _, new in new },
                                      throttleKey: "monitor.launch.failed." + diagnosticKey)
             process.terminationHandler = nil
             try? output.fileHandleForReading.close(); try? output.fileHandleForWriting.close()
@@ -77,19 +80,31 @@ final class MonitorProcess {
     private func stop(_ error: ResourceMonitorError) {
         guard !finished, failure == nil else { return }
         failure = error
+        RuntimeLog.shared.debug("monitor", "stop_requested", fields: diagnostics.merging([
+            "reason": String(describing: error), "running": String(process.isRunning)]) { _, new in new })
         if process.isRunning {
             process.terminate()
             // A stuck SSH child must not leak or hold a channel indefinitely. isRunning
             // belongs to this Process object, avoiding a delayed kill of a recycled PID.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
                 MainActor.assumeIsolated {
-                    if !finished, process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+                    if !finished, process.isRunning {
+                        RuntimeLog.shared.debug("monitor", "force_stop", fields: diagnostics)
+                        _ = kill(process.processIdentifier, SIGKILL)
+                    }
                 }
             }
         }
     }
     private func drain() {
         guard !finished else { return }
+        let sampleBefore = data.count, errorsBefore = errorData.count
+        defer {
+            if data.count != sampleBefore || errorData.count != errorsBefore {
+                RuntimeLog.shared.debug("monitor", "pipe_progress", fields: diagnostics.merging([
+                    "sample_bytes": String(data.count), "diagnostic_bytes": String(errorData.count)]) { _, new in new })
+            }
+        }
         var buffer = [UInt8](repeating: 0, count: 8192)
         let fd = output.fileHandleForReading.fileDescriptor
         // Even a noisy server cannot monopolise the UI thread or allocate unbounded RAM.
@@ -122,6 +137,8 @@ final class MonitorProcess {
         process.terminationHandler = nil
         let completion = self.completion; self.completion = nil
         diagnostics["exit_code"] = String(process.terminationStatus)
+        diagnostics["exit_reason"] = process.terminationReason == .exit ? "exit" : "signal"
+        diagnostics["diagnostic_bytes"] = String(errorData.count)
         diagnostics["duration_ms"] = String(Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000))
         diagnostics["sample_bytes"] = String(data.count)
         diagnostics["ssh_diagnostic"] = RuntimeLog.sshDiagnostic(errorData)
@@ -134,7 +151,7 @@ final class MonitorProcess {
             RuntimeLog.shared.record(.info, "monitor", "process_completed", fields: diagnostics,
                                      throttleKey: "monitor.complete." + diagnosticKey)
         case .failure(let error):
-            diagnostics.merge(RuntimeLog.errorFields(error)) { _, new in new }
+            diagnostics.merge(RuntimeLog.detailedErrorFields(error)) { _, new in new }
             RuntimeLog.shared.record(error == .cancelled ? .info : .error, "monitor", "process_failed",
                                      fields: diagnostics, throttleKey: "monitor.failed." + diagnosticKey + String(describing: error))
         }

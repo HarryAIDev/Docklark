@@ -48,6 +48,8 @@ final class SFTPProcessTransport: SFTPTransport {
          diagnosticFields: [String: String] = [:]) throws {
         self.cancellation = cancellation; self.timeout = max(0.1, min(timeout, 60))
         diagnostics.merge(diagnosticFields) { _, new in new }
+        diagnostics["timeout_seconds"] = String(self.timeout)
+        RuntimeLog.shared.debug("sftp", "process_preparing", fields: diagnostics)
         try cancellation.check()
         var sockets: [Int32] = [-1, -1]
         #if canImport(Darwin)
@@ -126,7 +128,11 @@ final class SFTPProcessTransport: SFTPTransport {
     }
     func send(_ payload: Data) throws {
         diagnostics["request_type"] = String(payload.first ?? 0)
-        do { try sendFrame(payload) }
+        RuntimeLog.shared.debug("sftp", "request_sending", fields: diagnostics.merging(SFTPWireDiagnostics.fields(payload)) { _, new in new })
+        do {
+            try sendFrame(payload)
+            RuntimeLog.shared.debug("sftp", "request_sent", fields: diagnostics.merging(SFTPWireDiagnostics.fields(payload)) { _, new in new })
+        }
         catch { recordFailure(error, stage: "send"); throw error }
     }
     private func sendFrame(_ payload: Data) throws {
@@ -168,7 +174,15 @@ final class SFTPProcessTransport: SFTPTransport {
         return result
     }
     func receive() throws -> Data {
-        do { return try receiveFrame() }
+        let started = now
+        RuntimeLog.shared.debug("sftp", "response_waiting", fields: diagnostics)
+        do {
+            let packet = try receiveFrame()
+            var fields = diagnostics
+            fields["wait_ms"] = String(Int((now - started) * 1000))
+            RuntimeLog.shared.debug("sftp", "response_received", fields: fields.merging(SFTPWireDiagnostics.fields(packet)) { _, new in new })
+            return packet
+        }
         catch { recordFailure(error, stage: "receive"); throw error }
     }
     private func receiveFrame() throws -> Data {
@@ -179,9 +193,12 @@ final class SFTPProcessTransport: SFTPTransport {
         return try read(count, deadline: deadline)
     }
     private func recordFailure(_ error: Error, stage: String) {
-        guard !reportedFailure else { return }; reportedFailure = true
-        var fields = diagnostics.merging(RuntimeLog.errorFields(error)) { _, new in new }
+        guard !reportedFailure || RuntimeLog.shared.isDebugEnabled else { return }; reportedFailure = true
+        var fields = diagnostics.merging(RuntimeLog.detailedErrorFields(error)) { _, new in new }
         fields["stage"] = stage
+        fields["cancelled"] = String(cancellation.isCancelled)
+        fields["closed"] = String(closed)
+        fields["diagnostic_bytes"] = String(errorBytes.count)
         fields["ssh_diagnostic"] = RuntimeLog.sshDiagnostic(errorBytes)
         fields["duration_ms"] = String(Int((now - startedAt) * 1000))
         if diagnostics["pid"] != nil, !process.isRunning { fields["exit_code"] = String(process.terminationStatus) }
@@ -199,6 +216,10 @@ final class SFTPProcessTransport: SFTPTransport {
             for _ in 0..<30 { if !process.isRunning { break }; usleep(10_000) }
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
+        }
+        if diagnostics["pid"] != nil {
+            RuntimeLog.shared.debug("sftp", "process_reaped", fields: diagnostics.merging([
+                "exit_code": String(process.terminationStatus), "duration_ms": String(Int((now - startedAt) * 1000))]) { _, new in new })
         }
     }
     deinit { close() }
