@@ -15,12 +15,10 @@ final class SessionPaneController: NSViewController {
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
-    private let status = label("未连接", small: true)
     let monitorBar = ResourceMonitorBar()
     let resourceMonitor = ResourceMonitor()
     private var systemSleeping = false
     private var terminalWithMonitor: NSLayoutConstraint!
-    private var terminalWithoutMonitor: NSLayoutConstraint!
     var state: WorkspacePane? { workspace?.layout.pane(id) }
     var selected: SSHSession? { state?.selected.flatMap { workspace?.session($0) } }
     // Compatibility accessors, not per-pane views: every pane returns the SAME window composer.
@@ -52,12 +50,10 @@ final class SessionPaneController: NSViewController {
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for child in [tabBar, terminalContainer, monitorBar, status] {
+        for child in [tabBar, terminalContainer, monitorBar] {
             child.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(child)
         }
         terminalWithMonitor = terminalContainer.bottomAnchor.constraint(equalTo: monitorBar.topAnchor, constant: -3)
-        terminalWithoutMonitor = terminalContainer.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3)
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: view.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -66,9 +62,7 @@ final class SessionPaneController: NSViewController {
             terminalWithMonitor, terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
             monitorBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             monitorBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            monitorBar.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3),
-            status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8), status.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -5)
+            monitorBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -5)
         ])
     }
     func refresh() {
@@ -84,12 +78,6 @@ final class SessionPaneController: NSViewController {
                 terminalContainer.addSubview(home.view)
             }
         }
-        let isHome = selected == nil
-        monitorBar.isHidden = isHome
-        if terminalWithMonitor.isActive == isHome {
-            NSLayoutConstraint.deactivate([terminalWithMonitor, terminalWithoutMonitor])
-            (isHome ? terminalWithoutMonitor : terminalWithMonitor)?.isActive = true
-        }
         var items: [NSView] = []; tabButtons = []
         for (index, tabID) in state.tabs.enumerated() {
             guard let tab = workspace?.tab(tabID) else { continue }
@@ -104,10 +92,10 @@ final class SessionPaneController: NSViewController {
     func refreshStatus() {
         refreshMonitoring()
         terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
-        guard let session = selected else { status.stringValue = "未连接"; status.toolTip = nil; return }
-        let size = session.terminal.terminalDimensions
-        status.stringValue = "\(session.endpointLabel) | \(session.statusText) | \(size.cols)×\(size.rows)"
-        status.toolTip = status.stringValue
+        let session = selected
+        let size = session?.terminal.terminalDimensions
+        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: session?.statusText ?? "未连接",
+            state: session?.state ?? .idle, dimensions: size.map { "\($0.cols)×\($0.rows)" })
     }
     override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring() }
     override func viewWillDisappear() { resourceMonitor.stop(); super.viewWillDisappear() }

@@ -55,22 +55,7 @@ final class SFTPBrowserCoordinator {
     }
 }
 
-private enum SFTPBrowserRequest: Sendable {
-    case upload(URL, String), download(String, URL)
-    var diagnosticKind: String { switch self { case .upload: "upload"; case .download: "download" } }
-    var name: String {
-        switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): String(path.split(separator: "/").last ?? "") }
-    }
-    var description: String {
-        switch self { case .upload(let source, let target): "上传：\(source.path) → \(target)"; case .download(let source, let target): "下载：\(source) → \(target.path)" }
-    }
-    func run(_ client: SFTPClient, progress: @escaping @Sendable (SFTPProgress) -> Void) throws {
-        switch self {
-        case .upload(let source, let target): try client.upload(source, to: target, progress: progress)
-        case .download(let source, let target): try client.download(source, to: target, progress: progress)
-        }
-    }
-}
+private typealias SFTPBrowserRequest = SFTPTransferRequest
 private enum SFTPBrowserJobState: String, Sendable { case waiting = "等待", running = "传输中", completed = "完成", failed = "失败", cancelled = "已取消" }
 private struct SFTPBrowserJob: Sendable {
     let id = UUID()
@@ -128,6 +113,13 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var listingTokens: [Bool: (UUID, SFTPCancellation)] = [:]
     private var mutationToken: SFTPCancellation?
     private var monitorTimer: Timer?
+    private let defaults: UserDefaults
+    private(set) var maxConcurrentFiles: Int
+    let concurrencyButton = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var scheduler: SFTPTransferScheduler?
+    private var submittedJobs = Set<UUID>()
+    private var activity = SFTPTransferActivity()
+    private var queueRefreshScheduled = false
     private var valid = true
     private var closed = false
     private var presented = false
@@ -139,7 +131,10 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var hasActiveJobs: Bool { jobs.contains { $0.state == .running || $0.state == .waiting } }
 
-    init(session: any SFTPBrowserSession) {
+    init(session: any SFTPBrowserSession, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.integer(forKey: "Docklark.SFTP.MaxConcurrentFiles")
+        maxConcurrentFiles = (1...5).contains(stored) ? stored : 3
         self.session = session; generation = session.inputGeneration; entryLabel = session.endpointLabel
         let identity = UUID()
         localPane = SFTPFilePane(remote: false, path: NSHomeDirectory(), dragIdentity: identity)
@@ -154,6 +149,30 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         build(); bind(localPane); bind(remotePane); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(session:)") }
+    #if DEBUG
+    /// Read-only fixture for composited screenshots. No endpoint, timer or scheduler.
+    func showOfflinePreview() {
+        let entries = [SFTPEntry(name: "发布包", attributes: .init(permissions: 0o40700)),
+            SFTPEntry(name: "server-logs.tar.gz", attributes: .init(size: 240_000_000, permissions: 0o100600)),
+            SFTPEntry(name: "release.zip", attributes: .init(size: 180_000_000, permissions: 0o100600)),
+            SFTPEntry(name: "配置备份.tar", attributes: .init(size: 96_000_000, permissions: 0o100600))]
+        localPane.show(path: "/Users/demo/Desktop", entries: entries)
+        remotePane.show(path: "/srv/releases", entries: entries)
+        localPane.mayMutate = false; remotePane.mayMutate = false
+        window?.title = "文件传输 · 离线界面预览 · Docklark"
+        banner.stringValue = "离线界面预览 · 使用示例数据展示并发队列；未连接服务器。"
+        maxConcurrentFiles = 3; concurrencyButton.selectItem(at: 2)
+        for (index, entry) in entries.dropFirst().enumerated() {
+            var job = SFTPBrowserJob(request: .download("/srv/releases/" + entry.name, URL(fileURLWithPath: "/Users/demo/Desktop")))
+            job.state = .running; job.started = ProcessInfo.processInfo.systemUptime - 6
+            job.progress = SFTPProgress(completedBytes: UInt64(30_000_000 + index * 12_000_000), totalBytes: entry.attributes.size!,
+                currentPath: "/srv/releases/" + entry.name, completedFiles: 0, totalFiles: 1)
+            jobs.append(job)
+        }
+        jobs.append(SFTPBrowserJob(request: .download("/srv/releases/next-package.zip", URL(fileURLWithPath: "/Users/demo/Desktop"))))
+        activity = .init(activeFiles: 3); updateQueue(); showWindow(nil); window?.makeKeyAndOrderFront(nil)
+    }
+    #endif
     func present() {
         guard !closed else { return }
         showWindow(nil); window?.makeKeyAndOrderFront(nil)
@@ -191,7 +210,13 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let clear = ActionButton("清理已结束") { [weak self] in
             self?.jobs.removeAll { $0.state != .running && $0.state != .waiting }; self?.updateQueue()
         }
-        let actions = NSStackView(views: [choose, refresh, hidden, cancel, retry, clear]); actions.spacing = 8
+        concurrencyButton.addItems(withTitles: (1...5).map { "并发 \($0) 个" })
+        concurrencyButton.selectItem(at: maxConcurrentFiles - 1)
+        concurrencyButton.controlSize = .small; concurrencyButton.font = .systemFont(ofSize: 11)
+        concurrencyButton.target = self; concurrencyButton.action = #selector(changeConcurrency)
+        concurrencyButton.toolTip = "同时传输的文件数量；文件夹内的文件共享此额度，默认 3 个。"
+        concurrencyButton.setAccessibilityLabel("同时传输文件数")
+        let actions = NSStackView(views: [choose, refresh, hidden, concurrencyButton, cancel, retry, clear]); actions.spacing = 6
         let queueScroll = NSScrollView(); queueScroll.documentView = queue; queueScroll.hasVerticalScroller = true
         queueScroll.borderType = .bezelBorder; queueScroll.autohidesScrollers = true
         queue.delegate = self; queue.dataSource = self; queue.allowsMultipleSelection = true; queue.rowHeight = 24
@@ -334,50 +359,79 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard jobs.count + requests.count <= 200 else { message("队列已满", "最多保留 200 个任务，请先清理已结束任务。"); return }
         jobs.append(contentsOf: requests.map { SFTPBrowserJob(request: $0) }); updateQueue(); runNext()
     }
+    @objc private func changeConcurrency() {
+        maxConcurrentFiles = concurrencyButton.indexOfSelectedItem + 1
+        defaults.set(maxConcurrentFiles, forKey: "Docklark.SFTP.MaxConcurrentFiles")
+        scheduler?.setConcurrency(maxConcurrentFiles)
+        activity = .init(activeFiles: activity.activeFiles, preparing: activity.preparing,
+                         limit: maxConcurrentFiles, requestedLimit: maxConcurrentFiles)
+        updateQueue()
+    }
     private func runNext() {
-        guard isAvailable, let endpoint, mutationToken == nil, !jobs.contains(where: { $0.state == .running }),
-              let index = jobs.firstIndex(where: { $0.state == .waiting }) else { return }
-        jobs[index].state = .running; jobs[index].started = ProcessInfo.processInfo.systemUptime
-        let job = jobs[index]
-        let trace = RuntimeTrace("sftp_ui", "transfer_job", fields: ["generation": generation.uuidString,
-            "job": job.id.uuidString, "direction": job.request.diagnosticKind])
-        localPane.mayMutate = false; remotePane.mayMutate = false; updateQueue()
-        Task.detached(priority: .utility) { [weak self] in
-            let result: Result<Void, Error>
-            do {
-                let client = try SFTPClient(endpoint: endpoint, cancellation: job.cancellation); defer { client.close() }
-                try job.request.run(client) { [weak self] progress in
-                    Task { @MainActor [weak self] in self?.receive(progress, for: job.id) }
-                }
-                result = .success(())
-            } catch { trace.fail(error); result = .failure(error) }
-            if case .success = result { trace.finish() }
-            await MainActor.run { self?.finished(job.id, result: result) }
+        guard isAvailable, let endpoint, mutationToken == nil else { return }
+        if scheduler == nil {
+            scheduler = SFTPTransferScheduler(endpoint: endpoint, maxConcurrentFiles: maxConcurrentFiles) { [weak self] event in
+                // Preserve the scheduler's event order, including final progress
+                // before completion, when crossing to AppKit's main thread.
+                DispatchQueue.main.async { [weak self] in self?.handleTransferEvent(event) }
+            }
         }
+        for job in jobs where job.state == .waiting && !submittedJobs.contains(job.id) {
+            submittedJobs.insert(job.id)
+            scheduler?.enqueue(id: job.id, request: job.request, cancellation: job.cancellation)
+        }
+        updateMutationAvailability()
+    }
+    private func handleTransferEvent(_ event: SFTPTransferEvent) {
+        guard !closed else { return }
+        switch event {
+        case .started(let id):
+            guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .waiting else { return }
+            jobs[index].state = .running
+            if jobs[index].started == nil { jobs[index].started = ProcessInfo.processInfo.systemUptime }
+            scheduleQueueRefresh()
+        case .progress(let id, let progress): receive(progress, for: id)
+        case .finished(let id, let result):
+            finished(id, result: result.mapError { $0 as any Error })
+        case .activity(let value): activity = value; scheduleQueueRefresh()
+        }
+    }
+    private func scheduleQueueRefresh() {
+        guard !queueRefreshScheduled else { return }; queueRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }; self.queueRefreshScheduled = false
+            if !self.closed { self.updateQueue() }
+        }
+    }
+    private func updateMutationAvailability() {
+        let allowed = !hasActiveJobs && mutationToken == nil
+        localPane.mayMutate = allowed; remotePane.mayMutate = allowed && remoteReady
     }
     private func receive(_ progress: SFTPProgress, for id: UUID) {
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .running else { return }
         RuntimeLog.shared.debug("sftp_ui", "transfer_progress", fields: ["job": id.uuidString,
             "bytes": String(progress.completedBytes), "total_bytes": String(progress.totalBytes),
             "files": String(progress.completedFiles), "total_files": String(progress.totalFiles)])
-        jobs[index].progress = progress; updateQueue()
+        jobs[index].progress = progress; scheduleQueueRefresh()
     }
     private func finished(_ id: UUID, result: Result<Void, Error>) {
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        submittedJobs.remove(id)
         switch result {
         case .success: jobs[index].state = .completed; jobs[index].detail = "完成（未覆盖已有文件）"
         case .failure(let error):
             jobs[index].state = jobs[index].cancellation.isCancelled ? .cancelled : .failed
             jobs[index].detail = SFTPPath.display(error.localizedDescription)
         }
-        localPane.mayMutate = true; remotePane.mayMutate = true
-        updateQueue(); refreshBoth(); runNext()
+        updateMutationAvailability(); updateQueue()
+        if !hasActiveJobs && isAvailable { refreshBoth() }
+        runNext()
     }
     private func cancelSelected() {
         RuntimeLog.shared.debug("sftp_ui", "cancel_selected", fields: ["generation": generation.uuidString, "items": String(queue.selectedRowIndexes.count)])
         for index in queue.selectedRowIndexes where jobs.indices.contains(index) {
-            jobs[index].cancellation.cancel()
-            if jobs[index].state == .waiting { jobs[index].state = .cancelled }
+            jobs[index].cancellation.cancel(); scheduler?.cancel(jobs[index].id)
+            if jobs[index].state == .waiting && !submittedJobs.contains(jobs[index].id) { jobs[index].state = .cancelled }
         }
         updateQueue()
     }
@@ -394,10 +448,10 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         RuntimeLog.shared.debug("sftp_ui", "cancel_all", fields: ["generation": generation.uuidString,
             "jobs": String(jobs.count), "listings": String(listingTokens.count), "mutation": String(mutationToken != nil)])
         listingTokens.values.forEach { $0.1.cancel() }; listingTokens.removeAll()
-        mutationToken?.cancel()
+        mutationToken?.cancel(); scheduler?.shutdown()
         for index in jobs.indices {
-            jobs[index].cancellation.cancel()
-            if jobs[index].state == .waiting { jobs[index].state = .cancelled }
+            jobs[index].cancellation.cancel(); scheduler?.cancel(jobs[index].id)
+            if jobs[index].state == .waiting && !submittedJobs.contains(jobs[index].id) { jobs[index].state = .cancelled }
         }
         updateQueue()
     }
@@ -406,11 +460,25 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let selection = IndexSet(jobs.indices.filter { selectedJobIDs.contains(jobs[$0].id) })
         queue.reloadData(); queue.selectRowIndexes(selection, byExtendingSelection: false)
         selectedJobIDs = Set(selection.map { jobs[$0].id }); updatingQueue = false
-        if let job = jobs.first(where: { $0.state == .running }) {
-            progressBar.doubleValue = job.progress?.fraction ?? 0
-            detail.stringValue = job.progress.map { "\($0.completedFiles)/\($0.totalFiles) 个文件 · " + SFTPPath.display($0.currentPath) } ?? "准备中：正在检查目录、文件类型及目标重名…"
+        let progressing = jobs.compactMap(\.progress)
+        let bytes = progressing.reduce(0.0) { $0 + Double($1.completedBytes) }
+        let total = progressing.reduce(0.0) { $0 + Double($1.totalBytes) }
+        let files = progressing.reduce(0) { $0 + $1.completedFiles }
+        let totalFiles = progressing.reduce(0) { $0 + $1.totalFiles }
+        progressBar.doubleValue = total > 0 ? min(1, bytes / total) : (hasActiveJobs ? 0 : (jobs.last?.state == .completed ? 1 : 0))
+        if hasActiveJobs {
+            let now = ProcessInfo.processInfo.systemUptime
+            let speed = jobs.filter { $0.state == .running }.reduce(0.0) {
+                $0 + Double($1.progress?.completedBytes ?? 0) / max(0.1, now - ($1.started ?? now))
+            }
+            let speedBytes = UInt64(min(speed, Double(Int64.max)))
+            let waiting = jobs.filter { $0.state == .waiting }.count
+            let limited = activity.limit < activity.requestedLimit ? "（设置 \(activity.requestedLimit)，通道受限）" : ""
+            detail.stringValue = "正在传输 \(activity.activeFiles)/\(activity.limit)\(limited) · 准备 \(activity.preparing) · 等待 \(waiting) · 总速度 \(SFTPFilePane.bytes(speedBytes))/s · \(files)/\(totalFiles) 个文件"
+            if let index = queue.selectedRowIndexes.first, jobs.indices.contains(index), let progress = jobs[index].progress {
+                detail.stringValue += "\n" + SFTPPath.display(progress.currentPath)
+            }
         } else {
-            progressBar.doubleValue = jobs.last?.state == .completed ? 1 : 0
             detail.stringValue = jobs.last?.detail ?? "就绪 · 重名不覆盖、不合并；目录包含链接或特殊文件时拒绝整项传输。"
         }
         detail.toolTip = detail.stringValue

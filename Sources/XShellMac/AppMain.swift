@@ -9,7 +9,7 @@ struct AppMain {
         if let result = SessionBridgeHelper.runIfRequested() { Darwin.exit(result) }
         // OpenSSH invokes the same signed executable in accessory mode, before catalog/singleton setup.
         if SSHAskPass.isInvocation { Darwin.exit(SSHAskPass.run()) }
-        let application = NSApplication.shared
+        let application = DocklarkApplication.shared
         application.setActivationPolicy(.regular)
         #if DEBUG
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkOfflinePreview") as? Bool == true {

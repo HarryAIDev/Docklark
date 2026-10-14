@@ -107,5 +107,22 @@ final class SFTPProcessTests: XCTestCase {
         let payload = Data([1, 0, 255, 10, 13, 34, 39])
         try child.send(payload); XCTAssertEqual(try child.receive(), payload)
     }
+    func testConcurrentProcessExitDoesNotStrandWorkerRunLoops() {
+        let finished = expectation(description: "all process owners return from close")
+        finished.expectedFulfillmentCount = 10
+        for _ in 0..<10 {
+            DispatchQueue.global().async {
+                do {
+                    let child = try SFTPProcessTransport(executable: URL(fileURLWithPath: "/bin/cat"), arguments: [], cancellation: SFTPCancellation())
+                    let payload = Data([1, 2, 3]); try child.send(payload)
+                    XCTAssertEqual(try child.receive(), payload)
+                    let started = ProcessInfo.processInfo.systemUptime; child.close()
+                    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1.5)
+                } catch { XCTFail("Process owner failed: \(error)") }
+                finished.fulfill()
+            }
+        }
+        wait(for: [finished], timeout: 8)
+    }
 
 }

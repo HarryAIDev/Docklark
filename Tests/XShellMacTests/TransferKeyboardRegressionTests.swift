@@ -65,6 +65,58 @@ final class TransferKeyboardRegressionTests: XCTestCase {
             XCTAssertEqual(sink.bytes, Array(expected.utf8), "code=\(code)")
         }
     }
+    func testApplicationRoutesInsertAndHelpBeforeDefaultDispatchExactlyOnce() {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        for scalar in [NSInsertFunctionKey, NSHelpFunctionKey] {
+            sink.bytes = []
+            let press = function(scalar, code: 114, flags: [.help, .numericPad, .function])
+            XCTAssertTrue(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+            XCTAssertTrue(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+            XCTAssertEqual(sink.bytes, Array("\u{1b}[2~".utf8))
+            XCTAssertTrue(DocklarkApplication.routeTerminalInsert(function(scalar, code: 114, type: .keyUp), window: window, isKeyWindow: true))
+        }
+        sink.bytes = []
+        let flags = key("", code: 114, flags: .help, type: .flagsChanged)
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(flags, window: window, isKeyWindow: true))
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(key("", code: 114, type: .flagsChanged), window: window, isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("\u{1b}[2~".utf8))
+        XCTAssertTrue(terminal.navigationKeyPresses.isEmpty)
+    }
+    func testApplicationInsertRespectsFocusIMECommandAndModifiedInsert() {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        let press = function(NSHelpFunctionKey, code: 114, flags: [.help, .function])
+        XCTAssertFalse(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: false))
+        XCTAssertFalse(DocklarkApplication.routeTerminalInsert(function(NSHelpFunctionKey, code: 114, flags: [.command, .help]), window: window, isKeyWindow: true))
+        terminal.setMarkedText("中", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+        terminal.unmarkText()
+        let editor = NSTextView(frame: .zero); terminal.addSubview(editor); window.makeFirstResponder(editor)
+        XCTAssertFalse(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+        XCTAssertTrue(sink.bytes.isEmpty); window.makeFirstResponder(terminal)
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(function(NSInsertFunctionKey, code: 114, flags: [.control, .help]), window: window, isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("\u{1b}[2;5~".utf8))
+    }
+    func testInsertReleaseStaysWithOriginalTerminalAndDiscardsStaleGeneration() async throws {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        let other = DocklarkTerminalView(frame: .zero), otherSink = RegressionInputSink()
+        terminal.addSubview(other); other.terminalDelegate = otherSink
+        terminal.feed(text: "\u{1b}[>3u"); try await Task.sleep(for: .milliseconds(80))
+        var generation = UUID(); terminal.inputTargetToken = { generation }
+        let press = function(NSHelpFunctionKey, code: 114, flags: [.help, .function])
+        let release = function(NSHelpFunctionKey, code: 114, type: .keyUp)
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+        let pressedCount = sink.bytes.count; window.makeFirstResponder(other)
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(release, window: window, isKeyWindow: true))
+        // SwiftTerm clears its reported-key set on blur. The host must consume
+        // this release without delivering it to the newly focused terminal.
+        XCTAssertEqual(sink.bytes.count, pressedCount); XCTAssertTrue(otherSink.bytes.isEmpty)
+        XCTAssertTrue(terminal.navigationKeyPresses.isEmpty)
+        window.makeFirstResponder(terminal); sink.bytes = []
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(press, window: window, isKeyWindow: true))
+        let before = sink.bytes; generation = UUID()
+        XCTAssertTrue(DocklarkApplication.routeTerminalInsert(release, window: window, isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, before); XCTAssertTrue(terminal.navigationKeyPresses.isEmpty)
+    }
     func testModifiedNavigationKeepsModifiersInsteadOfBecomingKeypad() async throws {
         let (terminal, sink, window) = setupTerminal(); defer { window.close() }
         terminal.feed(text: "\u{1b}[?1h\u{1b}="); try await Task.sleep(for: .milliseconds(80))

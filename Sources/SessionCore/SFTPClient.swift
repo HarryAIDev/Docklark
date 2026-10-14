@@ -3,13 +3,13 @@ import Foundation
 /// One SFTP v3 channel, confined to the worker that creates it. SSH authentication,
 /// encryption and host-key checks remain the responsibility of the existing OpenSSH master.
 public final class SFTPClient {
-    private let transport: any SFTPTransport
+    let transport: any SFTPTransport
     let cancellation: SFTPCancellation
-    private var requestID: UInt32 = 0
+    var requestID: UInt32 = 0
     private let diagnosticID = UUID().uuidString
-    private var closed = false
-    private var readBytes: UInt64 = 0
-    private var writtenBytes: UInt64 = 0
+    private(set) var closed = false
+    var readBytes: UInt64 = 0
+    var writtenBytes: UInt64 = 0
 
     public convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
         try self.init(transport: SFTPProcessTransport(endpoint: endpoint, cancellation: cancellation), cancellation: cancellation)
@@ -82,11 +82,15 @@ public final class SFTPClient {
         }
     }
     private func performRequest(_ type: UInt8, _ body: Data, expecting expected: UInt8) throws -> SFTPReader {
+        guard !closed else { throw SFTPError.cancelled }
         try cancellation.check(); requestID &+= 1
         try transport.send(Data([type]) + SFTPWire.uint32(requestID) + body)
-        var reader = SFTPReader(try transport.receive())
+        return try response(transport.receive(), id: requestID, expecting: expected)
+    }
+    func response(_ packet: Data, id: UInt32, expecting expected: UInt8) throws -> SFTPReader {
+        var reader = SFTPReader(packet)
         let responseType = try reader.byte()
-        guard try reader.uint32() == requestID else { throw SFTPError.invalidPacket }
+        guard try reader.uint32() == id else { throw SFTPError.invalidPacket }
         if responseType == 101 {
             let code = try reader.uint32()
             let message = String(decoding: try reader.data(), as: UTF8.self)

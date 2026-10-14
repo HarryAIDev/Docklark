@@ -139,6 +139,30 @@ final class TerminalLifecycleTests: XCTestCase {
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
     }
+    func testRealVimInsertViaApplicationRoutingInLocalAndLoopbackSSH() async throws {
+        for remote in [false, true] {
+            let f = try fixture(); try await f.local()
+            if remote {
+                let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+                f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+            }
+            let file = f.directory.appendingPathComponent("insert.txt")
+            try "before\n".write(to: file, atomically: true, encoding: .utf8)
+            f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
+            try await f.wait { f.output.contains("before") }
+            try await Task.sleep(for: .milliseconds(120))
+            let text = String(UnicodeScalar(NSHelpFunctionKey)!)
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.help, .numericPad, .function],
+                    timestamp: 0, windowNumber: f.window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: 114))
+                XCTAssertTrue(DocklarkApplication.routeTerminalInsert(event, window: f.window, isKeyWindow: true))
+            }
+            f.type("NEW\u{1b}:wq\r")
+            try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "NEWbefore\n" }
+            f.session.close(); try await f.wait { f.session.state == .closed }
+        }
+    }
     func testFailedProfileFallsBackThenManualSSHTracksTargetAndReconnects() async throws {
         let f = try fixture(), id = f.session.id, terminal = f.session.terminal
         var finished = 0; f.session.onFinished = { finished += 1 }

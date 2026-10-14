@@ -9,6 +9,20 @@ protocol SFTPTransport: AnyObject {
     func send(_ payload: Data) throws
     func receive() throws -> Data
     func close()
+    var operationTimeout: TimeInterval { get }
+    func pipeline(nextRequest: () throws -> Data?, onResponse: (Data) throws -> Void,
+                  isComplete: () -> Bool) throws
+}
+
+extension SFTPTransport {
+    var operationTimeout: TimeInterval { 20 }
+    func pipeline(nextRequest: () throws -> Data?, onResponse: (Data) throws -> Void,
+                  isComplete: () -> Bool) throws {
+        while !isComplete() {
+            while let request = try nextRequest() { try send(request) }
+            if !isComplete() { try onResponse(receive()) }
+        }
+    }
 }
 
 func sftpCloseDescriptor(_ fd: Int32) {
@@ -27,6 +41,7 @@ final class SFTPProcessTransport: SFTPTransport {
     private let output = Pipe()
     private let errors = Pipe()
     private let cancellation: SFTPCancellation
+    private let exitSignal = DispatchSemaphore(value: 0)
     private let timeout: TimeInterval
     private var inputFD: Int32 = -1
     private var errorEOF = false
@@ -69,6 +84,7 @@ final class SFTPProcessTransport: SFTPTransport {
         }
         #endif
         process.executableURL = executable; process.arguments = arguments
+        process.terminationHandler = { [exitSignal] _ in exitSignal.signal() }
         var environment = ProcessInfo.processInfo.environment
         for key in Array(environment.keys) where key.hasPrefix("DOCKLARK_") || key.hasPrefix("SSH_ASKPASS") { environment.removeValue(forKey: key) }
         environment["LC_ALL"] = "C"
@@ -89,6 +105,7 @@ final class SFTPProcessTransport: SFTPTransport {
         }
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    var operationTimeout: TimeInterval { timeout }
     private func check(_ deadline: TimeInterval) throws {
         try cancellation.check()
         guard !closed else { throw SFTPError.cancelled }
@@ -192,6 +209,77 @@ final class SFTPProcessTransport: SFTPTransport {
         guard count > 0, count <= SFTPWire.maximumPacket else { throw SFTPError.invalidPacket }
         return try read(count, deadline: deadline)
     }
+    /// Pump both pipes on the same owner thread. Sending an entire write window before
+    /// draining replies can deadlock when ssh's stdout and stdin both fill up.
+    func pipeline(nextRequest: () throws -> Data?, onResponse: (Data) throws -> Void,
+                  isComplete: () -> Bool) throws {
+        var outgoing: Data?, sent = 0, incoming = Data()
+        var sendDeadline = now + timeout, receiveDeadline = now + timeout
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        do {
+            try check(receiveDeadline)
+            let outputFD = output.fileHandleForReading.fileDescriptor
+            while !isComplete() {
+                try check(receiveDeadline)
+                if outgoing == nil, let payload = try nextRequest() {
+                    outgoing = try SFTPWire.frame(payload); sent = 0; sendDeadline = now + timeout
+                    RuntimeLog.shared.debug("sftp", "pipeline_request", fields: diagnostics.merging(SFTPWireDiagnostics.fields(payload)) { _, new in new })
+                }
+                if outgoing != nil { try check(sendDeadline) }
+                var descriptors = [pollfd(fd: inputFD, events: outgoing == nil ? 0 : Int16(POLLOUT), revents: 0),
+                                   pollfd(fd: outputFD, events: Int16(POLLIN), revents: 0),
+                                   pollfd(fd: errorEOF ? -1 : errors.fileHandleForReading.fileDescriptor,
+                                          events: Int16(POLLIN), revents: 0)]
+                let ready = descriptors.withUnsafeMutableBufferPointer { poll($0.baseAddress, nfds_t($0.count), 100) }
+                if ready < 0 { if errno == EINTR { continue }; throw failure() }
+                if descriptors[2].revents != 0 { drainErrors() }
+                guard descriptors.allSatisfy({ $0.revents & Int16(POLLNVAL) == 0 }) else { throw failure() }
+                // Drain replies before feeding more bytes into ssh.
+                if descriptors[1].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
+                    let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                        #if canImport(Darwin)
+                        Darwin.read(outputFD, raw.baseAddress!, raw.count)
+                        #else
+                        Glibc.read(outputFD, raw.baseAddress!, raw.count)
+                        #endif
+                    }
+                    if count < 0 { if errno != EINTR && errno != EAGAIN { throw failure() } }
+                    else {
+                        guard count > 0 else { drainErrors(); throw failure() }
+                        incoming.append(contentsOf: buffer.prefix(count))
+                        var consumed = 0
+                        while incoming.count - consumed >= 4 {
+                            let start = incoming.startIndex + consumed
+                            let length = incoming[start..<(start + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                            guard length > 0, length <= SFTPWire.maximumPacket else { throw SFTPError.invalidPacket }
+                            guard incoming.count - consumed >= Int(length) + 4 else { break }
+                            let packet = incoming.subdata(in: (start + 4)..<(start + 4 + Int(length)))
+                            consumed += Int(length) + 4
+                            try onResponse(packet); receiveDeadline = now + timeout
+                            RuntimeLog.shared.debug("sftp", "pipeline_response", fields: diagnostics.merging(SFTPWireDiagnostics.fields(packet)) { _, new in new })
+                        }
+                        if consumed > 0 { incoming.removeFirst(consumed) }
+                        guard incoming.count <= SFTPWire.maximumPacket + 4 else { throw SFTPError.limit }
+                    }
+                }
+                if let frame = outgoing, descriptors[0].revents & Int16(POLLOUT | POLLHUP | POLLERR) != 0 {
+                    let count = frame.withUnsafeBytes { raw -> Int in
+                        #if canImport(Darwin)
+                        Darwin.send(inputFD, raw.baseAddress!.advanced(by: sent), raw.count - sent, 0)
+                        #else
+                        Glibc.send(inputFD, raw.baseAddress!.advanced(by: sent), raw.count - sent, Int32(MSG_NOSIGNAL))
+                        #endif
+                    }
+                    if count < 0 { if errno != EINTR && errno != EAGAIN { drainErrors(); throw failure() } }
+                    else {
+                        guard count > 0 else { throw failure() }; sent += count
+                        if sent == frame.count { outgoing = nil }
+                    }
+                }
+            }
+            guard outgoing == nil, incoming.isEmpty else { throw SFTPError.invalidPacket }
+        } catch { recordFailure(error, stage: "pipeline"); throw error }
+    }
     private func recordFailure(_ error: Error, stage: String) {
         guard !reportedFailure || RuntimeLog.shared.isDebugEnabled else { return }; reportedFailure = true
         var fields = diagnostics.merging(RuntimeLog.detailedErrorFields(error)) { _, new in new }
@@ -213,13 +301,20 @@ final class SFTPProcessTransport: SFTPTransport {
         try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
         if process.isRunning {
             process.terminate()
-            for _ in 0..<30 { if !process.isRunning { break }; usleep(10_000) }
-            if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
+            _ = exitSignal.wait(timeout: .now() + 0.3)
+            if process.isRunning {
+                _ = kill(process.processIdentifier, SIGKILL)
+                _ = exitSignal.wait(timeout: .now() + 0.3)
+            }
         }
         if diagnostics["pid"] != nil {
-            RuntimeLog.shared.debug("sftp", "process_reaped", fields: diagnostics.merging([
-                "exit_code": String(process.terminationStatus), "duration_ms": String(Int((now - startedAt) * 1000))]) { _, new in new })
+            // waitUntilExit can strand a background run loop when several mux clients
+            // exit together. Foundation owns reaping; the handler above supplies a
+            // bounded wait without running a second task run loop on the worker.
+            var fields = diagnostics
+            fields["duration_ms"] = String(Int((now - startedAt) * 1000))
+            if !process.isRunning { fields["exit_code"] = String(process.terminationStatus) }
+            RuntimeLog.shared.debug("sftp", process.isRunning ? "process_exit_pending" : "process_reaped", fields: fields)
         }
     }
     deinit { close() }

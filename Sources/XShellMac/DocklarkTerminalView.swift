@@ -202,8 +202,12 @@ final class DocklarkTerminalView: TerminalView {
 @MainActor
 final class DocklarkWindow: NSWindow {
     private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
+    private var navigationPresses: [UInt16: TerminalInterruptPress] = [:]
+    func hasNavigationPress(_ keyCode: UInt16) -> Bool { navigationPresses[keyCode] != nil }
     override func resignKey() {
         interruptPresses.removeAll()
+        for (code, press) in navigationPresses { press.terminal?.navigationKeyPresses.removeValue(forKey: code) }
+        navigationPresses.removeAll()
         super.resignKey()
     }
     override func sendEvent(_ event: NSEvent) {
@@ -228,6 +232,14 @@ final class DocklarkWindow: NSWindow {
     }
     func routeKeyRelease(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
         guard event.type == .keyUp else { return false }
+        if let press = navigationPresses.removeValue(forKey: event.keyCode) {
+            if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+               let terminal = press.terminal, terminal.window === self,
+               terminal.inputTargetToken() == press.generation {
+                _ = terminal.routePhysicalTerminalKey(event)
+            } else { press.terminal?.navigationKeyPresses.removeValue(forKey: event.keyCode) }
+            return true
+        }
         if let press = interruptPresses.removeValue(forKey: event.keyCode) {
             if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
                let terminal = press.terminal, terminal.window === self,
@@ -237,7 +249,8 @@ final class DocklarkWindow: NSWindow {
             }
             return true
         }
-        guard isKeyWindow, let terminal = firstResponder as? DocklarkTerminalView else { return false }
+        guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+              let terminal = firstResponder as? DocklarkTerminalView else { return false }
         return terminal.routePhysicalTerminalKey(event)
     }
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
@@ -262,6 +275,10 @@ final class DocklarkWindow: NSWindow {
             return true
         }
         guard let terminal = firstResponder as? DocklarkTerminalView else { return false }
-        return terminal.handleShortcut(event, fromKeyWindow: isKeyWindow)
+        let handled = terminal.handleShortcut(event, fromKeyWindow: isKeyWindow)
+        if handled, terminal.navigationKeyPresses[event.keyCode] != nil {
+            navigationPresses[event.keyCode] = TerminalInterruptPress(terminal: terminal, generation: terminal.inputTargetToken())
+        }
+        return handled
     }
 }

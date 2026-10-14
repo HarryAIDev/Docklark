@@ -8,16 +8,25 @@ private struct SFTPDragEntry: Codable {
 }
 
 @MainActor
+final class SFTPFileTable: NSTableView {
+    var contextMenu: ((Int) -> NSMenu)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenu?(row(at: convert(event.locationInWindow, from: nil)))
+    }
+}
+
+@MainActor
 final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private static let remoteDrag = NSPasteboard.PasteboardType("com.docklark.sftp.remote-file")
     let remote: Bool
     let dragIdentity: UUID
-    let table = NSTableView()
+    let table = SFTPFileTable(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
     let pathField = NSTextField()
     private let icons = SFTPFileIconProvider()
     private let status = NSTextField(labelWithString: "")
     private var entries: [SFTPEntry] = []
     private var visible: [SFTPEntry] = []
+    private var listingRevision = UUID()
     private var navigationButtons: [NSButton] = []
     private var mutationButtons: [NSButton] = []
     private(set) var directory: String
@@ -52,7 +61,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
         navigationButtons = [up, home, refresh]
         let navigation = NSStackView(views: [up, home, pathField, refresh]); navigation.spacing = 4
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true; scroll.borderType = .bezelBorder; scroll.documentView = table
         table.delegate = self; table.dataSource = self; table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true; table.rowHeight = 25; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -61,6 +71,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
             column.minWidth = id == "name" ? 130 : 60; table.addTableColumn(column)
         }
         table.target = self; table.doubleAction = #selector(openSelection)
+        table.contextMenu = { [weak self] row in self?.makeContextMenu(row: row) ?? NSMenu() }
         table.setAccessibilityLabel(remote ? "远端文件列表" : "本地文件列表")
         table.registerForDraggedTypes(remote ? [.fileURL] : [Self.remoteDrag])
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
@@ -100,6 +111,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         status.stringValue = text; status.toolTip = text
     }
     private func filter() {
+        listingRevision = UUID()
         visible = entries.filter { showsHidden || !$0.name.hasPrefix(".") }.sorted {
             if ($0.attributes.kind == .directory) != ($1.attributes.kind == .directory) { return $0.attributes.kind == .directory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -114,6 +126,40 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         if busy { status.stringValue = "正在读取目录…" }
     }
     private func navigate(_ path: String) { guard available, !busy else { return }; onNavigate?(path) }
+    func makeContextMenu(row: Int) -> NSMenu {
+        if visible.indices.contains(row) {
+            if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        } else { table.deselectAll(nil) }
+        let selected = selectedEntries, directory = self.directory, revision = listingRevision
+        let menu = NSMenu(); menu.autoenablesItems = false
+        func item(_ title: String, enabled: Bool, mutation: Bool = false, action: @escaping (SFTPFilePane) -> Void) {
+            let entry = ActionMenuItem(title) { [weak self] in
+                guard let self, self.available, !self.busy, self.directory == directory,
+                      self.listingRevision == revision, !mutation || self.mayMutate else { return }
+                action(self)
+            }
+            entry.isEnabled = available && !busy && enabled && (!mutation || mayMutate)
+            menu.addItem(entry)
+        }
+        let transferable = !selected.isEmpty && selected.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
+        item(remote ? "下载所选" : "上传所选", enabled: transferable) { $0.onTransfer?(selected) }
+        item("进入文件夹", enabled: selected.count == 1 && selected.first?.attributes.kind == .directory) { pane in
+            guard let entry = selected.first, let path = try? SFTPPath.join(directory, entry.name) else { return }
+            pane.navigate(path)
+        }
+        item("复制完整路径", enabled: !selected.isEmpty) { _ in
+            let paths = selected.compactMap { try? SFTPPath.join(directory, $0.name) }
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        }
+        menu.addItem(.separator())
+        item("刷新", enabled: true) { $0.navigate(directory) }
+        item("新建文件夹", enabled: true, mutation: true) { $0.onCreateDirectory?() }
+        item("重命名", enabled: selected.count == 1, mutation: true) { pane in
+            if let entry = selected.first { pane.onRename?(entry) }
+        }
+        item("删除…", enabled: !selected.isEmpty, mutation: true) { $0.onDelete?(selected) }
+        return menu
+    }
     @objc private func go() { navigate(pathField.stringValue) }
     @objc private func openSelection() {
         guard available, !busy, table.clickedRow >= 0, visible.indices.contains(table.clickedRow) else { return }

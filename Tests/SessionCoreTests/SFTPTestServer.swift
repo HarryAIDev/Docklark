@@ -10,13 +10,25 @@ final class SFTPTestServer: SFTPTransport {
         var attributes: SFTPAttributes { .init(size: UInt64(data.count), permissions: mode, modified: modified) }
     }
     struct Handle { let path: String; var listed = false }
-    var nodes: [String: Node] = ["/": Node(mode: 0o40700), "/home": Node(mode: 0o40700)]
+    final class Store: @unchecked Sendable {
+        let lock = NSRecursiveLock()
+        var nodes: [String: Node] = ["/": Node(mode: 0o40700), "/home": Node(mode: 0o40700)]
+    }
+    let store: Store
+    init(store: Store = Store()) { self.store = store }
+    var nodes: [String: Node] {
+        get { store.lock.withLock { store.nodes } }
+        set { store.lock.withLock { store.nodes = newValue } }
+    }
     var handles: [String: Handle] = [:]
     var nextHandle = 0
-    var queued = Data()
+    private var replies: [Data] = []
+    var reverseReplies = false
+    private(set) var maximumOutstanding = 0
     var closed = false
     var types: [UInt8] = []
     var shortRead = false
+    var shortReadSize = 7
     var transform: ((Data) -> Data)?
     var before: ((UInt8) throws -> Void)?
     var lastOffset: UInt64?
@@ -27,7 +39,10 @@ final class SFTPTestServer: SFTPTransport {
     static func attributes(_ node: Node) -> Data {
         SFTPWire.uint32(13) + SFTPWire.uint64(UInt64(node.data.count)) + SFTPWire.uint32(node.mode) + SFTPWire.uint32(1) + SFTPWire.uint32(node.modified)
     }
-    private func packet(_ type: UInt8, _ id: UInt32, _ data: Data) { queued = Data([type]) + SFTPWire.uint32(id) + data }
+    private func packet(_ type: UInt8, _ id: UInt32, _ data: Data) {
+        replies.append(Data([type]) + SFTPWire.uint32(id) + data)
+        maximumOutstanding = max(maximumOutstanding, replies.count)
+    }
     private func status(_ id: UInt32, _ code: UInt32) { packet(101, id, SFTPWire.uint32(code) + SFTPWire.string("test status") + SFTPWire.string("")) }
     private func name(_ path: String, _ id: UInt32) {
         packet(104, id, SFTPWire.uint32(1) + SFTPWire.string(path) + SFTPWire.string("ignored long name") + Self.attributes(nodes[path] ?? Node()))
@@ -39,7 +54,8 @@ final class SFTPTestServer: SFTPTransport {
     func send(_ payload: Data) throws {
         var reader = SFTPReader(payload); let type = try reader.byte(); types.append(type)
         try before?(type)
-        if type == 1 { _ = try reader.uint32(); queued = Data([2]) + SFTPWire.uint32(3); return }
+        store.lock.lock(); defer { store.lock.unlock() }
+        if type == 1 { _ = try reader.uint32(); replies.append(Data([2]) + SFTPWire.uint32(3)); return }
         let id = try reader.uint32()
         switch type {
         case 16:
@@ -78,7 +94,7 @@ final class SFTPTestServer: SFTPTransport {
             let token = try reader.string(), offset = try reader.uint64(), count = try reader.uint32(); lastOffset = offset
             guard let handle = handles[token], let data = nodes[handle.path]?.data else { status(id, 4); return }
             guard offset < UInt64(data.count) else { status(id, 1); return }
-            let length = min(Int(count), shortRead ? 7 : Int(count), data.count - Int(offset))
+            let length = min(Int(count), shortRead ? shortReadSize : Int(count), data.count - Int(offset))
             packet(103, id, SFTPWire.string(data.subdata(in: Int(offset)..<(Int(offset) + length))))
         case 6:
             let token = try reader.string(), offset = try reader.uint64(), bytes = try reader.data()
@@ -101,6 +117,10 @@ final class SFTPTestServer: SFTPTransport {
         default: status(id, 8)
         }
     }
-    func receive() throws -> Data { transform?(queued) ?? queued }
+    func receive() throws -> Data {
+        guard !replies.isEmpty else { throw SFTPError.invalidPacket }
+        let reply = reverseReplies ? replies.removeLast() : replies.removeFirst()
+        return transform?(reply) ?? reply
+    }
     func close() { closed = true }
 }

@@ -21,6 +21,8 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [SessionWindowController] = []
     private let appearance = AppearanceSettings()
     private var transfers: [TransferWindowController] = []
+    private let sftpSession = OfflineSFTPSession()
+    private var sftpBrowser: SFTPBrowserWindowController?
     init(store: CatalogStore) { self.store = store }
     func applicationDidFinishLaunching(_ notification: Notification) {
         TerminalColorSettings.shared.configure(store: store)
@@ -37,6 +39,10 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         }
         appMenu.addItem(withTitle: "退出离线预览", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = menu; appearance.apply(.dark)
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkSFTPPreview") as? Bool == true {
+            let browser = SFTPBrowserWindowController(session: sftpSession)
+            sftpBrowser = browser; browser.showOfflinePreview(); NSApp.activate(ignoringOtherApps: true); return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkHomePreview") as? Bool == true {
             appearance.apply(.light)
             for (index, name) in ["开发服务器", "JumpServer 堡垒机", "日志中心", "测试环境", "编译机", "运维入口", "数据库", "文件服务", "监控平台", "备用连接"].enumerated() {
@@ -86,5 +92,14 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         return window
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@MainActor
+private final class OfflineSFTPSession: SFTPBrowserSession {
+    let id = UUID(), inputGeneration = UUID()
+    let canOpenSFTP = false
+    let endpointLabel = "离线界面预览"
+    let sftpEndpoint: SFTPEndpoint? = nil
+    let auxiliaryUnavailableReason: String? = "离线界面预览"
 }
 #endif

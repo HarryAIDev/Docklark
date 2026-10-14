@@ -1,12 +1,20 @@
 import AppKit
 import SessionCore
 
-/// A compact native strip, using semantic colours and an overflow scroller rather
-/// than wrapping the footer or clipping its settings in narrow split panes.
+/// One fixed-height connection and resource strip. Secondary metrics stay in a
+/// detail popover so narrow panes retain CPU, memory and their settings controls.
 @MainActor
 final class ResourceMonitorBar: NSView {
-    let metrics = HorizontalBar(height: 30, overlayScrolling: true)
-    let stateField = label("资源", small: true)
+    let metrics = NSStackView()
+    let connectionField = label("未连接", small: true)
+    let connectionStateField = label("", small: true)
+    let detailsButton = NSButton(title: "详情", target: nil, action: nil)
+    private let detailsPopover = NSPopover()
+    private let detailsField = NSTextField(wrappingLabelWithString: "")
+    private var connectionStatus = "未连接"
+    private var dimensions: String?
+    private var connectionState = TerminalSessionState.idle
+    let stateField = label("○", small: true)
     let cpuField = label("CPU —", small: true)
     let memoryField = label("内存 —", small: true)
     let swapField = label("Swap —", small: true)
@@ -34,21 +42,82 @@ final class ResourceMonitorBar: NSView {
         for field in [cpuField, memoryField, swapField, loadField, uptimeField] {
             field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         }
-        metrics.row.spacing = 14
-        metrics.replace([stateField, cpuField, memoryField, swapField, loadField, uptimeField, sourceField])
-        for child in [metrics, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
+        detailsButton.bezelStyle = .rounded; detailsButton.controlSize = .small
+        detailsButton.font = .systemFont(ofSize: 11)
+        detailsButton.target = self; detailsButton.action = #selector(showDetails)
+        detailsButton.setAccessibilityLabel("连接与资源详情")
+        for button in [settingsButton, detailsButton] {
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        connectionField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        connectionField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        connectionField.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+        for field in [stateField, cpuField, memoryField, connectionStateField] {
+            field.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        metrics.orientation = .horizontal; metrics.alignment = .centerY; metrics.spacing = 8
+        metrics.distribution = .fill; metrics.detachesHiddenViews = true
+        for field in [stateField, connectionField, connectionStateField, cpuField, memoryField, spacer] { metrics.addArrangedSubview(field) }
+        for child in [metrics, detailsButton, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
         NSLayoutConstraint.activate([
-            metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             metrics.topAnchor.constraint(equalTo: topAnchor), metrics.bottomAnchor.constraint(equalTo: bottomAnchor),
-            metrics.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -6),
+            metrics.trailingAnchor.constraint(equalTo: detailsButton.leadingAnchor, constant: -6),
+            detailsButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4),
+            detailsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             settingsButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             settingsButton.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
+        let controller = NSViewController(); controller.view = NSView()
+        detailsField.font = .systemFont(ofSize: 12); detailsField.isSelectable = true
+        pin(detailsField, to: controller.view, inset: 14)
+        detailsField.widthAnchor.constraint(equalToConstant: 390).isActive = true
+        detailsPopover.contentViewController = controller; detailsPopover.behavior = .transient
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)),
                                                name: ResourceMonitorPreferences.changed, object: nil)
         update(ResourceMonitorPresentation(), endpoint: nil); updateBackground()
     }
     required init?(coder: NSCoder) { fatalError("Use init(preferences:)") }
+    override func layout() {
+        let hideState = bounds.width < 680
+        if connectionStateField.isHidden != hideState { connectionStateField.isHidden = hideState }
+        super.layout()
+    }
+    func updateConnection(endpoint: String?, status: String, state: TerminalSessionState, dimensions: String?) {
+        self.endpoint = endpoint; connectionStatus = status; self.dimensions = dimensions; connectionState = state
+        connectionField.stringValue = endpoint ?? "未连接"
+        connectionStateField.stringValue = state == .connected ? "已连接" : String(status.split(separator: "；").first ?? "").prefix(16).description
+        stateField.stringValue = state.indicator
+        stateField.textColor = state == .connected ? .systemGreen : (state == .connecting ? .systemOrange : .secondaryLabelColor)
+        connectionField.toolTip = "\(endpoint ?? "未连接")\n\(status)" + (dimensions.map { "\n终端尺寸：\($0)" } ?? "")
+        updateDetails()
+    }
+    private(set) var detailsText = ""
+    private func updateDetails() {
+        detailsText = "连接：\(endpoint ?? "未连接")\n状态：\(connectionStatus)" +
+            (dimensions.map { "\n终端尺寸：\($0)" } ?? "") + "\n\n" +
+            [cpuField.stringValue, memoryField.stringValue, swapField.stringValue, loadField.stringValue,
+             uptimeField.stringValue, sourceField.stringValue, lastPresentation.message].joined(separator: "\n") +
+            "\n\n指标来自 SSH 登录入口，不跟随终端内嵌套 ssh、sudo 或堡垒机菜单。" +
+            (lastPresentation.isStale ? "\n资源数据已过期。" : "")
+        detailsField.stringValue = detailsText
+        detailsField.toolTip = [cpuField.toolTip, memoryField.toolTip, swapField.toolTip, loadField.toolTip, uptimeField.toolTip].compactMap { $0 }.joined(separator: "\n\n")
+        detailsButton.toolTip = detailsText
+        setAccessibilityLabel(detailsText)
+        needsLayout = true
+        if detailsPopover.isShown {
+            detailsField.preferredMaxLayoutWidth = 390
+            detailsPopover.contentSize = NSSize(width: 418, height: max(180, detailsField.intrinsicContentSize.height + 28))
+        }
+    }
+    @objc private func showDetails() {
+        if detailsPopover.isShown { detailsPopover.close(); return }
+        detailsField.preferredMaxLayoutWidth = 390
+        detailsPopover.contentSize = NSSize(width: 418, height: max(180, detailsField.intrinsicContentSize.height + 28))
+        detailsPopover.show(relativeTo: detailsButton.bounds, of: detailsButton, preferredEdge: .maxY)
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateBackground() }
     private func updateBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -63,17 +132,15 @@ final class ResourceMonitorBar: NSView {
     }
     func update(_ presentation: ResourceMonitorPresentation, endpoint: String?) {
         lastPresentation = presentation; self.endpoint = endpoint
+        defer { updateDetails() }
         settingsButton.title = preferences.isEnabled ? "监控 · \(preferences.interval)秒 ▾" : "监控 · 已暂停 ▾"
         settingsButton.toolTip = "点击设置刷新间隔（1～3600 秒）、立即刷新或暂停；全部窗口共享并保存。"
-        let fresh = presentation.sample != nil && !presentation.isStale
-        stateField.stringValue = presentation.isStale ? "○ 已过期" : (fresh ? "● 资源" : "○ 资源")
-        stateField.textColor = fresh ? .controlAccentColor : .secondaryLabelColor
         func percent(_ value: Double) -> String { String(format: "%.1f%%", value) }
         func bytes(_ kib: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(kib) * 1024, countStyle: .memory) }
         let timestamp = presentation.updatedAt.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
         let detail = "SSH 入口：\(endpoint ?? "未连接")\n\(presentation.message)\n" +
             (timestamp.map { "上次成功采集：\($0)\n" } ?? "") +
-            "通过独立通道采集 SSH 登录入口；不会跟随堡垒机菜单或终端内嵌套 ssh。窄分屏可横向滚动。"
+            "通过独立通道采集 SSH 登录入口；不会跟随堡垒机菜单或终端内嵌套 ssh。更多指标与连接状态可在详情中查看。"
         toolTip = detail; stateField.toolTip = detail; sourceField.toolTip = detail
         for field in [cpuField, memoryField, swapField, loadField, uptimeField, sourceField] {
             field.textColor = presentation.isStale ? .secondaryLabelColor : .labelColor
@@ -88,8 +155,9 @@ final class ResourceMonitorBar: NSView {
             for field in [cpuField, memoryField, swapField, loadField, uptimeField] { field.toolTip = detail }
             return
         }
-        cpuField.stringValue = "CPU " + (presentation.cpuPercent.map(percent) ?? "采样中")
-        memoryField.stringValue = "内存 " + (sample.memoryIsEstimated ? "≈" : "") + percent(sample.memoryPercent)
+        let stale = presentation.isStale ? "*" : ""
+        cpuField.stringValue = "CPU " + (presentation.cpuPercent.map(percent) ?? "—") + stale
+        memoryField.stringValue = "内存 " + (sample.memoryIsEstimated ? "≈" : "") + percent(sample.memoryPercent) + stale
         swapField.stringValue = "Swap " + (sample.swapPercent.map(percent) ?? "未启用")
         loadField.stringValue = "负载 " + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
         uptimeField.stringValue = "运行 \(sample.uptimeLabel)"

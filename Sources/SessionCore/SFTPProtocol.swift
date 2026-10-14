@@ -51,9 +51,15 @@ public struct SFTPEndpoint: Equatable, Sendable {
 public final class SFTPCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
+    private var parent: SFTPCancellation?
     public init() {}
     public func cancel() { lock.withLock { value = true } }
-    public var isCancelled: Bool { lock.withLock { value } }
+    public var isCancelled: Bool {
+        let state = lock.withLock { (value, parent) }
+        return state.0 || state.1?.isCancelled == true
+    }
+    // Worker-owned tokens follow one job at a time; a job never follows a worker.
+    func follow(_ parent: SFTPCancellation?) { lock.withLock { self.parent = parent } }
     public func check() throws { if isCancelled { throw SFTPError.cancelled } }
 }
 
@@ -114,6 +120,10 @@ public struct SFTPProgress: Sendable {
     public let currentPath: String
     public let completedFiles: Int
     public let totalFiles: Int
+    public init(completedBytes: UInt64, totalBytes: UInt64, currentPath: String, completedFiles: Int, totalFiles: Int) {
+        self.completedBytes = completedBytes; self.totalBytes = totalBytes; self.currentPath = currentPath
+        self.completedFiles = completedFiles; self.totalFiles = totalFiles
+    }
     public var fraction: Double {
         if totalBytes == 0 { return totalFiles == 0 ? 0 : min(1, Double(completedFiles) / Double(totalFiles)) }
         return min(1, Double(completedBytes) / Double(totalBytes))

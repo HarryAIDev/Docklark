@@ -1,6 +1,17 @@
 import Foundation
 
-private struct SFTPTransferItem {
+public enum SFTPTransferRequest: Sendable {
+    case upload(URL, String), download(String, URL)
+    public var diagnosticKind: String { switch self { case .upload: "upload"; case .download: "download" } }
+    public var name: String {
+        switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): String(path.split(separator: "/").last ?? "") }
+    }
+    public var description: String {
+        switch self { case .upload(let source, let target): "上传：\(source.path) → \(target)"; case .download(let source, let target): "下载：\(source) → \(target.path)" }
+    }
+}
+
+struct SFTPTransferItem: Sendable {
     let components: [String]
     let attributes: SFTPAttributes
 }
@@ -21,25 +32,26 @@ private struct SFTPTransferPlan {
         items.append(SFTPTransferItem(components: components, attributes: attributes))
     }
 }
-private final class SFTPProgressReporter {
-    let plan: SFTPTransferPlan
-    let handler: @Sendable (SFTPProgress) -> Void
-    var bytes: UInt64 = 0
-    var files = 0
-    private var lastUpdate: TimeInterval = 0
-    init(plan: SFTPTransferPlan, handler: @escaping @Sendable (SFTPProgress) -> Void) { self.plan = plan; self.handler = handler }
-    func report(_ path: String, force: Bool = false) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard force || now - lastUpdate >= 0.1 else { return }; lastUpdate = now
-        handler(SFTPProgress(completedBytes: bytes, totalBytes: plan.totalBytes, currentPath: path,
-                             completedFiles: files, totalFiles: plan.totalFiles))
+
+/// Immutable after preparation. The shared local root owns an immutable directory
+/// descriptor; workers open their own file handles relative to it with O_NOFOLLOW.
+final class SFTPPreparedTransfer: @unchecked Sendable {
+    let request: SFTPTransferRequest
+    let localParent: SFTPLocalDirectory
+    let remoteBase: String
+    let files: [SFTPTransferItem]
+    let totalBytes: UInt64
+    init(request: SFTPTransferRequest, localParent: SFTPLocalDirectory, remoteBase: String,
+         files: [SFTPTransferItem], totalBytes: UInt64) {
+        self.request = request; self.localParent = localParent; self.remoteBase = remoteBase
+        self.files = files; self.totalBytes = totalBytes
+    }
+    func path(_ item: SFTPTransferItem) throws -> String {
+        try item.components.reduce(remoteBase) { try SFTPPath.join($0, $1) }
     }
 }
 
 extension SFTPClient {
-    private func remotePath(_ base: String, _ components: [String]) throws -> String {
-        try components.reduce(base) { try SFTPPath.join($0, $1) }
-    }
     private func localPlan(parent: SFTPLocalDirectory, name: String) throws -> SFTPTransferPlan {
         var plan = SFTPTransferPlan()
         func visit(_ directory: SFTPLocalDirectory, _ name: String, _ components: [String]) throws {
@@ -70,94 +82,104 @@ extension SFTPClient {
         try visit(path, [name]); return plan
     }
 
-    /// Stream ordinary files and directory trees. Existing targets are never merged or overwritten.
-    /// Unsupported entries fail preflight before writing; bounds keep recursion and memory finite.
-    public func upload(_ source: URL, to remoteDirectory: String,
-                       progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
+    func prepare(_ request: SFTPTransferRequest) throws -> SFTPPreparedTransfer {
         try cancellation.check()
-        guard source.isFileURL else { throw SFTPError.invalidPath }
-        let name = source.lastPathComponent; try SFTPPath.validateName(name)
-        let parent = try SFTPLocalDirectory(url: source.deletingLastPathComponent())
-        let destination = try realPath(remoteDirectory)
-        try requireAbsent(SFTPPath.join(destination, name))
-        let plan = try localPlan(parent: parent, name: name)
-        let reporter = SFTPProgressReporter(plan: plan, handler: progress)
-        reporter.report(source.path, force: true)
-        for item in plan.items {
+        let parent: SFTPLocalDirectory, remoteBase: String, plan: SFTPTransferPlan
+        switch request {
+        case .upload(let source, let destination):
+            guard source.isFileURL else { throw SFTPError.invalidPath }
+            let name = source.lastPathComponent; try SFTPPath.validateName(name)
+            parent = try SFTPLocalDirectory(url: source.deletingLastPathComponent())
+            remoteBase = try realPath(destination)
+            try requireAbsent(SFTPPath.join(remoteBase, name))
+            plan = try localPlan(parent: parent, name: name)
+        case .download(let source, let destination):
+            try SFTPPath.validate(source)
+            guard source.hasPrefix("/"), let component = source.split(separator: "/").last else { throw SFTPError.invalidPath }
+            let name = String(component); try SFTPPath.validateName(name)
+            parent = try SFTPLocalDirectory(url: destination); try parent.requireAbsent(name)
+            remoteBase = SFTPPath.parent(source); plan = try remotePlan(source, name: name)
+        }
+        // Preflight the WHOLE tree before the first destination write.
+        for item in plan.items where item.attributes.kind == .directory {
             try cancellation.check()
-            let path = try remotePath(destination, item.components)
-            if item.attributes.kind == .directory { try makeDirectory(path); continue }
-            let directory = try parent.walk(Array(item.components.dropLast()))
-            let local = try directory.openFile(item.components.last!)
+            switch request {
+            case .upload:
+                try makeDirectory(item.components.reduce(remoteBase) { try SFTPPath.join($0, $1) })
+            case .download:
+                let directory = try parent.walk(Array(item.components.dropLast()))
+                _ = try directory.makeDirectory(item.components.last!)
+            }
+        }
+        return SFTPPreparedTransfer(request: request, localParent: parent, remoteBase: remoteBase,
+                                    files: plan.items.filter { $0.attributes.kind == .file }, totalBytes: plan.totalBytes)
+    }
+
+    func transfer(_ item: SFTPTransferItem, in plan: SFTPPreparedTransfer,
+                  progress: (UInt64) -> Void) throws {
+        try cancellation.check()
+        let path = try plan.path(item)
+        let directory = try plan.localParent.walk(Array(item.components.dropLast()))
+        let name = item.components.last!
+        switch plan.request {
+        case .upload:
+            let local = try directory.openFile(name)
             guard local.size == item.attributes.size else { throw SFTPError.changedFile(SFTPPath.display(path)) }
-            let remoteParent = try remotePath(destination, Array(item.components.dropLast()))
-            let temporary = try SFTPPath.join(remoteParent, ".docklark-\(UUID().uuidString).part")
-            var handle: Data?
-            var created = false
+            let temporary = try SFTPPath.join(SFTPPath.parent(path), ".docklark-\(UUID().uuidString).part")
+            var handle: Data?, created = false
             do {
-                try requireAbsent(path)
-                handle = try createFile(temporary); created = true
-                var offset: UInt64 = 0
-                while offset < local.size {
-                    try cancellation.check()
-                    let count = Int(min(UInt64(SFTPWire.blockSize), local.size - offset))
-                    let data = try local.read(offset: offset, count: count)
-                    try write(handle!, offset: offset, data: data)
-                    offset += UInt64(data.count); reporter.bytes += UInt64(data.count); reporter.report(path)
-                }
+                try requireAbsent(path); handle = try createFile(temporary); created = true
+                try uploadContents(local, handle: handle!, progress: progress)
                 try local.checkUnchanged()
                 let current = handle!; handle = nil; try closeHandle(current)
                 try cancellation.check(); try rename(temporary, to: path)
-                reporter.files += 1; reporter.report(path, force: true)
             } catch {
                 if let handle { try? closeHandle(handle) }
-                // A cancelled/dead channel may leave this uniquely named staging file remotely.
-                // Do not open another connection, delete final paths, or pretend cleanup succeeded.
                 if created { try? remove(temporary, isDirectory: false) }
                 throw error
             }
-        }
-    }
-    public func download(_ source: String, to localDirectory: URL,
-                         progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
-        try cancellation.check(); try SFTPPath.validate(source)
-        guard source.hasPrefix("/"), let component = source.split(separator: "/").last else { throw SFTPError.invalidPath }
-        let name = String(component); try SFTPPath.validateName(name)
-        let parent = try SFTPLocalDirectory(url: localDirectory)
-        try parent.requireAbsent(name)
-        let plan = try remotePlan(source, name: name)
-        let sourceParent = SFTPPath.parent(source)
-        let reporter = SFTPProgressReporter(plan: plan, handler: progress)
-        reporter.report(source, force: true)
-        for item in plan.items {
-            try cancellation.check()
-            let directory = try parent.walk(Array(item.components.dropLast()))
-            let name = item.components.last!
-            if item.attributes.kind == .directory { _ = try directory.makeDirectory(name); continue }
-            let path = try remotePath(sourceParent, item.components)
-            // Re-check both pathname and opened handle: do not intentionally follow a link.
+        case .download:
             guard try attributes(path).kind == .file else { throw SFTPError.unsupportedFile(SFTPPath.display(path)) }
             let handle = try openRead(path)
-            var closed = false
-            defer { if !closed { try? closeHandle(handle) } }
+            var didClose = false
+            defer { if !didClose { try? closeHandle(handle) } }
             let before = try attributes(handle: handle)
             guard before.kind == .file, let size = before.size, size == item.attributes.size else {
                 throw SFTPError.changedFile(SFTPPath.display(path))
             }
             let local = try SFTPLocalDownload(directory: directory, name: name)
-            var offset: UInt64 = 0
-            while offset < size {
-                let count = Int(min(UInt64(SFTPWire.blockSize), size - offset))
-                let data: Data
-                do { data = try read(handle, offset: offset, count: count) }
-                catch SFTPError.remote(1, _) { throw SFTPError.changedFile(SFTPPath.display(path)) }
-                try local.write(data)
-                offset += UInt64(data.count); reporter.bytes += UInt64(data.count); reporter.report(path)
-            }
+            do { try downloadContents(handle, size: size, local: local, progress: progress) }
+            catch SFTPError.remote(1, _) { throw SFTPError.changedFile(SFTPPath.display(path)) }
             guard try attributes(handle: handle) == before else { throw SFTPError.changedFile(SFTPPath.display(path)) }
-            closed = true; try closeHandle(handle)
+            didClose = true; try closeHandle(handle)
             try cancellation.check(); try local.finish()
-            reporter.files += 1; reporter.report(path, force: true)
         }
+    }
+
+    private func transferSerially(_ request: SFTPTransferRequest,
+                                  progress: @escaping @Sendable (SFTPProgress) -> Void) throws {
+        let plan = try prepare(request)
+        var bytes: UInt64 = 0, files = 0
+        var lastUpdate: TimeInterval = 0
+        func report(_ path: String, force: Bool = false) {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard force || now - lastUpdate >= 0.1 else { return }; lastUpdate = now
+            progress(SFTPProgress(completedBytes: bytes, totalBytes: plan.totalBytes, currentPath: path,
+                                  completedFiles: files, totalFiles: plan.files.count))
+        }
+        report(request.description, force: true)
+        for item in plan.files {
+            let path = try plan.path(item)
+            try transfer(item, in: plan) { count in bytes += count; report(path) }
+            files += 1; report(path, force: true)
+        }
+    }
+    public func upload(_ source: URL, to remoteDirectory: String,
+                       progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
+        try transferSerially(.upload(source, remoteDirectory), progress: progress)
+    }
+    public func download(_ source: String, to localDirectory: URL,
+                         progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
+        try transferSerially(.download(source, localDirectory), progress: progress)
     }
 }
