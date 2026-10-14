@@ -38,7 +38,8 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
             [.command(.newWindow), .command(.closeWindow), .separator,
              .command(.minimize), .command(.zoom), .command(.bringAllToFront), .submenu(.workspaces)]
         case .help:
-            [.command(.help), .command(.website), .command(.reportIssue), .separator, .command(.about)]
+            [.command(.help), .command(.website), .command(.reportIssue), .separator,
+             .command(.openLogs), .command(.exportLogs), .separator, .command(.about)]
         }
     }
 }
@@ -79,7 +80,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     case commands, configurationFolder
     case newTab, closeTab, renameTab, previousTab, nextTab, splitRight, splitBottom, detachTab
     case newWindow, closeWindow, minimize, zoom, bringAllToFront
-    case help, website, reportIssue, about
+    case help, website, reportIssue, openLogs, exportLogs, about
 
     public var title: String {
         switch self {
@@ -123,6 +124,8 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .help: "功能范围与操作说明"
         case .website: "访问 Docklark 官网"
         case .reportIssue: "反馈问题（GitHub）"
+        case .openLogs: "打开日志目录"
+        case .exportLogs: "导出诊断日志…"
         case .about: "关于 Docklark"
         }
     }

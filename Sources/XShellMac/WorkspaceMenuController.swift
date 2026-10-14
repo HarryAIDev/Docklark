@@ -195,7 +195,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let workspace = workspace(for: binding.scope)
         let session = workspace?.selected
         switch command {
-        case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .about, .opacity, .bringAllToFront:
+        case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .openLogs, .exportLogs, .about, .opacity, .bringAllToFront:
             return true
         case .closeTab:
             item.title = workspace == nil ? "关闭当前窗口" : binding.command.title
@@ -244,11 +244,15 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         guard let binding = item.representedObject as? WorkspaceCommandBinding, validateMenuItem(item) else { return }
         let workspace = workspace(for: binding.scope)
         let session = workspace?.selected
+        RuntimeLog.shared.record(.info, "ui", "menu_action", fields: ["action": binding.command.rawValue,
+            "tab": session?.id.uuidString ?? "none"])
         switch binding.command {
         case .newWindow: newWindow()
         case .connections: manageConnections()
         case .commands: manageCommands()
         case .help: showHelp()
+        case .openLogs: RuntimeDiagnostics.shared.openDirectory()
+        case .exportLogs: RuntimeDiagnostics.shared.exportLogs()
         case .about: showAbout()
         case .website: NSWorkspace.shared.open(AppIdentity.website)
         case .reportIssue: NSWorkspace.shared.open(URL(string: "https://github.com/13361663234/xshell_for_mac/issues")!)

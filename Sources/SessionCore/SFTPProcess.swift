@@ -32,14 +32,22 @@ final class SFTPProcessTransport: SFTPTransport {
     private var errorEOF = false
     private var errorBytes = Data()
     private var closed = false
+    private var reportedFailure = false
+    private var diagnostics = ["job": UUID().uuidString]
+    private let startedAt = ProcessInfo.processInfo.systemUptime
 
     convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
+        try cancellation.check()
+        try SSHControlSocket.requireReady(endpoint.socketPath, category: "sftp")
         try self.init(executable: URL(fileURLWithPath: "/usr/bin/ssh"), arguments: endpoint.arguments,
-                      cancellation: cancellation)
+                      cancellation: cancellation,
+                      diagnosticFields: ["generation": endpoint.generation.uuidString, "socket_path": endpoint.socketPath])
     }
     // Internal injection for deterministic pipe/timeout tests; the application always uses /usr/bin/ssh.
-    init(executable: URL, arguments: [String], cancellation: SFTPCancellation, timeout: TimeInterval = 20) throws {
+    init(executable: URL, arguments: [String], cancellation: SFTPCancellation, timeout: TimeInterval = 20,
+         diagnosticFields: [String: String] = [:]) throws {
         self.cancellation = cancellation; self.timeout = max(0.1, min(timeout, 60))
+        diagnostics.merge(diagnosticFields) { _, new in new }
         try cancellation.check()
         var sockets: [Int32] = [-1, -1]
         #if canImport(Darwin)
@@ -66,12 +74,15 @@ final class SFTPProcessTransport: SFTPTransport {
         process.standardInput = childInput; process.standardOutput = output; process.standardError = errors
         do {
             try process.run()
+            diagnostics["pid"] = String(process.processIdentifier)
+            RuntimeLog.shared.record(.info, "sftp", "process_started", fields: diagnostics)
             try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
             for fd in [inputFD, output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor] {
                 let flags = fcntl(fd, F_GETFL)
                 guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw SFTPError.local("无法设置传输通道") }
             }
         } catch {
+            recordFailure(error, stage: "launch")
             close(); throw SFTPError.unavailable(SFTPPath.display(error.localizedDescription))
         }
     }
@@ -114,6 +125,11 @@ final class SFTPProcessTransport: SFTPTransport {
         }
     }
     func send(_ payload: Data) throws {
+        diagnostics["request_type"] = String(payload.first ?? 0)
+        do { try sendFrame(payload) }
+        catch { recordFailure(error, stage: "send"); throw error }
+    }
+    private func sendFrame(_ payload: Data) throws {
         let framed = try SFTPWire.frame(payload), deadline = now + timeout
         var offset = 0
         while offset < framed.count {
@@ -152,14 +168,29 @@ final class SFTPProcessTransport: SFTPTransport {
         return result
     }
     func receive() throws -> Data {
+        do { return try receiveFrame() }
+        catch { recordFailure(error, stage: "receive"); throw error }
+    }
+    private func receiveFrame() throws -> Data {
         let deadline = now + timeout
         var header = SFTPReader(try read(4, deadline: deadline))
         let count = Int(try header.uint32())
         guard count > 0, count <= SFTPWire.maximumPacket else { throw SFTPError.invalidPacket }
         return try read(count, deadline: deadline)
     }
+    private func recordFailure(_ error: Error, stage: String) {
+        guard !reportedFailure else { return }; reportedFailure = true
+        var fields = diagnostics.merging(RuntimeLog.errorFields(error)) { _, new in new }
+        fields["stage"] = stage
+        fields["ssh_diagnostic"] = RuntimeLog.sshDiagnostic(errorBytes)
+        fields["duration_ms"] = String(Int((now - startedAt) * 1000))
+        if diagnostics["pid"] != nil, !process.isRunning { fields["exit_code"] = String(process.terminationStatus) }
+        RuntimeLog.shared.record((error as? SFTPError) == .cancelled ? .info : .error,
+                                 "sftp", "process_failed", fields: fields)
+    }
     func close() {
         guard !closed else { return }; closed = true
+        RuntimeLog.shared.record(.info, "sftp", "process_closed", fields: diagnostics)
         sftpCloseDescriptor(inputFD); inputFD = -1
         try? output.fileHandleForReading.close(); try? errors.fileHandleForReading.close()
         try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()

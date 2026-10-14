@@ -18,9 +18,15 @@ public final class ResourceMonitorPreferences {
     @discardableResult
     public func setInterval(_ seconds: Int) -> Bool {
         guard Self.intervalRange.contains(seconds) else { return false }
-        defaults.set(seconds, forKey: intervalKey); notify(); return true
+        defaults.set(seconds, forKey: intervalKey)
+        RuntimeLog.shared.record(.info, "monitor", "interval_changed", fields: ["seconds": String(seconds)])
+        notify(); return true
     }
-    public func setEnabled(_ enabled: Bool) { defaults.set(enabled, forKey: enabledKey); notify() }
+    public func setEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: enabledKey)
+        RuntimeLog.shared.record(.info, "monitor", "enabled_changed", fields: ["enabled": String(enabled)])
+        notify()
+    }
     private func notify() { NotificationCenter.default.post(name: Self.changed, object: self) }
 }
 
@@ -49,6 +55,7 @@ public final class ResourceMonitor {
     private var idleReason = "连接后采集 Linux / macOS 资源"
     private var epoch = UUID()
     private var previous: RemoteMetricsSample?
+    private var lastDiagnosticState: String?
     private var timer: DispatchSourceTimer?
     private var cancelRequest: (() -> Void)?
     private let runner: Runner
@@ -68,7 +75,9 @@ public final class ResourceMonitor {
         guard target != self.target || interval != self.interval || enabled != self.enabled || idleReason != self.idleReason else { return }
         invalidate()
         self.target = target; self.interval = interval; self.enabled = enabled; self.idleReason = idleReason
-        previous = nil; presentation = ResourceMonitorPresentation()
+        previous = nil; lastDiagnosticState = nil; presentation = ResourceMonitorPresentation()
+        RuntimeLog.shared.record(.info, "monitor", "configured", fields: ["generation": target?.generation.uuidString ?? "none",
+            "enabled": String(enabled), "interval": String(interval), "has_target": String(target != nil)])
         presentation.message = !enabled ? "监控已暂停" : (target == nil ? idleReason : "正在采集…")
         onChange?()
         guard enabled, target != nil else { return }
@@ -81,7 +90,7 @@ public final class ResourceMonitor {
         }
     }
     public func stop() {
-        invalidate(); target = nil; previous = nil
+        invalidate(); target = nil; previous = nil; lastDiagnosticState = nil
         presentation = ResourceMonitorPresentation(); onChange?()
     }
     private func invalidate() {
@@ -118,7 +127,18 @@ public final class ResourceMonitor {
                 self.previous = sample; self.presentation.sample = sample
                 self.presentation.updatedAt = Date(); self.presentation.isStale = false
                 self.presentation.message = "采集主机：\(sample.hostname)"
+                if self.lastDiagnosticState != "ready" {
+                    RuntimeLog.shared.record(.info, "monitor", "sample_ready", fields: ["generation": target.generation.uuidString,
+                        "recovered": String(self.lastDiagnosticState != nil), "cpu_baseline_ready": String(self.presentation.cpuPercent != nil)])
+                }
+                self.lastDiagnosticState = "ready"
             } catch {
+                let state = RuntimeLog.errorFields(error).sorted { $0.key < $1.key }.map { $0.value }.joined(separator: ":")
+                RuntimeLog.shared.record(.error, "monitor", "sample_failed",
+                    fields: RuntimeLog.errorFields(error).merging(["generation": target.generation.uuidString,
+                        "stage": { if case .success = result { return "parse" }; return "exec" }()]) { _, new in new },
+                    throttleKey: self.lastDiagnosticState == state ? "monitor.sample." + target.generation.uuidString + state : nil)
+                self.lastDiagnosticState = state
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
                 self.presentation.message = error.localizedDescription
             }

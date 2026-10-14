@@ -11,33 +11,47 @@ import Glibc
 final class MonitorProcess {
     private let process = Process()
     private let output = Pipe()
+    private let errors = Pipe()
     private var reader: DispatchSourceTimer?
     private var deadline: DispatchWorkItem?
     private var data = Data()
+    private var errorData = Data()
     private var failure: ResourceMonitorError?
     private var completion: ((Result<Data, ResourceMonitorError>) -> Void)?
     private let maximumBytes: Int
     private var finished = false
+    private let startedAt = ProcessInfo.processInfo.systemUptime
+    private var diagnostics = ["job": UUID().uuidString]
+    private var diagnosticKey = "local"
 
     init(executable: String, arguments: [String], timeout: TimeInterval = 8,
          maximumBytes: Int = RemoteMetricsCommand.maximumBytes,
          completion: @escaping (Result<Data, ResourceMonitorError>) -> Void) {
         self.maximumBytes = maximumBytes; self.completion = completion
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
+        if let index = arguments.firstIndex(of: "-S"), arguments.indices.contains(index + 1) {
+            let status = SSHControlSocket.inspect(arguments[index + 1])
+            diagnostics.merge(status.fields) { _, new in new }
+            diagnosticKey = arguments[index + 1]
+        }
         // Do not inherit askpass credentials/context, shell startup hooks or SSH_AUTH_SOCK.
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "LC_ALL": "C",
                                "LANG": "C", "SHELL": "/bin/sh", "SSH_ASKPASS_REQUIRE": "never"]
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        process.standardOutput = output; process.standardError = errors
         // The handler keeps the job alive until the OS has reaped the child, even after
         // a tab closes. Clear it on completion to break that temporary ownership cycle.
         process.terminationHandler = { [self] _ in Task { @MainActor in self.didExit() } }
         do {
-            let fd = output.fileHandleForReading.fileDescriptor
-            let flags = fcntl(fd, F_GETFL)
-            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw ResourceMonitorError.launchFailed }
+            for fd in [output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor] {
+                let flags = fcntl(fd, F_GETFL)
+                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw ResourceMonitorError.launchFailed }
+            }
             try process.run()
-            try? output.fileHandleForWriting.close()
+            try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
+            diagnostics["pid"] = String(process.processIdentifier)
+            RuntimeLog.shared.record(.info, "monitor", "process_started", fields: diagnostics,
+                                     throttleKey: "monitor.start." + diagnosticKey)
             // A short-lived nonblocking drain timer avoids file-descriptor reuse races
             // between Process/Foundation and a separately registered dispatch IO source.
             let source = DispatchSource.makeTimerSource(queue: .main)
@@ -48,8 +62,12 @@ final class MonitorProcess {
             self.deadline = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, timeout), execute: deadline)
         } catch {
+            RuntimeLog.shared.record(.error, "monitor", "process_launch_failed",
+                                     fields: diagnostics.merging(RuntimeLog.errorFields(error)) { _, new in new },
+                                     throttleKey: "monitor.launch.failed." + diagnosticKey)
             process.terminationHandler = nil
             try? output.fileHandleForReading.close(); try? output.fileHandleForWriting.close()
+            try? errors.fileHandleForReading.close(); try? errors.fileHandleForWriting.close()
             finished = true; self.completion = nil
             // Never call back synchronously from init before its caller has stored the job.
             Task { @MainActor in completion(.failure(.launchFailed)) }
@@ -82,7 +100,17 @@ final class MonitorProcess {
                 guard count <= maximumBytes - data.count else { stop(.outputLimit); continue }
                 data.append(contentsOf: buffer.prefix(count))
             } else if count < 0, errno == EINTR { continue }
-            else { return }
+            else { break }
+        }
+        // Drain separately even after the sample limit is exceeded. Keep at most 8 KiB
+        // for classification; a verbose stderr must not block SSH or contaminate metrics.
+        for _ in 0..<16 {
+            let count = read(errors.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
+            if count > 0 {
+                let kept = min(count, max(0, 8192 - errorData.count))
+                errorData.append(contentsOf: buffer.prefix(kept))
+            } else if count < 0, errno == EINTR { continue }
+            else { break }
         }
     }
     private func didExit() {
@@ -90,11 +118,26 @@ final class MonitorProcess {
         drain(); finished = true
         deadline?.cancel(); deadline = nil
         reader?.cancel(); reader = nil
-        try? output.fileHandleForReading.close()
+        try? output.fileHandleForReading.close(); try? errors.fileHandleForReading.close()
         process.terminationHandler = nil
         let completion = self.completion; self.completion = nil
-        if let failure { completion?(.failure(failure)) }
-        else if process.terminationStatus != 0 { completion?(.failure(.commandFailed(process.terminationStatus))) }
-        else { completion?(.success(data)) }
+        diagnostics["exit_code"] = String(process.terminationStatus)
+        diagnostics["duration_ms"] = String(Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000))
+        diagnostics["sample_bytes"] = String(data.count)
+        diagnostics["ssh_diagnostic"] = RuntimeLog.sshDiagnostic(errorData)
+        let result: Result<Data, ResourceMonitorError>
+        if let failure { result = .failure(failure) }
+        else if process.terminationStatus != 0 { result = .failure(.commandFailed(process.terminationStatus)) }
+        else { result = .success(data) }
+        switch result {
+        case .success:
+            RuntimeLog.shared.record(.info, "monitor", "process_completed", fields: diagnostics,
+                                     throttleKey: "monitor.complete." + diagnosticKey)
+        case .failure(let error):
+            diagnostics.merge(RuntimeLog.errorFields(error)) { _, new in new }
+            RuntimeLog.shared.record(error == .cancelled ? .info : .error, "monitor", "process_failed",
+                                     fields: diagnostics, throttleKey: "monitor.failed." + diagnosticKey + String(describing: error))
+        }
+        completion?(result)
     }
 }

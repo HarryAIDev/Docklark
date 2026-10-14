@@ -6,6 +6,10 @@ public final class SFTPClient {
     private let transport: any SFTPTransport
     let cancellation: SFTPCancellation
     private var requestID: UInt32 = 0
+    private let diagnosticID = UUID().uuidString
+    private var closed = false
+    private var readBytes: UInt64 = 0
+    private var writtenBytes: UInt64 = 0
 
     public convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
         try self.init(transport: SFTPProcessTransport(endpoint: endpoint, cancellation: cancellation), cancellation: cancellation)
@@ -21,12 +25,63 @@ public final class SFTPClient {
                 extensions += 1; guard extensions <= 1024 else { throw SFTPError.limit }
                 _ = try reader.data(); _ = try reader.data()
             }
-        } catch { transport.close(); throw error }
+            RuntimeLog.shared.record(.info, "sftp", "protocol_ready", fields: ["client": diagnosticID,
+                "version": "3", "extensions": String(extensions)])
+        } catch {
+            RuntimeLog.shared.record(.error, "sftp", "protocol_failed",
+                fields: RuntimeLog.errorFields(error).merging(["client": diagnosticID]) { _, new in new })
+            transport.close(); throw error
+        }
     }
-    public func close() { transport.close() }
-    deinit { transport.close() }
+    public func close() {
+        guard !closed else { return }; closed = true
+        transport.close()
+        RuntimeLog.shared.record(.info, "sftp", "client_closed", fields: ["client": diagnosticID,
+            "requests": String(requestID), "read_bytes": String(readBytes), "written_bytes": String(writtenBytes)])
+    }
+    deinit { close() }
 
     private func request(_ type: UInt8, _ body: Data, expecting expected: UInt8) throws -> SFTPReader {
+        do {
+            let reader = try performRequest(type, body, expecting: expected)
+            // Do not log packet-level reads/writes, directory pages or repeated stat calls.
+            if ![4, 5, 6, 7, 8, 12].contains(type) {
+                RuntimeLog.shared.record(.info, "sftp", "operation_completed", fields: ["client": diagnosticID,
+                    "operation": Self.operation(type), "request_id": String(requestID)])
+            }
+            return reader
+        } catch {
+            var fields = RuntimeLog.errorFields(error)
+            fields["client"] = diagnosticID; fields["operation"] = Self.operation(type)
+            fields["request_id"] = String(requestID)
+            if let value = error as? SFTPError, case .remote(let code, _) = value {
+                // EOF and absence probes are normal SFTP v3 control flow.
+                if (code == 1 && [5, 12].contains(type)) || (code == 2 && [7, 8].contains(type)) { throw error }
+                fields["sftp_status"] = String(code)
+            }
+            RuntimeLog.shared.record((error as? SFTPError) == .cancelled ? .info : .error,
+                                     "sftp", "operation_failed", fields: fields)
+            throw error
+        }
+    }
+    private static func operation(_ type: UInt8) -> String {
+        switch type {
+        case 3: "open_file"
+        case 4: "close_handle"
+        case 5: "read_file"
+        case 6: "write_file"
+        case 7, 8: "stat"
+        case 11: "open_directory"
+        case 12: "read_directory"
+        case 13: "remove_file"
+        case 14: "make_directory"
+        case 15: "remove_directory"
+        case 16: "real_path"
+        case 18: "rename"
+        default: "type_\(type)"
+        }
+    }
+    private func performRequest(_ type: UInt8, _ body: Data, expecting expected: UInt8) throws -> SFTPReader {
         try cancellation.check(); requestID &+= 1
         try transport.send(Data([type]) + SFTPWire.uint32(requestID) + body)
         var reader = SFTPReader(try transport.receive())
@@ -62,6 +117,7 @@ public final class SFTPClient {
     func requireAbsent(_ path: String) throws {
         do { _ = try attributes(path) }
         catch let error as SFTPError where error.isMissing { return }
+        RuntimeLog.shared.record(.warning, "sftp", "destination_exists", fields: ["client": diagnosticID])
         throw SFTPError.collision(SFTPPath.display(path))
     }
     private func handle(_ type: UInt8, body: Data) throws -> Data {
@@ -94,6 +150,8 @@ public final class SFTPClient {
             try reader.end()
         }
         closed = true; try closeHandle(handle)
+        RuntimeLog.shared.record(.info, "sftp", "directory_listed", fields: ["client": diagnosticID,
+            "entries": String(entries.count), "pages": String(pages)])
         return SFTPDirectoryListing(path: canonical, entries: entries)
     }
     public func makeDirectory(_ path: String) throws {
@@ -120,10 +178,12 @@ public final class SFTPClient {
         guard (1...SFTPWire.blockSize).contains(count) else { throw SFTPError.limit }
         var reader = try request(5, SFTPWire.string(handle) + SFTPWire.uint64(offset) + SFTPWire.uint32(UInt32(count)), expecting: 103)
         let data = try reader.data(limit: count); try reader.end()
-        guard !data.isEmpty else { throw SFTPError.invalidPacket }; return data
+        guard !data.isEmpty else { throw SFTPError.invalidPacket }
+        readBytes += UInt64(data.count); return data
     }
     func write(_ handle: Data, offset: UInt64, data: Data) throws {
         guard !data.isEmpty, data.count <= SFTPWire.blockSize else { throw SFTPError.limit }
         _ = try request(6, SFTPWire.string(handle) + SFTPWire.uint64(offset) + SFTPWire.string(data), expecting: 101)
+        writtenBytes += UInt64(data.count)
     }
 }
