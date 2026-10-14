@@ -7,9 +7,9 @@ final class SSHConnectionChannelTests: XCTestCase {
     private let directory = URL(fileURLWithPath: "/tmp/docklark-0123456789ABCDEF0123456789ABCDEF")
     func testProductionPathIsShortAndPreservesAllUUIDBits() throws {
         let path = try SSHConnectionChannel.socketPath(directory: directory, generation: generation)
-        XCTAssertEqual(path, directory.path + "/m-0123456789ABCDEF0123456789ABCDEF")
-        XCTAssertEqual(path.utf8.count, 81)
-        XCTAssertLessThanOrEqual(path.utf8.count + 17 + 1, 104)
+        XCTAssertEqual(path, directory.path + "/m-AERUKZ4JVPG66AJDIVTYTK6N54")
+        XCTAssertEqual(path.utf8.count, 75)
+        XCTAssertLessThanOrEqual(path.utf8.count + 8 + 17 + 1, 104)
         XCTAssertTrue(SSHControlPath.isSafeForMultiplexing(path))
     }
     func testDarwinPrivateAliasUsesSameShortSocketName() throws {

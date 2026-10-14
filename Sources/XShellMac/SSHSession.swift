@@ -27,6 +27,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private var bridge: SessionBridge?
     private var bridgeClient: Int32?
     private(set) var connectionChannel: SSHConnectionChannel?
+    private var multiplexingSocketPath: String?
     private var channelPreparationError: String?
     private let helperExecutable: String
     private let environmentOverride: [String: String]?
@@ -69,7 +70,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
 
     /// Monitoring and SFTP use the same authenticated SSH channel metadata, not each other's UI state.
     var resourceMonitorTarget: RemoteMonitorTarget? {
-        connectionChannel?.authenticatedTarget(isConnected: state == .connected && !disconnecting, generation: inputGeneration)
+        guard canOpenSFTP else { return nil }
+        return try? prepareConnectionChannel().target
     }
     // A connected entry stays actionable so that a missing channel produces a useful explanation.
     var canOpenSFTP: Bool { state == .connected && !disconnecting }
@@ -79,6 +81,35 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard state == .connected, !disconnecting else { return "连接后采集 Linux / macOS 资源" }
         if resourceMonitorTarget != nil { return nil }
         return channelPreparationError ?? "独立 SSH 通道未就绪，请重新连接当前标签。"
+    }
+
+    /// Lazily resolve the authenticated entry, not a remote channel or monitor UI state.
+    /// A failed attempt is retryable; it never disables the main connection's control socket.
+    func prepareConnectionChannel() throws -> SSHConnectionChannel {
+        guard canOpenSFTP else { throw ConfigurationError("请先完成当前标签的 SSH 登录。") }
+        if let channel = connectionChannel, channel.target.generation == inputGeneration { return channel }
+        do {
+            guard let socketPath = multiplexingSocketPath else {
+                throw ConfigurationError(channelPreparationError ?? "SSH 本地复用未就绪，请重新连接当前标签。")
+            }
+            let host: String, username: String, port: Int
+            if let invocation = lastManualInvocation {
+                guard let resolvedHost = invocation.resolvedHost, let resolvedPort = invocation.resolvedPort,
+                      let resolvedUsername = invocation.resolvedUsername else {
+                    throw ConfigurationError("手动 SSH 未提供解析后的入口信息，请退出后重新建立连接。")
+                }
+                host = resolvedHost; port = resolvedPort; username = resolvedUsername
+            } else {
+                host = configuration.host; port = configuration.port; username = configuration.username
+            }
+            let channel = try SSHConnectionChannel(generation: inputGeneration, socketPath: socketPath,
+                                                   host: host, port: port, username: username)
+            connectionChannel = channel; channelPreparationError = nil
+            return channel
+        } catch {
+            channelPreparationError = error.localizedDescription
+            throw error
+        }
     }
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
@@ -219,25 +250,15 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
             var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
-            connectionChannel = nil; channelPreparationError = nil
+            connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
             do {
-                let host: String, username: String, port: Int
-                if let invocation = lastManualInvocation {
-                    guard let resolvedHost = invocation.resolvedHost, let resolvedPort = invocation.resolvedPort,
-                          let resolvedUsername = invocation.resolvedUsername else {
-                        throw ConfigurationError("手动 SSH 未提供解析后的入口信息，请退出后重新建立连接。")
-                    }
-                    host = resolvedHost; port = resolvedPort; username = resolvedUsername
-                } else {
-                    host = configuration.host; port = configuration.port; username = configuration.username
-                }
-                let channel = try SSHConnectionChannel(directory: control.directory, generation: inputGeneration,
-                                                       host: host, port: port, username: username)
-                connectionChannel = channel
-                connectionArguments = channel.masterOptions + connectionArguments
+                // Reserve only the main SSH connection's local reuse address. SFTP and
+                // monitoring open their remote subsystem/exec channels on demand later.
+                let path = try SSHConnectionChannel.socketPath(directoryPath: control.directoryPath, generation: inputGeneration)
+                multiplexingSocketPath = path
+                connectionArguments = RemoteMetricsCommand.masterOptions(socketPath: path) + connectionArguments
             } catch {
-                // Keep login available, but do not silently hide the reason or reauthenticate an auxiliary channel.
-                channelPreparationError = "独立 SSH 通道未创建：" + error.localizedDescription + " 请重新连接当前标签。"
+                channelPreparationError = error.localizedDescription
                 connectionArguments = RemoteMetricsCommand.masterOptions(socketPath: "") + connectionArguments
             }
             onChanged?()
@@ -288,7 +309,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
         interruptTransfer("SSH 已断开，文件传输已停止。")
-        connectionChannel = nil; channelPreparationError = nil
+        connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         transition(next, text, newTarget: true)
         askPassContext?.close(); askPassContext = nil; dismissChooser()
         timer?.invalidate(); timer = nil; transfer.connectionClosed()
@@ -296,7 +317,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if stopLocal { localProcess?.stop() }
     }
     private func cleanRemote() {
-        connectionChannel = nil; channelPreparationError = nil
+        connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         askPassContext?.close(); askPassContext = nil; clearWriter()
         dismissChooser(); timer?.invalidate(); timer = nil; transfer.connectionClosed()
         remoteProcess = nil

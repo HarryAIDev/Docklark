@@ -45,6 +45,10 @@ touch "$work/payload/.metadata_never_index"
 /usr/bin/gzip -dc "$root/Resources/DMG/FinderLayout.dsstore.gz" > "$work/payload/.DS_Store"
 [[ -s "$work/payload/.DS_Store" ]]
 layout="$root/Resources/DMG/installer.json"
+icon="$app/Contents/Resources/Docklark.icns"
+[[ -s "$icon" ]] || { echo 'Missing project icon: Docklark.icns' >&2; exit 1; }
+/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library "$root/scripts/dmg-icon.swift" -o "$work/dmg-icon"
+"$work/dmg-icon" self-test "$icon"
 /usr/bin/xcrun swiftc -swift-version 6 "$root/scripts/dmg-layout.swift" -o "$work/dmg-layout"
 # Finder still requires a Carbon Alias in icvp, rather than modern bookmark data.
 /usr/bin/xcrun clang -Wall -Wextra -Werror -Wno-deprecated-declarations "$root/scripts/dmg-alias.c" -framework CoreServices -o "$work/dmg-alias"
@@ -57,6 +61,8 @@ image="$work/Docklark.dmg"
 /usr/bin/hdiutil create -quiet -volname Docklark -srcfolder "$work/payload" -format UDRW -fs HFS+ "$scratch"
 attached=1
 /usr/bin/hdiutil attach "$scratch" -nobrowse -mountpoint "$mountpoint" -plist > "$work/attached.plist"
+# Write both the icon and root Finder flag on the actual writable volume.
+"$work/dmg-icon" install-volume "$mountpoint" "$icon"
 "$work/dmg-alias" create "$mountpoint/.DS_Store" "$mountpoint/.background/installer.tiff" "$work/background.alias"
 "$work/dmg-layout" configure "$layout" "$mountpoint/.DS_Store" "$work/background.alias"
 cp "$mountpoint/.DS_Store" "$work/expected.DS_Store"
@@ -71,6 +77,8 @@ attached=1
 /usr/bin/hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint" -plist > "$work/verified.plist"
 [[ "$(readlink "$mountpoint/Applications")" == /Applications ]]
 [[ -f "$mountpoint/.DS_Store" && -d "$mountpoint/Docklark.app" && -f "$mountpoint/.metadata_never_index" ]]
+# The embedded volume icon must survive compression and a relocated read-only mount.
+"$work/dmg-icon" verify-volume "$mountpoint" "$icon"
 cmp "$work/expected.DS_Store" "$mountpoint/.DS_Store"
 cmp "$work/payload/.background/installer.tiff" "$mountpoint/.background/installer.tiff"
 "$work/dmg-layout" verify "$layout" "$mountpoint/.DS_Store" "$work/verified.alias"
@@ -85,6 +93,8 @@ mkdir -p "$work/copy-test"
 /usr/bin/codesign --verify --strict "$work/copy-test/Docklark.app"
 /usr/bin/hdiutil detach "$mountpoint" -quiet
 attached=0
+# Convenience icon for the DMG file itself; the embedded volume icon above is portable.
+"$work/dmg-icon" set-file "$image" "$icon"
 name="Docklark_${DISPLAY_VERSION}_arm64.dmg"
 mv -f "$image" "$root/dist/$name"
 (cd "$root/dist" && /usr/bin/shasum -a 256 "$name" > "$name.sha256")
@@ -92,7 +102,8 @@ mv -f "$image" "$root/dist/$name"
   printf '%s\n' "$metadata"
   printf 'DMG=%s\nFINDER_LAYOUT=Docklark.app (left), Applications -> /Applications (right)\n' "$name"
   printf 'FINDER_BACKGROUND=English drag-to-install artwork; 720x440 points; 1x/2x TIFF\n'
-  printf 'CHECKS=image verification, relocated read-only mount, metadata, Finder layout, background alias resolution, Retina artwork, symlink, app signature, simulated drag-copy signature\n'
+  printf 'FINDER_ICON=Docklark.icns; embedded .VolumeIcon.icns and volume custom-icon flag; DMG file custom icon\n'
+  printf 'CHECKS=image verification, relocated read-only mount, metadata, Finder layout, volume icon and Finder flag, DMG file icon, background alias resolution, Retina artwork, symlink, app signature, simulated drag-copy signature\n'
   printf 'SIGNING=ad-hoc local development; not Developer ID notarized\n'
 } > "$root/build/package-info.txt"
 printf '\nInstaller: %s/dist/%s\n' "$root" "$name"

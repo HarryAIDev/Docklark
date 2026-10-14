@@ -13,6 +13,7 @@ struct SessionBridgeRequest: Codable {
 @MainActor
 final class SessionBridge {
     let directory: URL
+    let directoryPath: String
     let socketPath: String
     let executable: String
     private let listener: Int32
@@ -23,8 +24,9 @@ final class SessionBridge {
 
     init(executable: String) throws {
         self.executable = executable
-        directory = SSHControlPath.sessionDirectory()
-        socketPath = directory.appendingPathComponent("control").path
+        directoryPath = SSHControlPath.sessionDirectoryPath()
+        directory = URL(fileURLWithPath: directoryPath, isDirectory: true)
+        socketPath = directoryPath + "/control"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         listener = xs_bridge_listen(socketPath)
         guard listener >= 0 else {

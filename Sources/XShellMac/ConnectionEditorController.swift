@@ -3,7 +3,7 @@ import SessionCore
 
 /// Fixed-size category pages keep authentication controls stable across repeated opens.
 @MainActor
-final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
+final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NSTabViewDelegate {
     private let current: ConnectionProfile
     private let isNew: Bool
     private let requiresPassword: Bool
@@ -20,6 +20,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
     let passwordField = NSSecureTextField()
     let keyField = NSTextField()
     let categoryTabs = NSTabView()
+    let categoryPicker = NSSegmentedControl()
     private let notes = NSTextView()
     private let timeout = NSTextField()
     private let aliveInterval = NSTextField()
@@ -82,11 +83,20 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
 
     private func buildInterface() {
         guard let root = window?.contentView else { return }
-        categoryTabs.tabViewType = .leftTabsBezelBorder
+        categoryTabs.tabViewType = .noTabsBezelBorder
+        categoryPicker.segmentCount = 4; categoryPicker.trackingMode = .selectOne
+        categoryPicker.segmentStyle = .rounded
+        categoryPicker.target = self; categoryPicker.action = #selector(categoryChanged)
+        categoryPicker.setAccessibilityLabel("连接设置分类")
         let basic = NSView(), advanced = NSView(), keyHelp = NSView()
         for (title, view) in [("连接与认证", basic), ("SSH / 保持活动", advanced), ("SSH / 隧道", forwardEditor as NSView), ("用户密钥", keyHelp)] {
             let item = NSTabViewItem(identifier: title); item.label = title; item.view = view; categoryTabs.addTabViewItem(item)
         }
+        for (index, item) in categoryTabs.tabViewItems.enumerated() {
+            categoryPicker.setLabel(item.label, forSegment: index)
+            categoryPicker.setWidth(150, forSegment: index)
+        }
+        categoryPicker.selectedSegment = 0; categoryTabs.delegate = self
         buildBasic(basic); buildAdvanced(advanced)
         let help = NSTextField(wrappingLabelWithString: "密钥管理支持创建 Ed25519、RSA、ECDSA 密钥对，导入 OpenSSH / PEM 私钥或 OpenSSH 公钥，查看 SHA256 指纹、复制 / 导出公钥以及受保护的私钥导出。\n\n私钥保存在本机专用目录，口令不写入连接 JSON。加密私钥登录时仍按 OpenSSH 提示输入口令。\n\n仅导入公钥不能完成私钥认证；服务器需要注册匹配公钥。本程序不会自动修改服务器 authorized_keys。")
         let openKeys = ActionButton("打开用户密钥管理…") { [weak self] in self?.manageKeys() }
@@ -99,9 +109,12 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
         let cancel = ActionButton("取消") { [weak self] in self?.finish(.cancel) }; cancel.keyEquivalent = "\u{1b}"
         let connect = ActionButton("保存并连接") { [weak self] in self?.save(connect: true) }
         let save = ActionButton("保存") { [weak self] in self?.save() }; save.keyEquivalent = "\r"
-        for view in [categoryTabs, cancel, connect, save] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+        for view in [categoryPicker, categoryTabs, cancel, connect, save] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
-            categoryTabs.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), categoryTabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            categoryPicker.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            categoryPicker.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            categoryPicker.heightAnchor.constraint(equalToConstant: 28),
+            categoryTabs.topAnchor.constraint(equalTo: categoryPicker.bottomAnchor, constant: 8), categoryTabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             categoryTabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), categoryTabs.bottomAnchor.constraint(equalTo: save.topAnchor, constant: -12),
             save.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20), save.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             save.widthAnchor.constraint(equalToConstant: 90), save.heightAnchor.constraint(equalToConstant: 32),
@@ -111,6 +124,16 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate {
             cancel.widthAnchor.constraint(equalToConstant: 90), cancel.heightAnchor.constraint(equalToConstant: 32)
         ])
         window?.initialFirstResponder = nameField; window?.recalculateKeyViewLoop()
+    }
+    @objc func categoryChanged() {
+        let index = categoryPicker.selectedSegment
+        guard categoryTabs.tabViewItems.indices.contains(index) else { return }
+        categoryTabs.selectTabViewItem(at: index)
+    }
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        guard let item = tabViewItem else { return }
+        categoryPicker.selectedSegment = tabView.indexOfTabViewItem(item)
+        window?.recalculateKeyViewLoop()
     }
     private func buildBasic(_ root: NSView) {
         let intro = NSTextField(wrappingLabelWithString: "填写服务器或堡垒机的 SSH 地址。目录支持多级路径，例如：正式环境/华为云。协议为 SSH 2。")

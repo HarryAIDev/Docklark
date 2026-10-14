@@ -8,10 +8,15 @@ public enum SSHControlPath {
     public static let maximumPathBytes = 104 - 1 - 17
 
     public static func sessionDirectory(id: UUID = UUID()) -> URL {
+        URL(fileURLWithPath: sessionDirectoryPath(id: id), isDirectory: true)
+    }
+
+    /// Keep the spelling passed to OpenSSH independent of Foundation URL aliases.
+    public static func sessionDirectoryPath(id: UUID = UUID()) -> String {
         // Keep all UUID bits; remove only separators. Do not use the potentially
         // long macOS TMPDIR or resolve /tmp into /private/tmp.
         let token = id.uuidString.replacingOccurrences(of: "-", with: "")
-        return URL(fileURLWithPath: "/tmp/docklark-\(token)", isDirectory: true)
+        return "/tmp/docklark-\(token)"
     }
 
     public static func isSafeForMultiplexing(_ path: String) -> Bool {

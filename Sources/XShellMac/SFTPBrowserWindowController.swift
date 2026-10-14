@@ -1,9 +1,19 @@
 import AppKit
 import SessionCore
 
-extension SSHSession {
+@MainActor
+protocol SFTPBrowserSession: AnyObject {
+    var id: UUID { get }
+    var inputGeneration: UUID { get }
+    var canOpenSFTP: Bool { get }
+    var endpointLabel: String { get }
+    var sftpEndpoint: SFTPEndpoint? { get }
+    var auxiliaryUnavailableReason: String? { get }
+}
+
+extension SSHSession: SFTPBrowserSession {
     var sftpEndpoint: SFTPEndpoint? {
-        guard let target = connectionChannel?.authenticatedTarget(isConnected: canOpenSFTP, generation: inputGeneration) else { return nil }
+        guard canOpenSFTP, let target = try? prepareConnectionChannel().target else { return nil }
         return try? SFTPEndpoint(generation: target.generation, socketPath: target.socketPath,
                                  host: target.host, port: target.port, username: target.username)
     }
@@ -13,16 +23,16 @@ extension SSHSession {
 final class SFTPBrowserCoordinator {
     static let shared = SFTPBrowserCoordinator()
     private var windows: [UUID: SFTPBrowserWindowController] = [:]
-    func open(_ session: SSHSession) {
-        guard let endpoint = session.sftpEndpoint else {
+    func open(_ session: any SFTPBrowserSession) {
+        guard session.canOpenSFTP else {
             message("当前标签不能打开 SFTP", session.auxiliaryUnavailableReason ?? "当前连接缺少独立 SFTP 通道；请重连。堡垒机菜单内的资产不会自动映射为 SSH 入口，仍可使用原有 rz/sz。")
             return
         }
-        if let current = windows[session.id], current.endpoint == endpoint, current.isAvailable {
+        if let current = windows[session.id], current.generation == session.inputGeneration, current.isAvailable {
             current.showWindow(nil); current.window?.makeKeyAndOrderFront(nil); return
         }
         windows[session.id]?.window?.close()
-        let controller = SFTPBrowserWindowController(session: session, endpoint: endpoint)
+        let controller = SFTPBrowserWindowController(session: session)
         let id = session.id
         controller.onClosed = { [weak self, weak controller] in
             if self?.windows[id] === controller { self?.windows.removeValue(forKey: id) }
@@ -83,8 +93,11 @@ private enum SFTPBrowserMutation: Sendable {
 /// disconnecting/reconnecting the originating session invalidates every pending operation.
 @MainActor
 final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    let endpoint: SFTPEndpoint
-    private weak var session: SSHSession?
+    let generation: UUID
+    private let entryLabel: String
+    private(set) var endpoint: SFTPEndpoint?
+    private(set) var connectionError: String?
+    private weak var session: (any SFTPBrowserSession)?
     private let localPane: SFTPFilePane
     private let remotePane: SFTPFilePane
     private let contentController = NSViewController()
@@ -101,30 +114,42 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var monitorTimer: Timer?
     private var valid = true
     private var closed = false
+    private var presented = false
     private var remoteReady = false
     private var localReady = false
     var onClosed: (() -> Void)?
-    var isAvailable: Bool { valid && !closed && session?.sftpEndpoint == endpoint }
+    var isAvailable: Bool {
+        valid && !closed && session?.canOpenSFTP == true && session?.inputGeneration == generation
+    }
     private var hasActiveJobs: Bool { jobs.contains { $0.state == .running || $0.state == .waiting } }
 
-    init(session: SSHSession, endpoint: SFTPEndpoint) {
-        self.session = session; self.endpoint = endpoint
+    init(session: any SFTPBrowserSession) {
+        self.session = session; generation = session.inputGeneration; entryLabel = session.endpointLabel
         let identity = UUID()
         localPane = SFTPFilePane(remote: false, path: NSHomeDirectory(), dragIdentity: identity)
         remotePane = SFTPFilePane(remote: true, path: ".", dragIdentity: identity)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "文件传输 · \(endpoint.label) · Docklark"; window.minSize = NSSize(width: 980, height: 620)
+        window.title = "文件传输 · \(entryLabel) · Docklark"; window.minSize = NSSize(width: 980, height: 620)
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
         window.contentViewController = contentController
         build(); bind(localPane); bind(remotePane); window.center()
     }
-    required init?(coder: NSCoder) { fatalError("Use init(session:endpoint:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(session:)") }
     func present() {
+        guard !closed else { return }
         showWindow(nil); window?.makeKeyAndOrderFront(nil)
-        navigate(remote: false, path: localPane.directory); navigate(remote: true, path: ".")
+        guard !presented else { return }; presented = true
+        // Paint the window before resolving metadata or starting a subsystem request.
+        // Missing/failed channels remain retryable inside this window, not a modal gate.
+        remotePane.busy = true; remotePane.mayMutate = false
+        Task { @MainActor [weak self] in
+            guard let self, self.isAvailable else { self?.checkSession(); return }
+            self.navigate(remote: false, path: self.localPane.directory)
+            self.connectRemote(path: ".")
+        }
         monitorTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkSession() }
         }
@@ -132,7 +157,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func build() {
         guard let content = window?.contentView else { return }
-        banner.stringValue = "SSH 入口：\(endpoint.label)  ·  独立 SFTP 通道，不跟随终端中的 cd / ssh / sudo 或跳板机资产菜单。"
+        banner.stringValue = "SSH 入口：\(entryLabel)  ·  独立 SFTP 通道，不跟随终端中的 cd / ssh / sudo 或跳板机资产菜单。"
         banner.font = .systemFont(ofSize: 12); banner.textColor = .secondaryLabelColor
         fileSplit.splitView.isVertical = true; fileSplit.splitView.dividerStyle = .thin
         for pane in [localPane, remotePane] {
@@ -187,25 +212,39 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         pane.onDelete = { [weak self] in self?.delete($0, remote: remote) }
     }
     private func checkSession() {
-        guard valid, !closed, session?.sftpEndpoint != endpoint else { return }
+        guard valid, !closed, !isAvailable else { return }
         valid = false; cancelAll()
         banner.stringValue = "原 SSH 连接已结束或重连。此窗口已停用；请从新连接的标签重新打开文件传输，不会自动切换到另一台机器。"
         localPane.available = false; remotePane.available = false
     }
+    private func connectRemote(path: String) {
+        guard isAvailable else { checkSession(); return }
+        connectionError = nil
+        guard let endpoint = session?.sftpEndpoint, endpoint.generation == generation else {
+            let reason = session?.auxiliaryUnavailableReason ?? "SSH 入口信息暂不可用。"
+            connectionError = reason
+            remotePane.showError(reason + " 点击“刷新”重试；终端连接不受影响。")
+            return
+        }
+        self.endpoint = endpoint
+        navigate(remote: true, path: path)
+    }
     private func navigate(remote: Bool, path: String) {
         guard isAvailable else { checkSession(); return }
+        if remote, endpoint == nil { connectRemote(path: path); return }
         let pane = remote ? remotePane : localPane
         let requested = path.isEmpty ? (remote ? "." : NSHomeDirectory()) : path
         let path = remote ? requested : (requested as NSString).expandingTildeInPath
         let token = SFTPCancellation(), id = UUID(), endpoint = self.endpoint
         listingTokens[remote]?.1.cancel(); listingTokens[remote] = (id, token)
         pane.busy = true
-        if remote { remoteReady = false } else { localReady = false }
+        if remote { remoteReady = false; connectionError = nil; remotePane.mayMutate = false } else { localReady = false }
         Task.detached(priority: .userInitiated) { [weak self] in
             let result: Result<(String, [SFTPEntry]), Error>
             do {
                 try token.check()
                 if remote {
+                    guard let endpoint else { throw SFTPError.invalidTarget }
                     let client = try SFTPClient(endpoint: endpoint, cancellation: token); defer { client.close() }
                     let listing = try client.listDirectory(path); result = .success((listing.path, listing.entries))
                 } else {
@@ -220,8 +259,14 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 switch result {
                 case .success(let listing):
                     pane.show(path: listing.0, entries: listing.1)
-                    if remote { self.remoteReady = true } else { self.localReady = true }
-                case .failure(let error): pane.showError(SFTPPath.display(error.localizedDescription))
+                    if remote {
+                        self.remoteReady = true; self.connectionError = nil
+                        self.remotePane.mayMutate = !self.hasActiveJobs && self.mutationToken == nil
+                    } else { self.localReady = true }
+                case .failure(let error):
+                    let reason = SFTPPath.display(error.localizedDescription)
+                    if remote { self.connectionError = reason }
+                    pane.showError(reason + (remote ? " 点击“刷新”重试；终端连接不受影响。" : ""))
                 }
             }
         }
@@ -249,10 +294,10 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         jobs.append(contentsOf: requests.map { SFTPBrowserJob(request: $0) }); updateQueue(); runNext()
     }
     private func runNext() {
-        guard isAvailable, mutationToken == nil, !jobs.contains(where: { $0.state == .running }),
+        guard isAvailable, let endpoint, mutationToken == nil, !jobs.contains(where: { $0.state == .running }),
               let index = jobs.firstIndex(where: { $0.state == .waiting }) else { return }
         jobs[index].state = .running; jobs[index].started = ProcessInfo.processInfo.systemUptime
-        let job = jobs[index], endpoint = self.endpoint
+        let job = jobs[index]
         localPane.mayMutate = false; remotePane.mayMutate = false; updateQueue()
         Task.detached(priority: .utility) { [weak self] in
             let result: Result<Void, Error>
@@ -366,7 +411,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private func delete(_ entries: [SFTPEntry], remote: Bool) {
         guard !entries.isEmpty else { return }
         let pane = remote ? remotePane : localPane
-        let target = (remote ? endpoint.label + "：" : "本地：") + pane.directory
+        let target = (remote ? entryLabel + "：" : "本地：") + pane.directory
         let names = entries.prefix(12).map { SFTPPath.display($0.name) }.joined(separator: "\n")
         guard confirm("永久删除 \(entries.count) 项？", "\(target)\n\(names)\n不移入废纸篓，不递归删除非空目录。", accept: "删除") else { return }
         mutate(.remove(entries), remote: remote)
@@ -381,7 +426,11 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             let result: Result<Void, Error>
             do {
                 try token.check()
-                let client = remote ? try SFTPClient(endpoint: endpoint, cancellation: token) : nil
+                let client: SFTPClient?
+                if remote {
+                    guard let endpoint else { throw SFTPError.invalidTarget }
+                    client = try SFTPClient(endpoint: endpoint, cancellation: token)
+                } else { client = nil }
                 defer { client?.close() }
                 try operation.run(remote: remote, directory: directory, client: client, cancellation: token); result = .success(())
             } catch { result = .failure(error) }
