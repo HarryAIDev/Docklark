@@ -169,13 +169,19 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         let f = try Fixture(); defer { f.dispose() }
         let profile = try QuickConnectTarget("ssh://menu-test@127.0.0.1:22").profile()
         f.workspace.open(profile, startImmediately: false)
-        XCTAssertNil(f.workspace.selected?.sftpEndpoint)
+        let session = try XCTUnwrap(f.workspace.selected)
+        XCTAssertNil(session.sftpEndpoint)
+        XCTAssertFalse(session.canOpenSFTP)
         XCTAssertFalse(f.menus.validateMenuItem(try f.item(.fileTransfer, section: .file)))
-        let endpoint = try SFTPEndpoint(generation: UUID(), socketPath: "/tmp/docklark-test/m-test", host: "127.0.0.1", port: 22, username: "menu-test")
-        let browser = SFTPBrowserWindowController(session: try XCTUnwrap(f.workspace.selected), endpoint: endpoint)
+        // Use the lazy initializer; a saved profile is not an authenticated SFTP endpoint.
+        let browser = SFTPBrowserWindowController(session: session)
         defer { browser.window?.close() }
         XCTAssertFalse(browser.isAvailable)
-        XCTAssertTrue(browser.window?.title.contains(endpoint.label) == true)
+        XCTAssertNil(browser.endpoint)
+        XCTAssertEqual(browser.generation, session.inputGeneration)
+        XCTAssertEqual(browser.window?.title, "文件传输 · \(session.endpointLabel) · Docklark")
+        XCTAssertFalse(session.isRunning)
+        XCTAssertFalse(f.workspace.hasRunningSession)
     }
 
 }
