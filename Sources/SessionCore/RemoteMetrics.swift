@@ -71,14 +71,9 @@ public struct RemoteMonitorTarget: Equatable, Sendable {
     public let username: String
     public var endpointLabel: String { "\(username)@\(host):\(port)" }
     public init(generation: UUID, socketPath: String, host: String, port: Int, username: String) throws {
-        let allowedHost = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")
-        guard SSHControlPath.isSafeForMultiplexing(socketPath),
-              !host.isEmpty, host.utf8.count <= 253, !host.hasPrefix("-"),
-              host.unicodeScalars.allSatisfy(allowedHost.contains), (1...65535).contains(port),
-              !username.isEmpty, username.utf8.count <= 256, !username.hasPrefix("-"),
-              !username.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
-            throw ResourceMonitorError.invalidTarget
-        }
+        let validation = SSHEntryValidation(socketPath: socketPath, host: host, port: port, username: username)
+        validation.record(consumer: .monitor, generation: generation)
+        guard validation.isValid else { throw ResourceMonitorError.invalidTarget }
         self.generation = generation; self.socketPath = socketPath
         self.host = host; self.port = port; self.username = username
     }
@@ -154,7 +149,7 @@ public struct RemoteMetricsSample: Equatable, Sendable {
         guard let hostParts = fields["host"], hostParts.count == 1 else { throw ResourceMonitorError.invalidSample }
         let hostname = String(hostParts[0])
         guard !hostname.isEmpty, hostname.utf8.count <= 253,
-              !hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !hostname.unicodeScalars.contains(where: { SSHEntryValidation.isControlScalar($0) }),
               let ticks = fields["cpu"], (4...10).contains(ticks.count),
               let loads = fields["load"], loads.count == 3,
               let up = fields["uptime"], up.count == 1 else { throw ResourceMonitorError.invalidSample }

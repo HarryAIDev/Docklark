@@ -6,7 +6,7 @@ public enum SSHConnectionChannelError: Error, LocalizedError, Equatable, Sendabl
         switch self {
         case .invalidControlDirectory: "SSH 本地复用目录无效；必须使用应用专用的 /tmp/docklark- 目录。"
         case .invalidControlPath: "SSH 本地复用路径无效或过长；未建立辅助通道，终端登录不受影响。"
-        case .invalidEndpoint: "SSH 入口参数无效；请检查主机、端口和用户名。"
+        case .invalidEndpoint: "SSH 辅助入口校验失败 [DL-SSH-ENDPOINT]；终端连接不受影响，请通过“帮助 → 导出诊断日志”提供具体校验结果。"
         }
     }
 }
@@ -26,7 +26,16 @@ public struct SSHConnectionChannel: Equatable, Sendable {
         do {
             target = try RemoteMonitorTarget(generation: generation, socketPath: socketPath,
                                              host: host, port: port, username: username)
-        } catch { throw SSHConnectionChannelError.invalidEndpoint }
+        } catch {
+            RuntimeLog.shared.record(.error, "ssh", "connection_channel_failed",
+                fields: RuntimeLog.detailedErrorFields(error).merging([
+                    "generation": generation.uuidString, "stage": "create_monitor_target",
+                    "endpoint_validator": SSHEntryValidation.revision]) { _, new in new },
+                throttleKey: "channel." + generation.uuidString)
+            throw SSHConnectionChannelError.invalidEndpoint
+        }
+        RuntimeLog.shared.debug("ssh", "connection_channel_ready",
+            fields: ["generation": generation.uuidString, "endpoint_validator": SSHEntryValidation.revision])
     }
 
     public static func socketPath(directory: URL, generation: UUID) throws -> String {

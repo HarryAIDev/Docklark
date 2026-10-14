@@ -33,13 +33,9 @@ public struct SFTPEndpoint: Equatable, Sendable {
     public let username: String
     public var label: String { "\(username)@\(host):\(port)" }
     public init(generation: UUID, socketPath: String, host: String, port: Int, username: String) throws {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")
-        guard SSHControlPath.isSafeForMultiplexing(socketPath), !host.isEmpty, host.utf8.count <= 253,
-              !host.hasPrefix("-"), host.unicodeScalars.allSatisfy(allowed.contains), (1...65535).contains(port),
-              !username.isEmpty, username.utf8.count <= 256, !username.hasPrefix("-"),
-              !username.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
-            throw SFTPError.invalidTarget
-        }
+        let validation = SSHEntryValidation(socketPath: socketPath, host: host, port: port, username: username)
+        validation.record(consumer: .sftp, generation: generation)
+        guard validation.isValid else { throw SFTPError.invalidTarget }
         self.generation = generation; self.socketPath = socketPath; self.host = host; self.port = port; self.username = username
     }
     public var arguments: [String] {

@@ -14,6 +14,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     let dragIdentity: UUID
     let table = NSTableView()
     let pathField = NSTextField()
+    private let icons = SFTPFileIconProvider()
     private let status = NSTextField(labelWithString: "")
     private var entries: [SFTPEntry] = []
     private var visible: [SFTPEntry] = []
@@ -90,6 +91,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     required init?(coder: NSCoder) { fatalError("Use init(remote:path:dragIdentity:)") }
     var selectedEntries: [SFTPEntry] { table.selectedRowIndexes.compactMap { visible.indices.contains($0) ? visible[$0] : nil } }
     func show(path: String, entries: [SFTPEntry]) {
+        icons.reset()
         directory = path; pathField.stringValue = path; self.entries = entries; filter(); busy = false
     }
     func showError(_ text: String) {
@@ -123,10 +125,18 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard visible.indices.contains(row) else { return nil }
-        let item = visible[row], field = NSTextField(labelWithString: "")
+        let item = visible[row]
+        if tableColumn?.identifier.rawValue == "name" {
+            let cell = (tableView.makeView(withIdentifier: SFTPFileNameCell.reuseIdentifier, owner: nil) as? SFTPFileNameCell)
+                ?? SFTPFileNameCell(frame: .zero)
+            let descriptor = SFTPFileIconDescriptor(entry: item,
+                localDirectory: remote ? nil : URL(fileURLWithPath: directory, isDirectory: true))
+            cell.configure(name: item.name, image: icons.image(for: descriptor))
+            return cell
+        }
+        let field = NSTextField(labelWithString: "")
         field.font = .systemFont(ofSize: 12); field.lineBreakMode = .byTruncatingMiddle
         switch tableColumn?.identifier.rawValue {
-        case "name": field.stringValue = (item.attributes.kind == .directory ? "▸ " : "") + SFTPPath.display(item.name)
         case "size": field.stringValue = item.attributes.kind == .directory ? "—" : item.attributes.size.map(Self.bytes) ?? "—"
         case "kind": field.stringValue = Self.kind(item.attributes.kind)
         case "date":

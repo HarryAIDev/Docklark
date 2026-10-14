@@ -107,7 +107,7 @@ extension RemoteMetricsSample {
         let swap = try unsigned("swapTotalKiB"), swapped = try unsigned("swapUsedKiB")
         let cpu = try decimal(scalar("cpuPercent")), uptime = try decimal(scalar("uptime"))
         guard !hostname.isEmpty, hostname.utf8.count <= 253,
-              !hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !hostname.unicodeScalars.contains(where: { SSHEntryValidation.isControlScalar($0) }),
               (1...1_048_576).contains(cores), memory > 0, used <= memory,
               swapped <= swap, max(memory, swap) <= UInt64(Int64.max / 1024),
               cpu <= 100, uptime <= 1_000_000_000_000,
