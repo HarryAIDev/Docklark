@@ -130,6 +130,9 @@ final class SFTPProcessTransport: SFTPTransport {
         }
     }
     private func read(_ count: Int, deadline: TimeInterval) throws -> Data {
+        // Darwin's FileHandle.fileDescriptor raises an Objective-C exception after close().
+        // Reject closed/cancelled reads before touching the handle; wait() is too late.
+        try check(deadline)
         var result = Data(), buffer = [UInt8](repeating: 0, count: min(count, 16_384))
         let fd = output.fileHandleForReading.fileDescriptor
         while result.count < count {
