@@ -1,0 +1,76 @@
+import Foundation
+
+public enum CommandSendScope: Int, CaseIterable, Sendable {
+    case activeSession, currentWindow, allWindows, selectedSessions
+    public var title: String {
+        switch self {
+        case .activeSession: "当前激活会话"
+        case .currentWindow: "本窗口全部 SSH"
+        case .allWindows: "全部窗口的 SSH"
+        case .selectedSessions: "指定窗口 / 会话"
+        }
+    }
+}
+
+public struct CommandRecipient: Equatable, Sendable {
+    public let sessionID: UUID
+    public let windowID: UUID
+    public let generation: UUID
+    public let isRemote: Bool
+    public let canSend: Bool
+    public init(sessionID: UUID, windowID: UUID, generation: UUID, isRemote: Bool, canSend: Bool) {
+        self.sessionID = sessionID; self.windowID = windowID; self.generation = generation
+        self.isRemote = isRemote; self.canSend = canSend
+    }
+}
+
+/// Snapshot all intended recipients, including temporarily busy ones: never silently send
+/// to only the healthy half of a broadcast. A late connection or reconnect invalidates it.
+public struct CommandDeliveryPlan: Equatable, Sendable {
+    public let scope: CommandSendScope
+    public let recipients: [CommandRecipient]
+    public let hasMissingSelection: Bool
+    public var canSend: Bool { !hasMissingSelection && !recipients.isEmpty && recipients.allSatisfy(\.canSend) }
+    public var requiresConfirmation: Bool { recipients.count > 1 || scope == .currentWindow || scope == .allWindows }
+
+    public init(scope: CommandSendScope, windowID: UUID, activeSession: UUID?, selected: Set<UUID>,
+                candidates: [CommandRecipient]) {
+        self.scope = scope
+        var seen = Set<UUID>()
+        recipients = candidates.filter { candidate in
+            guard seen.insert(candidate.sessionID).inserted else { return false }
+            switch scope {
+            case .activeSession: return candidate.windowID == windowID && candidate.sessionID == activeSession
+            case .currentWindow: return candidate.windowID == windowID && candidate.isRemote
+            case .allWindows: return candidate.isRemote
+            case .selectedSessions: return selected.contains(candidate.sessionID)
+            }
+        }.sorted { $0.sessionID.uuidString < $1.sessionID.uuidString }
+        hasMissingSelection = scope == .selectedSessions && Set(recipients.map(\.sessionID)) != selected
+    }
+
+    /// Readiness changes do not erase a draft; identity/generation/membership changes do.
+    public func hasSameTargets(as other: Self) -> Bool {
+        scope == other.scope && hasMissingSelection == other.hasMissingSelection && recipients.count == other.recipients.count &&
+        zip(recipients, other.recipients).allSatisfy {
+            $0.sessionID == $1.sessionID && $0.generation == $1.generation
+        }
+    }
+    public func canDeliver(comparedWith current: Self) -> Bool {
+        canSend && current.canSend && hasSameTargets(as: current)
+    }
+}
+
+public enum WorkspaceSplitSizing {
+    // A pane owns only tabs, the terminal, a monitor strip and its status line.
+    public static let minimumWidth = 260.0
+    public static let minimumHeight = 200.0
+    public static func position(proposed: Double, available: Double, firstMinimum: Double, secondMinimum: Double) -> Double {
+        guard available.isFinite, available > 0 else { return 0 }
+        let first = firstMinimum.isFinite ? max(0, firstMinimum) : 0
+        let second = secondMinimum.isFinite ? max(0, secondMinimum) : 0
+        // Defensive only: the window's recursive minimum normally prevents this case.
+        if available < first + second { return first + second > 0 ? available * first / (first + second) : available / 2 }
+        return min(available - second, max(first, proposed.isFinite ? proposed : available / 2))
+    }
+}

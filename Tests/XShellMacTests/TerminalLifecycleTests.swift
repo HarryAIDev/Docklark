@@ -150,6 +150,10 @@ final class TerminalLifecycleTests: XCTestCase {
         try await f.wait { f.session.state == .connected }
         XCTAssertTrue(f.session.endpointLabel.contains(String(port))); XCTAssertEqual(f.session.id, id)
         XCTAssertNotNil(f.session.lastManualInvocation); XCTAssertEqual(f.session.configuration.port, 1)
+        XCTAssertEqual(f.session.resourceMonitorTarget?.port, port)
+        XCTAssertEqual(f.session.sftpEndpoint?.port, port)
+        XCTAssertEqual(f.session.sftpEndpoint?.generation, f.session.inputGeneration)
+        XCTAssertTrue(f.session.canOpenSFTP)
         f.type("exit\r")
         try await f.wait { f.session.state == .local }
         f.type("printf KEPT > returned-to-original-directory\r")
@@ -157,6 +161,8 @@ final class TerminalLifecycleTests: XCTestCase {
         f.session.reconnect(); try await f.wait { f.session.state == .connected }
         XCTAssertEqual(f.session.id, id); XCTAssertTrue(f.session.terminal === terminal)
         f.session.disconnect(); try await f.wait { f.session.state == .local }
+        XCTAssertNil(f.session.resourceMonitorTarget); XCTAssertNil(f.session.sftpEndpoint)
+        XCTAssertFalse(f.session.canOpenSFTP)
         XCTAssertEqual(finished, 0)
         f.session.close(); try await f.wait { f.session.state == .closed }
         XCTAssertEqual(finished, 1); XCTAssertFalse(f.session.isRunning)

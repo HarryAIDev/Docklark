@@ -211,13 +211,15 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .disconnect: return session?.canDisconnect == true
         case .reconnect: return session != nil && session?.isClosing == false
         case .upload: return session?.canUpload == true
-        case .fileTransfer: return session?.sftpEndpoint != nil
+        case .fileTransfer:
+            item.toolTip = session?.auxiliaryUnavailableReason ?? "打开当前 SSH 入口的 SFTP；与资源监控设置无关。"
+            return session?.canOpenSFTP == true
         case .find: return workspace?.sessions.isEmpty == false
         case .clearSelection: return session?.terminal.selectionActive == true
         case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
         case .smallerFont: return session != nil && session!.terminal.font.pointSize > 8
         case .defaultFont, .focusTerminal, .renameTab: return session != nil
-        case .focusComposer: return session != nil && session?.isClosing == false
+        case .focusComposer: return workspace != nil
         case .alwaysOnTop:
             item.state = workspace?.window?.level == .floating ? .on : .off
             return workspace != nil && workspace?.window?.styleMask.contains(.fullScreen) == false
@@ -278,9 +280,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             terminal.font = NSFontManager.shared.convert(terminal.font, toSize: CGFloat(size))
         case .focusTerminal: workspace?.focusSelected()
         case .focusComposer:
-            if let workspace, let composer = workspace.panes[workspace.layout.activePane]?.composer {
-                workspace.window?.makeFirstResponder(composer)
-            }
+            if let workspace { workspace.window?.makeFirstResponder(workspace.commandController.composer) }
         case .alwaysOnTop:
             if let window = workspace?.window { window.level = window.level == .floating ? .normal : .floating }
         case .fullScreen:

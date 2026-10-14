@@ -93,10 +93,12 @@ final class ResourceMonitorBar: NSView {
         swapField.stringValue = "Swap " + (sample.swapPercent.map(percent) ?? "未启用")
         loadField.stringValue = "负载 " + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
         uptimeField.stringValue = "运行 \(sample.uptimeLabel)"
-        sourceField.stringValue = "SSH入口 · \(sample.hostname)" + (timestamp.map { " · \($0)" } ?? "")
-        cpuField.toolTip = "\(sample.cpuCount) 个逻辑 CPU 的整体使用率，范围 0～100%；连续两次采样差值，不重复计算 guest 时间。首次采样、重连或恢复监控后需等待下一次刷新。\n\(detail)"
+        sourceField.stringValue = "\(sample.platform.rawValue) · SSH入口 · \(sample.hostname)" + (timestamp.map { " · \($0)" } ?? "")
+        cpuField.toolTip = "\(sample.cpuCount) 个逻辑 CPU 的整体使用率，范围 0～100%。" +
+            (sample.platform == .macOS ? "macOS 使用 top 的第二次快照，覆盖约 1 秒的采样区间。" : "Linux 使用相邻两次计数差值，不重复计算 guest；首次采样需等待下一次刷新。") + "\n\(detail)"
         memoryField.toolTip = "已用 \(bytes(sample.memoryUsedKiB)) / 总计 \(bytes(sample.memoryTotalKiB))\n" +
-            (sample.memoryIsEstimated ? "旧内核没有 MemAvailable，使用可回收缓存近似估算。" : "按 MemTotal − MemAvailable 计算。") + "\n\(detail)"
+            (sample.platform == .macOS ? "macOS 估算：(活跃页 + 固定页 + 压缩器占用页) × 实际页大小；不是活动监视器内存压力指标。" :
+                (sample.memoryIsEstimated ? "旧内核没有 MemAvailable，使用可回收缓存近似估算。" : "按 MemTotal − MemAvailable 计算。")) + "\n\(detail)"
         swapField.toolTip = "已用 \(bytes(sample.swapUsedKiB)) / 总计 \(bytes(sample.swapTotalKiB))\n\(detail)"
         loadField.toolTip = "1 / 5 / 15 分钟负载平均值（不是百分比）；逻辑 CPU：\(sample.cpuCount)。\n\(detail)"
         uptimeField.toolTip = "目标内核运行时长，不是本次 SSH 连接时长。\n\(detail)"

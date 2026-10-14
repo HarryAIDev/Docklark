@@ -3,7 +3,7 @@ import SessionCore
 
 extension SSHSession {
     var sftpEndpoint: SFTPEndpoint? {
-        guard let target = resourceMonitorTarget else { return nil }
+        guard let target = connectionChannel?.authenticatedTarget(isConnected: canOpenSFTP, generation: inputGeneration) else { return nil }
         return try? SFTPEndpoint(generation: target.generation, socketPath: target.socketPath,
                                  host: target.host, port: target.port, username: target.username)
     }
@@ -15,7 +15,7 @@ final class SFTPBrowserCoordinator {
     private var windows: [UUID: SFTPBrowserWindowController] = [:]
     func open(_ session: SSHSession) {
         guard let endpoint = session.sftpEndpoint else {
-            message("当前标签不能打开 SFTP", "请先通过 Docklark 连接管理建立 SSH 连接。手动 SSH 或交互式跳板机内的资产无法自动识别；原有 rz/sz 功能仍可使用。")
+            message("当前标签不能打开 SFTP", session.auxiliaryUnavailableReason ?? "当前连接缺少独立 SFTP 通道；请重连。堡垒机菜单内的资产不会自动映射为 SSH 入口，仍可使用原有 rz/sz。")
             return
         }
         if let current = windows[session.id], current.endpoint == endpoint, current.isAvailable {

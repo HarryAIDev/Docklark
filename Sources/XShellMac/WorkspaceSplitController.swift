@@ -1,0 +1,151 @@
+import AppKit
+import SessionCore
+
+@MainActor
+final class WorkspaceSplitController: NSSplitViewController {
+    private var preferredRatio: Double
+    private var initializingPosition = true
+    private var positioning = false
+    private var lastAvailable: CGFloat = 0
+    private var dividerHandle: SplitDividerHandle?
+    private let firstMinimum: CGFloat
+    private let secondMinimum: CGFloat
+    var onRatioChanged: ((Double) -> Void)?
+
+    init(horizontal: Bool, ratio: Double, first: NSViewController, second: NSViewController,
+         firstMinimum: (width: Double, height: Double), secondMinimum: (width: Double, height: Double)) {
+        preferredRatio = ratio.isFinite ? min(0.99, max(0.01, ratio)) : 0.5
+        self.firstMinimum = CGFloat(horizontal ? firstMinimum.width : firstMinimum.height)
+        self.secondMinimum = CGFloat(horizontal ? secondMinimum.width : secondMinimum.height)
+        super.init(nibName: nil, bundle: nil)
+        splitView = WorkspaceSplitSurface(); splitView.isVertical = horizontal; splitView.dividerStyle = .thin
+        for (controller, minimum) in [(first, self.firstMinimum), (second, self.secondMinimum)] {
+            let item = NSSplitViewItem(viewController: controller)
+            item.minimumThickness = minimum; item.canCollapse = false; addSplitViewItem(item)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(dividerChanged),
+                                               name: NSSplitView.didResizeSubviewsNotification, object: splitView)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init") }
+    private var available: CGFloat { (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) - splitView.dividerThickness }
+    private func installDividerHandle() {
+        splitView.arrangesAllSubviews = false
+        let handle = SplitDividerHandle(split: splitView, firstMinimum: firstMinimum, secondMinimum: secondMinimum)
+        splitView.addSubview(handle); dividerHandle = handle
+    }
+    private func layoutHandle() {
+        guard let handle = dividerHandle, splitView.arrangedSubviews.count == 2 else { return }
+        let first = splitView.arrangedSubviews[0].frame, second = splitView.arrangedSubviews[1].frame
+        if splitView.isVertical {
+            let center = (first.maxX + second.minX) / 2
+            handle.frame = NSRect(x: center - 6, y: splitView.bounds.minY, width: 12, height: splitView.bounds.height)
+        } else {
+            let center = splitView.isFlipped ? (first.maxY + second.minY) / 2 : (first.minY + second.maxY) / 2
+            handle.frame = NSRect(x: splitView.bounds.minX, y: center - 6, width: splitView.bounds.width, height: 12)
+        }
+        splitView.window?.invalidateCursorRects(for: handle)
+    }
+    private func restoreRatioForSize() {
+        guard !positioning, view.window != nil, available >= firstMinimum + secondMinimum else { layoutHandle(); return }
+        positioning = true
+        let space = available
+        let value = WorkspaceSplitSizing.position(proposed: Double(space) * preferredRatio, available: Double(space),
+                                                 firstMinimum: Double(firstMinimum), secondMinimum: Double(secondMinimum))
+        splitView.setPosition(CGFloat(value), ofDividerAt: 0)
+        lastAvailable = space; initializingPosition = false; positioning = false
+        layoutHandle()
+    }
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard splitView.arrangedSubviews.count == 2 else { return }
+        if dividerHandle == nil { installDividerHandle() }
+        if initializingPosition || abs(available - lastAvailable) > 0.5 { restoreRatioForSize() }
+        else { layoutHandle() }
+    }
+    @objc private func dividerChanged() {
+        guard !positioning, splitView.arrangedSubviews.count == 2, available > 0 else { return }
+        if initializingPosition || abs(available - lastAvailable) > 0.5 { restoreRatioForSize(); return }
+        layoutHandle()
+        let first = splitView.arrangedSubviews[0].frame
+        preferredRatio = Double((splitView.isVertical ? first.width : first.height) / available)
+        onRatioChanged?(preferredRatio)
+    }
+}
+
+@MainActor
+final class WorkspaceSplitSurface: NSSplitView {
+    private var handle: SplitDividerHandle? { subviews.compactMap { $0 as? SplitDividerHandle }.first }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let handle, handle.frame.contains(convert(point, from: superview)) { return handle }
+        return super.hitTest(point)
+    }
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren() ?? []
+        return handle.map { children + [$0] } ?? children
+    }
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
+        let match: SplitDividerHandle? = MainActor.assumeIsolated {
+            guard let handle, handle.accessibilityFrame().contains(point) else { return nil }
+            return handle
+        }
+        return match ?? super.accessibilityHitTest(point)
+    }
+}
+
+@MainActor
+final class SplitDividerHandle: NSView {
+    private weak var split: NSSplitView?
+    private let firstMinimum: CGFloat
+    private let secondMinimum: CGFloat
+    init(split: NSSplitView, firstMinimum: CGFloat = 0, secondMinimum: CGFloat = 0) {
+        self.split = split; self.firstMinimum = firstMinimum; self.secondMinimum = secondMinimum
+        super.init(frame: .zero)
+        setAccessibilityElement(true); setAccessibilityRole(.splitter)
+        setAccessibilityLabel("调整分屏比例，双击均分，方向键微调"); setAccessibilityEnabled(true)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(split:)") }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: split?.isVertical == true ? .resizeLeftRight : .resizeUpDown) }
+    private func move(to proposed: CGFloat) {
+        guard let split else { return }
+        let available = (split.isVertical ? split.bounds.width : split.bounds.height) - split.dividerThickness
+        let position = WorkspaceSplitSizing.position(proposed: Double(proposed), available: Double(available),
+                                                    firstMinimum: Double(firstMinimum), secondMinimum: Double(secondMinimum))
+        split.setPosition(CGFloat(position), ofDividerAt: 0)
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard let split, let window, let first = split.arrangedSubviews.first else { return }
+        window.makeFirstResponder(self)
+        if event.clickCount == 2 {
+            move(to: ((split.isVertical ? split.bounds.width : split.bounds.height) - split.dividerThickness) / 2); return
+        }
+        let original = split.isVertical ? first.frame.width : first.frame.height
+        let start = split.convert(event.locationInWindow, from: nil)
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
+                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+            if next.type == .keyDown {
+                if next.keyCode == 53 { move(to: original); return }
+                continue
+            }
+            let point = split.convert(next.locationInWindow, from: nil)
+            let delta = split.isVertical ? point.x - start.x : (split.isFlipped ? point.y - start.y : start.y - point.y)
+            move(to: original + delta)
+            if next.type == .leftMouseUp { return }
+        }
+    }
+    override func keyDown(with event: NSEvent) {
+        guard let split, let first = split.arrangedSubviews.first else { return }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 40 : 10
+        let delta: CGFloat
+        switch event.keyCode {
+        case 123: delta = split.isVertical ? -step : 0
+        case 124: delta = split.isVertical ? step : 0
+        case 125: delta = split.isVertical ? 0 : step
+        case 126: delta = split.isVertical ? 0 : -step
+        default: super.keyDown(with: event); return
+        }
+        move(to: (split.isVertical ? first.frame.width : first.frame.height) + delta)
+    }
+}

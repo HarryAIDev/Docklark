@@ -20,6 +20,10 @@ public struct ManualSSHInvocation: Codable, Equatable, Sendable {
     public let directory: String
     public let endpoint: String
     public let environment: [String: String]
+    // Optional for decoding messages from older helpers; never recover an endpoint from terminal text.
+    public let resolvedHost: String?
+    public let resolvedPort: Int?
+    public let resolvedUsername: String?
 
     /// The shell has already performed quoting and expansion. Never parse keystrokes.
     public static func isInteractiveCandidate(_ arguments: [String]) -> Bool {
@@ -72,6 +76,7 @@ public struct ManualSSHInvocation: Codable, Equatable, Sendable {
               let host = values["hostname"], let user = values["user"], let port = values["port"],
               let configuration = try? SSHLaunchConfiguration(host: host, port: port, username: user) else { return nil }
         self.arguments = arguments; self.directory = directory; endpoint = configuration.endpointLabel
+        resolvedHost = configuration.host; resolvedPort = configuration.port; resolvedUsername = configuration.username
         let keys: Set<String> = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "HOME", "PATH", "LANG", "LC_CTYPE", "LC_ALL", "TERM"]
         self.environment = environment.filter { keys.contains($0.key) }
     }

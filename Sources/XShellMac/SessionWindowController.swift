@@ -3,6 +3,9 @@ import SessionCore
 
 @MainActor
 final class SessionWindowController: NSWindowController, NSWindowDelegate {
+    let workspaceID = UUID()
+    lazy var commandController = WorkspaceCommandController(workspace: self)
+    var acceptsCommandRouting: Bool { !isClosed && !closeAfterExit }
     let store: CatalogStore
     let recents: RecentConnectionsStore
     let colorSettings: TerminalColorSettings
@@ -117,12 +120,15 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard let content = window?.contentView else { return }
         let toolbar = commandToolbarHost
         toolbar.identifier = NSUserInterfaceItemIdentifier("Docklark.ToolbarHost")
-        for view in [favoriteBar, toolbar, layoutContainer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+        let composer = commandController.view
+        for view in [favoriteBar, toolbar, layoutContainer, composer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
             favoriteBar.topAnchor.constraint(equalTo: content.topAnchor), favoriteBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), favoriteBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
             layoutContainer.topAnchor.constraint(equalTo: toolbar.bottomAnchor), layoutContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            layoutContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor), layoutContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            layoutContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor), layoutContainer.bottomAnchor.constraint(equalTo: composer.topAnchor),
+            composer.leadingAnchor.constraint(equalTo: content.leadingAnchor), composer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            composer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
     }
     func installCommandToolbar(menus: WorkspaceMenuController) {
@@ -155,7 +161,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         contentController.addChild(root)
         pin(root.view, to: layoutContainer)
         let minimum = layout.root.minimumSize
-        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + 66))
+        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + 138))
         refreshAll()
     }
     func reloadCatalog() {
@@ -172,7 +178,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"; return button
         }
         favoriteBar.replace([label("★ 收藏", small: true)] + (favorites.isEmpty ? [label("通过连接管理添加收藏", small: true)] : favorites))
-        panes.values.forEach { $0.reloadCatalog() }
+        commandController.reloadCatalog()
         refreshAll()
     }
     @objc private func catalogChanged(_ notification: Notification) {
@@ -221,6 +227,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let s = selected
         commandToolbar?.refresh()
         window?.title = s.map { "\($0.displayName) · Docklark" } ?? "Docklark · 运维工作台"
+        NotificationCenter.default.post(name: WorkspaceCommandController.recipientsChanged, object: self)
     }
     func showSearch() {
         guard !sessions.isEmpty else { return }
@@ -312,129 +319,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }
-        commandToolbar?.stop(); isClosed = true; stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
-    }
-}
-
-@MainActor
-final class WorkspaceSplitController: NSSplitViewController {
-    private let initialRatio: Double
-    private var initializingPosition = true
-    private var dividerHandle: NSView?
-    var onRatioChanged: ((Double) -> Void)?
-    init(horizontal: Bool, ratio: Double, first: NSViewController, second: NSViewController,
-         firstMinimum: (width: Double, height: Double), secondMinimum: (width: Double, height: Double)) {
-        initialRatio = ratio
-        super.init(nibName: nil, bundle: nil)
-        splitView = WorkspaceSplitSurface()
-        splitView.isVertical = horizontal; splitView.dividerStyle = .thin
-        for (controller, minimum) in [(first, firstMinimum), (second, secondMinimum)] {
-            let item = NSSplitViewItem(viewController: controller)
-            item.minimumThickness = horizontal ? minimum.width : minimum.height
-            item.canCollapse = false
-            addSplitViewItem(item)
-        }
-        NotificationCenter.default.addObserver(self, selector: #selector(dividerChanged),
-            name: NSSplitView.didResizeSubviewsNotification, object: splitView)
-    }
-    required init?(coder: NSCoder) { fatalError("Use init") }
-    private var available: CGFloat { (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) - splitView.dividerThickness }
-    private func installDividerHandle() {
-        // Keep the thin visual divider, but give mouse/keyboard users a ten-point handle.
-        // Explicit hit testing also prevents terminal views from claiming its edge pixels.
-        splitView.arrangesAllSubviews = false
-        let handle = SplitDividerHandle(split: splitView)
-        handle.translatesAutoresizingMaskIntoConstraints = false; splitView.addSubview(handle)
-        dividerHandle = handle
-        let firstView = splitView.arrangedSubviews[0]
-        if splitView.isVertical {
-            NSLayoutConstraint.activate([
-                handle.centerXAnchor.constraint(equalTo: firstView.trailingAnchor, constant: 0.5),
-                handle.widthAnchor.constraint(equalToConstant: 10),
-                handle.topAnchor.constraint(equalTo: splitView.topAnchor), handle.bottomAnchor.constraint(equalTo: splitView.bottomAnchor)
-            ])
-        } else {
-            NSLayoutConstraint.activate([
-                handle.centerYAnchor.constraint(equalTo: firstView.bottomAnchor, constant: 0.5),
-                handle.heightAnchor.constraint(equalToConstant: 10),
-                handle.leadingAnchor.constraint(equalTo: splitView.leadingAnchor), handle.trailingAnchor.constraint(equalTo: splitView.trailingAnchor)
-            ])
-        }
-    }
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        guard splitView.arrangedSubviews.count == 2 else { return }
-        if dividerHandle == nil { installDividerHandle() }
-        guard initializingPosition, view.window != nil,
-              available >= splitViewItems.reduce(0, { $0 + $1.minimumThickness }) else { return }
-        splitView.setPosition(available * initialRatio, ofDividerAt: 0)
-        initializingPosition = false; dividerChanged()
-    }
-    @objc private func dividerChanged() {
-        guard !initializingPosition, splitView.arrangedSubviews.count == 2, available > 0 else { return }
-        let first = splitView.arrangedSubviews[0].frame
-        onRatioChanged?((splitView.isVertical ? first.width : first.height) / available)
-    }
-}
-
-@MainActor
-final class WorkspaceSplitSurface: NSSplitView {
-    private var handle: SplitDividerHandle? { subviews.compactMap { $0 as? SplitDividerHandle }.first }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if let handle, handle.frame.contains(convert(point, from: superview)) { return handle }
-        return super.hitTest(point)
-    }
-    override func accessibilityChildren() -> [Any]? {
-        let children = super.accessibilityChildren() ?? []
-        return handle.map { children + [$0] } ?? children
-    }
-    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
-        let match: SplitDividerHandle? = MainActor.assumeIsolated {
-            guard let handle, handle.accessibilityFrame().contains(point) else { return nil }
-            return handle
-        }
-        return match ?? super.accessibilityHitTest(point)
-    }
-}
-
-@MainActor
-final class SplitDividerHandle: NSView {
-    private weak var split: NSSplitView?
-    init(split: NSSplitView) {
-        self.split = split; super.init(frame: .zero)
-        setAccessibilityElement(true); setAccessibilityRole(.splitter)
-        setAccessibilityLabel("调整分屏比例"); setAccessibilityEnabled(true)
-    }
-    required init?(coder: NSCoder) { fatalError("Use init(split:)") }
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: split?.isVertical == true ? .resizeLeftRight : .resizeUpDown) }
-    override func mouseDown(with event: NSEvent) {
-        guard let split, let window, let first = split.arrangedSubviews.first else { return }
-        let original = split.isVertical ? first.frame.width : first.frame.height
-        window.makeFirstResponder(self)
-        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
-                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
-            if next.type == .keyDown {
-                if next.keyCode == 53 { split.setPosition(original, ofDividerAt: 0); return }
-                continue
-            }
-            let point = split.convert(next.locationInWindow, from: nil)
-            split.setPosition(split.isVertical ? point.x : (split.isFlipped ? point.y : split.bounds.height - point.y), ofDividerAt: 0)
-            if next.type == .leftMouseUp { return }
-        }
-    }
-    override func keyDown(with event: NSEvent) {
-        guard let split, let first = split.arrangedSubviews.first else { return }
-        let delta: CGFloat
-        switch event.keyCode {
-        case 123: delta = split.isVertical ? -10 : 0
-        case 124: delta = split.isVertical ? 10 : 0
-        case 125: delta = split.isVertical ? 0 : 10
-        case 126: delta = split.isVertical ? 0 : -10
-        default: super.keyDown(with: event); return
-        }
-        split.setPosition((split.isVertical ? first.frame.width : first.frame.height) + delta, ofDividerAt: 0)
+        commandToolbar?.stop(); isClosed = true; commandController.stop(); stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
     }
 }

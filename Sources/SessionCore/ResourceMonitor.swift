@@ -29,7 +29,7 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public var cpuPercent: Double?
     public var updatedAt: Date?
     public var isStale = false
-    public var message = "连接后采集 Linux 资源"
+    public var message = "连接后采集 Linux / macOS 资源"
     public init() {}
 }
 
@@ -46,7 +46,7 @@ public final class ResourceMonitor {
     private var target: RemoteMonitorTarget?
     private var interval = ResourceMonitorPreferences.defaultInterval
     private var enabled = true
-    private var idleReason = "连接后采集 Linux 资源"
+    private var idleReason = "连接后采集 Linux / macOS 资源"
     private var epoch = UUID()
     private var previous: RemoteMetricsSample?
     private var timer: DispatchSourceTimer?

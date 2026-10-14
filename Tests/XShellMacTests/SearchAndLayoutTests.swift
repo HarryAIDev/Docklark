@@ -177,8 +177,8 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertEqual(workspace.layout.panes.count, 3)
         XCTAssertEqual(workspace.sessions.map(\.id), [a.id, c.id, b.id])
         for pane in workspace.panes.values {
-            XCTAssertGreaterThanOrEqual(pane.view.bounds.width, 420)
-            XCTAssertGreaterThanOrEqual(pane.view.bounds.height, 340)
+            XCTAssertGreaterThanOrEqual(pane.view.bounds.width, CGFloat(WorkspaceSplitSizing.minimumWidth))
+            XCTAssertGreaterThanOrEqual(pane.view.bounds.height, CGFloat(WorkspaceSplitSizing.minimumHeight))
             let button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == pane.state?.selected })
             XCTAssertEqual(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemGreen)
             XCTAssertNotNil(pane.selected?.terminal.window)
@@ -210,12 +210,12 @@ final class SearchAndLayoutTests: XCTestCase {
         try await settle(workspace)
         XCTAssertEqual(workspace.panes[firstPane]!.view.frame.width, width, accuracy: 2)
         workspace.window?.setContentSize(NSSize(width: 1000, height: 800)); try await settle(workspace)
-        XCTAssertGreaterThanOrEqual(workspace.panes[firstPane]!.view.bounds.width, 420)
+        XCTAssertGreaterThanOrEqual(workspace.panes[firstPane]!.view.bounds.width, CGFloat(WorkspaceSplitSizing.minimumWidth))
         XCTAssertTrue(workspace.session(a.id) === a)
     }
     func testSmallCanvasRejectsNestedSplitAndClampsDividerWithoutLosingSessions() async throws {
         let workspace = try makeWorkspace()
-        try setLayoutCanvas(workspace, width: 1000, height: 700)
+        try setLayoutCanvas(workspace, width: 1000, height: 500)
         let a = add("A", to: workspace), b = add("B", to: workspace), c = add("C", to: workspace)
         try await settle(workspace)
         let pane = workspace.layout.activePane
@@ -227,7 +227,7 @@ final class SearchAndLayoutTests: XCTestCase {
         let split = try XCTUnwrap(descendants(workspace.layoutContainer).compactMap { $0 as? NSSplitView }.first)
         split.setPosition(790, ofDividerAt: 0); try await settle(workspace)
         XCTAssertLessThan(split.arrangedSubviews[0].frame.width, 790)
-        for view in split.arrangedSubviews { XCTAssertGreaterThanOrEqual(view.frame.width, 420) }
+        for view in split.arrangedSubviews { XCTAssertGreaterThanOrEqual(view.frame.width, CGFloat(WorkspaceSplitSizing.minimumWidth)) }
         XCTAssertTrue(workspace.session(a.id) === a)
         XCTAssertTrue(workspace.session(b.id) === b)
         XCTAssertTrue(workspace.session(c.id) === c)
@@ -250,7 +250,9 @@ final class SearchAndLayoutTests: XCTestCase {
         target.window?.close() // Also closes the finder created through the rebound callback.
     }
     func testInvalidDropsCancellationAndMinimumSizeAreTransactional() async throws {
-        let workspace = try makeWorkspace(); let a = add("A", to: workspace), b = add("B", to: workspace)
+        let workspace = try makeWorkspace()
+        try setLayoutCanvas(workspace, width: 1000, height: 500)
+        let a = add("A", to: workspace), b = add("B", to: workspace)
         try await settle(workspace)
         let before = workspace.layout
         XCTAssertFalse(SessionMoveCoordinator.shared.finishDrag(a.id, from: workspace, at: NSPoint(x: -100, y: -100), cancelled: true))

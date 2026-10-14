@@ -6,8 +6,13 @@ final class SessionMoveCoordinator {
     static let shared = SessionMoveCoordinator()
     private let windows = NSHashTable<SessionWindowController>.weakObjects()
     private var preview: DropPreviewView?
-    func register(_ controller: SessionWindowController) { windows.add(controller) }
-    func unregister(_ controller: SessionWindowController) { windows.remove(controller) }
+    var registeredWorkspaces: [SessionWindowController] { windows.allObjects.filter(\.acceptsCommandRouting) }
+    func register(_ controller: SessionWindowController) {
+        windows.add(controller); NotificationCenter.default.post(name: WorkspaceCommandController.recipientsChanged, object: controller)
+    }
+    func unregister(_ controller: SessionWindowController) {
+        windows.remove(controller); NotificationCenter.default.post(name: WorkspaceCommandController.recipientsChanged, object: controller)
+    }
     struct Destination {
         let workspace: SessionWindowController
         let pane: SessionPaneController
@@ -55,8 +60,9 @@ final class SessionMoveCoordinator {
         if let edge {
             if source === destination, let origin = source.layout.containing(id), origin.id == pane, origin.tabs.count == 1 { return false }
             guard let view = destination.panes[pane]?.view else { return false }
-            if edge.horizontal { return view.bounds.width >= 841 && view.bounds.height >= 340 }
-            return view.bounds.height >= 681 && view.bounds.width >= 420
+            let width = WorkspaceSplitSizing.minimumWidth, height = WorkspaceSplitSizing.minimumHeight
+            if edge.horizontal { return view.bounds.width >= width * 2 + 1 && view.bounds.height >= height }
+            return view.bounds.height >= height * 2 + 1 && view.bounds.width >= width
         }
         return true
     }

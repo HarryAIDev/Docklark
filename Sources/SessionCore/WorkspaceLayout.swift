@@ -37,7 +37,7 @@ public indirect enum WorkspaceNode: Equatable, Sendable {
     }
     public var minimumSize: (width: Double, height: Double) {
         switch self {
-        case .pane: (420, 340)
+        case .pane: (WorkspaceSplitSizing.minimumWidth, WorkspaceSplitSizing.minimumHeight)
         case .split(_, let horizontal, _, let first, let second):
             horizontal ? (first.minimumSize.width + second.minimumSize.width + 1,
                           max(first.minimumSize.height, second.minimumSize.height))
@@ -123,5 +123,8 @@ public struct WorkspaceLayout: Equatable, Sendable {
         guard next.insert(tab, in: destination, at: index, edge: edge) else { return false }
         self = next; return true
     }
-    public mutating func setRatio(_ ratio: Double, for split: UUID) { root = root.adjusting(split, ratio: ratio) }
+    public mutating func setRatio(_ ratio: Double, for split: UUID) {
+        guard ratio.isFinite else { return }
+        root = root.adjusting(split, ratio: ratio)
+    }
 }

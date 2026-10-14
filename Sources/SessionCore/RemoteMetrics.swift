@@ -5,7 +5,7 @@ public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidTarget: "监控目标无效。"
-        case .invalidSample: "未收到有效的 Linux 资源数据；目标可能不是 Linux 或不允许独立命令通道。"
+        case .invalidSample: "未收到有效的 Linux / macOS 资源数据；请检查目标系统及独立 SSH 命令通道权限。"
         case .outputLimit: "监控响应超过安全上限，已停止本次采集。"
         case .timeout: "监控采集超时；终端连接不受影响。"
         case .cancelled: "监控采集已取消。"
@@ -19,7 +19,7 @@ public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
 /// remote installation, Python dependency, background daemon or remote temporary file.
 public enum RemoteMetricsCommand {
     public static let maximumBytes = 64 * 1024
-    public static let script = #"""
+    public static let linuxScript = #"""
     LC_ALL=C; export LC_ALL
     PATH=/usr/bin:/bin; export PATH
     for f in /proc/stat /proc/meminfo /proc/loadavg /proc/uptime /proc/sys/kernel/hostname; do
@@ -45,6 +45,9 @@ public enum RemoteMetricsCommand {
     ' /proc/stat /proc/meminfo /proc/loadavg /proc/uptime || exit 65
     printf 'DOCKLARK_METRICS_END\n'
     """#
+    public static var script: String {
+        "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nLC_ALL=C; export LC_ALL\ncase $(uname -s) in\nLinux)\n" + linuxScript + "\n;;\nDarwin)\n" + DarwinMetricsCommand.script + "\n;;\n*) exit 65;;\nesac"
+    }
     public static var remoteCommand: String {
         "sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -105,6 +108,8 @@ public struct RemoteMetricsSample: Equatable, Sendable {
     public let swapUsedKiB: UInt64
     public let load: [Double]
     public let uptime: TimeInterval
+    public var platform: RemoteMetricsPlatform = .linux
+    public var sampledCPUPercent: Double? = nil
     public var memoryPercent: Double { 100 * Double(memoryUsedKiB) / Double(memoryTotalKiB) }
     public var swapPercent: Double? { swapTotalKiB == 0 ? nil : 100 * Double(swapUsedKiB) / Double(swapTotalKiB) }
 
@@ -112,6 +117,7 @@ public struct RemoteMetricsSample: Equatable, Sendable {
         guard data.count <= RemoteMetricsCommand.maximumBytes,
               let text = String(data: data, encoding: .utf8) else { throw ResourceMonitorError.invalidSample }
         let lines = text.components(separatedBy: .newlines)
+        if lines.contains(DarwinMetricsCommand.marker) { return try parseDarwin(lines) }
         guard let begin = lines.firstIndex(of: "DOCKLARK_METRICS_V1"),
               let end = lines.firstIndex(of: "DOCKLARK_METRICS_END"), begin < end,
               lines.filter({ $0 == "DOCKLARK_METRICS_V1" }).count == 1,
@@ -180,6 +186,8 @@ public struct RemoteMetricsSample: Equatable, Sendable {
                     swapTotalKiB: swap, swapUsedKiB: swap - swapFree, load: try loads.map(decimal), uptime: uptime)
     }
     public func cpuPercent(since previous: Self?) -> Double? {
+        if platform == .macOS { return sampledCPUPercent }
+        guard previous?.platform == .linux else { return nil }
         guard let previous, hostname == previous.hostname, bootTime == previous.bootTime,
               cpuCount == previous.cpuCount, uptime > previous.uptime else { return nil }
         var deltas: [Double] = []
