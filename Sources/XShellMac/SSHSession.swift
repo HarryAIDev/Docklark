@@ -28,6 +28,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private var bridgeClient: Int32?
     private(set) var connectionChannel: SSHConnectionChannel?
     private var multiplexingSocketPath: String?
+    private var multiplexingDirectory: SSHMultiplexingDirectory?
     private var channelPreparationError: String?
     private let helperExecutable: String
     private let environmentOverride: [String: String]?
@@ -252,9 +253,11 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
             connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
             do {
-                // Reserve only the main SSH connection's local reuse address. SFTP and
-                // monitoring open their remote subsystem/exec channels on demand later.
-                let path = try SSHConnectionChannel.socketPath(directoryPath: control.directoryPath, generation: inputGeneration)
+                // Reserve a short, generation-owned address independently of the local
+                // terminal bridge. SFTP/monitoring reuse this authenticated master later.
+                let directory = try SSHMultiplexingDirectory(generation: inputGeneration)
+                multiplexingDirectory = directory
+                let path = directory.socketPath
                 multiplexingSocketPath = path
                 connectionArguments = RemoteMetricsCommand.masterOptions(socketPath: path) + connectionArguments
             } catch {
@@ -318,6 +321,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func cleanRemote() {
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
+        // beginStop invalidates consumers immediately; remove the address only after
+        // the master exits, so an old process cannot unlink a reconnect's socket.
+        multiplexingDirectory?.close(); multiplexingDirectory = nil
         askPassContext?.close(); askPassContext = nil; clearWriter()
         dismissChooser(); timer?.invalidate(); timer = nil; transfer.connectionClosed()
         remoteProcess = nil

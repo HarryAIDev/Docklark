@@ -4,6 +4,8 @@ import SessionCore
 /// Fixed-size category pages keep authentication controls stable across repeated opens.
 @MainActor
 final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NSTabViewDelegate {
+    // Keep legacy .interactive decoding in SessionCore, but never offer it for editing.
+    static let authenticationMethods: [SSHAuthenticationMethod] = [.password, .privateKey]
     private let current: ConnectionProfile
     private let isNew: Bool
     private let requiresPassword: Bool
@@ -52,10 +54,13 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         groupField.completes = true; groupField.stringValue = current.group
         keyField.stringValue = current.identityFile; keyField.isEditable = false; keyField.isSelectable = true
         keyField.placeholderString = "选择私钥文件，或从密钥管理中创建 / 导入"
-        passwordField.placeholderString = isNew || requiresPassword ? "输入 SSH 登录密码" : "留空保留该地址下已保存的密码"
+        passwordField.placeholderString = isNew || requiresPassword || current.authenticationMethod != .password ? "输入 SSH 登录密码" : "留空保留该地址下已保存的密码"
         favorite.state = current.favorite ? .on : .off
-        authenticationPicker.addItems(withTitles: SSHAuthenticationMethod.allCases.map(\.title))
-        authenticationPicker.selectItem(at: SSHAuthenticationMethod.allCases.firstIndex(of: current.authenticationMethod) ?? 0)
+        authenticationPicker.addItems(withTitles: Self.authenticationMethods.map(\.title))
+        let method = current.authenticationMethod == .interactive
+            ? (current.identityFile.isEmpty ? SSHAuthenticationMethod.password : .privateKey)
+            : current.authenticationMethod
+        authenticationPicker.selectItem(at: Self.authenticationMethods.firstIndex(of: method) ?? 0)
         authenticationPicker.target = self; authenticationPicker.action = #selector(authenticationChanged)
         terminalColorPicker.addItem(withTitle: "继承全局")
         for choice in colors.choices {
@@ -216,7 +221,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     }
     private var selectedMethod: SSHAuthenticationMethod {
         let index = authenticationPicker.indexOfSelectedItem
-        return SSHAuthenticationMethod.allCases.indices.contains(index) ? SSHAuthenticationMethod.allCases[index] : .password
+        return Self.authenticationMethods.indices.contains(index) ? Self.authenticationMethods[index] : .password
     }
     private func chooseKey() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false; panel.showsHiddenFiles = true
@@ -227,7 +232,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         let manager = SSHKeyManagerController(referencedPaths: keyReferences + [current.identityFile, keyField.stringValue])
         if let path = manager.runSelection() {
             keyField.stringValue = path
-            authenticationPicker.selectItem(at: SSHAuthenticationMethod.allCases.firstIndex(of: .privateKey) ?? 1)
+            authenticationPicker.selectItem(at: Self.authenticationMethods.firstIndex(of: .privateKey) ?? 1)
             authenticationChanged(); categoryTabs.selectTabViewItem(at: 0)
         }
     }

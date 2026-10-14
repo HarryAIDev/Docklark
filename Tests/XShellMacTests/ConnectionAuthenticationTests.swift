@@ -43,12 +43,13 @@ final class ConnectionAuthenticationTests: XCTestCase {
             }
             XCTAssertTrue(editor.passwordField.isEnabled)
             XCTAssertFalse(editor.keyField.isEnabled)
-            for method in SSHAuthenticationMethod.allCases.indices {
+            XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
+            for method in ConnectionEditorController.authenticationMethods.indices {
                 editor.authenticationPicker.selectItem(at: method)
                 editor.authenticationChanged(); root.layoutSubtreeIfNeeded()
                 XCTAssertEqual(editor.formRows.map(\.frame), frames)
-                XCTAssertEqual(editor.passwordField.isEnabled, SSHAuthenticationMethod.allCases[method] == .password)
-                XCTAssertEqual(editor.keyField.isEnabled, SSHAuthenticationMethod.allCases[method] == .privateKey)
+                XCTAssertEqual(editor.passwordField.isEnabled, ConnectionEditorController.authenticationMethods[method] == .password)
+                XCTAssertEqual(editor.keyField.isEnabled, ConnectionEditorController.authenticationMethods[method] == .privateKey)
             }
             if iteration < 2 {
                 editor.authenticationPicker.selectItem(at: 0); editor.authenticationChanged()
@@ -66,6 +67,46 @@ final class ConnectionAuthenticationTests: XCTestCase {
         XCTAssertTrue(editor.keyField.isEnabled)
         XCTAssertFalse(editor.passwordField.isEnabled)
         XCTAssertEqual(editor.passwordField.stringValue, "")
+    }
+    func testExplicitInteractiveProfileOffersOnlyPasswordAndKeyWithoutMutatingOriginal() throws {
+        _ = NSApplication.shared
+        let profile = ConnectionProfile(name: "旧交互连接", host: "server.example", username: "tester", authentication: .interactive)
+        let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: JSONEncoder().encode(profile))
+        XCTAssertEqual(decoded.authenticationMethod, .interactive)
+        let editor = ConnectionEditorController(existing: decoded)
+        defer { editor.window?.close() }
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "密码")
+        XCTAssertTrue(editor.passwordField.isEnabled)
+        XCTAssertFalse(editor.keyField.isEnabled)
+        XCTAssertEqual(editor.passwordField.placeholderString, "输入 SSH 登录密码")
+        XCTAssertNil(editor.result)
+        XCTAssertEqual(decoded.authentication, .interactive)
+    }
+    func testExplicitInteractiveProfileWithIdentitySelectsPrivateKey() throws {
+        _ = NSApplication.shared
+        let profile = ConnectionProfile(name: "旧交互密钥", host: "server.example", username: "tester",
+                                        identityFile: "/tmp/test-key", authentication: .interactive)
+        let editor = ConnectionEditorController(existing: profile)
+        defer { editor.window?.close() }
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "私钥")
+        XCTAssertTrue(editor.keyField.isEnabled)
+        XCTAssertFalse(editor.passwordField.isEnabled)
+        XCTAssertEqual(editor.keyField.stringValue, profile.identityFile)
+    }
+    func testLegacyMissingAuthenticationRemainsReadableButEditorUsesPassword() throws {
+        _ = NSApplication.shared
+        let profile = ConnectionProfile(name: "无认证字段", host: "server.example", username: "tester")
+        let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: JSONEncoder().encode(profile))
+        XCTAssertNil(decoded.authentication)
+        XCTAssertEqual(decoded.authenticationMethod, .interactive)
+        let editor = ConnectionEditorController(existing: decoded)
+        defer { editor.window?.close() }
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "密码")
+        XCTAssertTrue(editor.passwordField.stringValue.isEmpty)
+        XCTAssertNil(editor.result)
     }
     func testSavePasswordUsesVaultNotCatalogAndBlankEditRetainsIt() async throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }

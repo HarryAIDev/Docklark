@@ -44,7 +44,8 @@ final class WorkspaceCommandController: NSObject {
         groups.widthAnchor.constraint(equalToConstant: 112).isActive = true
         let manage = ActionButton("管理命令") { [weak self] in self?.workspace?.onManageCommands?() }
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let tools = NSStackView(views: [scopePicker, targetButton, groups, quickBar, manage])
+        let tools = NSStackView(views: [groups, quickBar, manage])
+        tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         tools.spacing = 6; tools.orientation = .horizontal; tools.alignment = .centerY; tools.distribution = .fill
         composer.minSize = .zero; composer.isRichText = false
         composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -55,13 +56,19 @@ final class WorkspaceCommandController: NSObject {
         composer.textContainer?.containerSize.height = CGFloat.greatestFiniteMagnitude
         composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         composer.onSubmit = { [weak self] in self?.sendComposer() }
-        composer.toolTip = "回车发送并执行，Shift + 回车换行。多目标发送须确认；密码和验证码请在对应终端输入。"
+        composer.toolTip = "回车发送并执行，Shift + 回车换行。按左侧范围直接发送；密码和验证码请在对应终端输入。"
         let scroll = NSScrollView(); scroll.documentView = composer; scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
         scroll.heightAnchor.constraint(equalToConstant: 26).isActive = true
         sendButton.bezelStyle = .rounded; sendButton.target = self; sendButton.action = #selector(submit)
         sendButton.setContentHuggingPriority(.required, for: .horizontal)
-        let input = NSStackView(views: [scroll, sendButton]); input.spacing = 6
+        scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        scopePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let input = NSStackView(views: [scopePicker, targetButton, scroll, sendButton])
+        input.identifier = NSUserInterfaceItemIdentifier("Docklark.ComposerInputRow")
+        input.orientation = .horizontal; input.alignment = .centerY; input.distribution = .fill
+        input.detachesHiddenViews = true; input.spacing = 6
         let root = NSStackView(views: [tools, input]); root.orientation = .vertical; root.alignment = .leading
         root.spacing = 4; root.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
         for row in [tools, input] { row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true }
@@ -104,6 +111,7 @@ final class WorkspaceCommandController: NSObject {
             if plan.map({ !lastPlan.hasSameTargets(as: $0) }) ?? true { clearDraft() }
         }
         lastPlan = plan
+        targetButton.isHidden = scope != .selectedSessions
         targetButton.isEnabled = scope == .selectedSessions
         targetButton.title = selectedSessionIDs.isEmpty ? "选择目标…" : "已选 \(selectedSessionIDs.count)…"
         let count = plan?.recipients.count ?? 0
@@ -117,7 +125,7 @@ final class WorkspaceCommandController: NSObject {
         }.joined(separator: "\n")
         scopePicker.toolTip = scope.title + "（\(count) 个）\n" + details +
             "\n全窗口范围只包含 SSH，不广播到本地 shell；指定目标按会话 ID 固定。"
-        sendButton.toolTip = plan?.canSend == true ? "回车执行 · 多目标发送前逐次确认" : "目标为空、尚在认证、正在传输或窗口有未完成对话框；不会静默跳过部分目标。"
+        sendButton.toolTip = plan?.canSend == true ? "回车直接发送并执行 · 仅标记为危险的快捷命令需确认" : "目标为空、尚在认证、正在传输或窗口有未完成对话框；不会静默跳过部分目标。"
     }
 
     @objc private func chooseTargets() {
@@ -197,9 +205,10 @@ final class WorkspaceCommandController: NSObject {
                 "\n\n" + String(text.prefix(1000)) + "\n\n同一主机的多个会话会分别收到命令。请确认目标都处于 shell，不是密码提示、编辑器或堡垒机菜单。"
             guard approveDelivery?(title, details) ?? confirm(title, details, accept: execute ? "确认执行" : "确认发送") else { return false }
         }
-        // Modal confirmation runs an event loop. Recheck the ENTIRE recipient set and generation.
+        // Recheck every recipient even without a dialog. Dangerous-command confirmation
+        // runs an event loop, so it must not bypass identity/generation/readiness checks.
         guard let current = currentPlan(), plan.canDeliver(comparedWith: current) else {
-            message("命令未发送", "确认期间有会话重连、关闭、忙碌或发送范围变化。请重新确认。"); refresh(); return false
+            message("命令未发送", "发送前有会话重连、关闭、忙碌或发送范围变化。请重新选择目标。"); refresh(); return false
         }
         var sent: [String] = []
         for recipient in plan.recipients {

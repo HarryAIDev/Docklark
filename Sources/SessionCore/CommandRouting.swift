@@ -31,7 +31,9 @@ public struct CommandDeliveryPlan: Equatable, Sendable {
     public let recipients: [CommandRecipient]
     public let hasMissingSelection: Bool
     public var canSend: Bool { !hasMissingSelection && !recipients.isEmpty && recipients.allSatisfy(\.canSend) }
-    public var requiresConfirmation: Bool { recipients.count > 1 || scope == .currentWindow || scope == .allWindows }
+    /// The scope is explicitly selected beside the input. Broadcasting alone does not
+    /// require a second confirmation; dangerous quick commands are confirmed by the UI.
+    public var requiresConfirmation: Bool { false }
 
     public init(scope: CommandSendScope, windowID: UUID, activeSession: UUID?, selected: Set<UUID>,
                 candidates: [CommandRecipient]) {

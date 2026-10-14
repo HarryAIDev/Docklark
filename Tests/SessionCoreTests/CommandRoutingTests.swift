@@ -18,16 +18,16 @@ final class CommandRoutingTests: XCTestCase {
     }
     func testCurrentWindowExcludesOtherWindowsAndLocalShells() {
         XCTAssertEqual(plan(.currentWindow).recipients.map(\.sessionID), [a])
-        XCTAssertTrue(plan(.currentWindow).requiresConfirmation)
+        XCTAssertFalse(plan(.currentWindow).requiresConfirmation)
     }
     func testAllWindowsIncludesRemoteBackgroundTabsButNotLocalShells() {
         XCTAssertEqual(Set(plan(.allWindows).recipients.map(\.sessionID)), [a, b])
-        XCTAssertTrue(plan(.allWindows).requiresConfirmation)
+        XCTAssertFalse(plan(.allWindows).requiresConfirmation)
     }
     func testExplicitSelectionSupportsLocalAndRemoteWithoutFocusRetargeting() {
         let selected = plan(.selectedSessions, selected: [local, b])
         XCTAssertEqual(Set(selected.recipients.map(\.sessionID)), [local, b])
-        XCTAssertTrue(selected.canSend); XCTAssertTrue(selected.requiresConfirmation)
+        XCTAssertTrue(selected.canSend); XCTAssertFalse(selected.requiresConfirmation)
     }
     func testEmptySelectionAndMissingSelectedTargetsCannotSend() {
         XCTAssertFalse(plan(.selectedSessions).canSend)
@@ -41,17 +41,17 @@ final class CommandRoutingTests: XCTestCase {
         XCTAssertEqual(busy.recipients.count, 2); XCTAssertFalse(busy.canSend)
         XCTAssertTrue(old.hasSameTargets(as: busy)); XCTAssertFalse(old.canDeliver(comparedWith: busy))
     }
-    func testReconnectInvalidatesApprovedPlan() {
+    func testReconnectInvalidatesDeliveryPlan() {
         let old = plan(.allWindows)
         let changed = plan(.allWindows, candidates: [recipient(a), recipient(b, other: true, generation: UUID())])
         XCTAssertFalse(old.hasSameTargets(as: changed)); XCTAssertFalse(old.canDeliver(comparedWith: changed))
     }
-    func testNewAndClosedSessionsInvalidateApprovedBroadcast() {
+    func testNewAndClosedSessionsInvalidateBroadcast() {
         let old = plan(.allWindows)
         XCTAssertFalse(old.canDeliver(comparedWith: plan(.allWindows, candidates: [recipient(a)])))
         XCTAssertFalse(old.canDeliver(comparedWith: plan(.allWindows, candidates: [recipient(a), recipient(b, other: true), recipient(UUID())])))
     }
-    func testScopeChangeRequiresFreshConfirmationEvenForSameRecipients() {
+    func testScopeChangeInvalidatesDraftEvenWithoutConfirmation() {
         XCTAssertFalse(plan(.activeSession).canDeliver(comparedWith: plan(.currentWindow)))
     }
     func testTabMovePreservesAnExplicitTargetInsteadOfChoosingReplacement() {
