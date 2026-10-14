@@ -22,8 +22,10 @@ final class WorkspaceLayoutTests: XCTestCase {
             XCTAssertEqual(layout.tabs, edge.before ? [b, a] : [a, b])
             guard case .split(_, let horizontal, let ratio, _, _) = layout.root else { return XCTFail("Expected split") }
             XCTAssertEqual(horizontal, edge.horizontal); XCTAssertEqual(ratio, 0.5)
-            XCTAssertEqual(layout.root.minimumSize.width, edge.horizontal ? 841 : 420)
-            XCTAssertEqual(layout.root.minimumSize.height, edge.horizontal ? 340 : 681)
+            let minimumWidth = WorkspaceSplitSizing.minimumWidth
+            let minimumHeight = WorkspaceSplitSizing.minimumHeight
+            XCTAssertEqual(layout.root.minimumSize.width, edge.horizontal ? minimumWidth * 2 + 1 : minimumWidth)
+            XCTAssertEqual(layout.root.minimumSize.height, edge.horizontal ? minimumHeight : minimumHeight * 2 + 1)
         }
     }
     func testNestedSplitsCollapseWithoutLosingNeighborTabsOrRatios() {
