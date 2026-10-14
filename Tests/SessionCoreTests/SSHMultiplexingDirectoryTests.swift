@@ -8,14 +8,12 @@ import Glibc
 @testable import SessionCore
 
 final class SSHMultiplexingDirectoryTests: XCTestCase {
-    private func directory(_ generation: UUID = UUID()) throws -> SSHMultiplexingDirectory {
-        let value = try SSHMultiplexingDirectory(generation: generation)
-        addTeardownBlock { value.close() }
-        return value
-    }
+    // 非 Sendable 目录对象仅在当前同步测试内使用和清理，不交给
+    // XCTest 的 @MainActor teardown 闭包后再返回给非隔离的调用者。
 
     func testShortLiteralPathReservesDarwinAliasAndOpenSSHBindSuffix() throws {
-        let generation = UUID(), value = try directory(generation)
+        let generation = UUID(), value = try SSHMultiplexingDirectory(generation: generation)
+        defer { value.close() }
         XCTAssertEqual(value.generation, generation)
         XCTAssertEqual(value.socketPath, "/tmp/docklark-" + generation.uuidString.replacingOccurrences(of: "-", with: "") + "/m")
         XCTAssertEqual(value.socketPath.utf8.count, 48)
@@ -25,7 +23,8 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     }
 
     func testDirectoryIsOwnedPrivateAndIndependentOfBridge() throws {
-        let value = try directory()
+        let value = try SSHMultiplexingDirectory(generation: UUID())
+        defer { value.close() }
         var info = stat()
         XCTAssertEqual(lstat(value.directoryPath, &info), 0)
         XCTAssertEqual(info.st_mode & mode_t(0o777), mode_t(0o700))
@@ -36,8 +35,10 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     func testLastUUIDBitDistinguishesReconnectionsWithoutTruncation() throws {
         // Use a random prefix so parallel test invocations cannot collide.
         let token = String(UUID().uuidString.dropLast())
-        let a = try directory(XCTUnwrap(UUID(uuidString: token + "0")))
-        let b = try directory(XCTUnwrap(UUID(uuidString: token + "1")))
+        let a = try SSHMultiplexingDirectory(generation: XCTUnwrap(UUID(uuidString: token + "0")))
+        defer { a.close() }
+        let b = try SSHMultiplexingDirectory(generation: XCTUnwrap(UUID(uuidString: token + "1")))
+        defer { b.close() }
         XCTAssertNotEqual(a.socketPath, b.socketPath)
         a.close()
         XCTAssertFalse(FileManager.default.fileExists(atPath: a.directoryPath))
@@ -45,7 +46,8 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     }
 
     func testExistingDirectoryIsRejectedWithoutAdoptingOrDeletingIt() throws {
-        let generation = UUID(), value = try directory(generation)
+        let generation = UUID(), value = try SSHMultiplexingDirectory(generation: generation)
+        defer { value.close() }
         let marker = URL(fileURLWithPath: value.directoryPath).appendingPathComponent("keep")
         try Data("keep".utf8).write(to: marker)
         defer { try? FileManager.default.removeItem(at: marker); _ = rmdir(value.directoryPath) }
@@ -57,7 +59,8 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     }
 
     func testExistingSymlinkIsRejectedWithoutFollowingIt() throws {
-        let target = try directory(), generation = UUID()
+        let target = try SSHMultiplexingDirectory(generation: UUID()), generation = UUID()
+        defer { target.close() }
         let path = SSHControlPath.sessionDirectoryPath(id: generation)
         XCTAssertEqual(symlink(target.directoryPath, path), 0)
         defer { _ = unlink(path) }
@@ -68,16 +71,19 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     func testCloseAndDeinitAreIdempotentAndDoNotRemoveReplacement() throws {
         let generation = UUID()
         var old: SSHMultiplexingDirectory? = try SSHMultiplexingDirectory(generation: generation)
+        defer { old?.close() }
         let path = try XCTUnwrap(old).directoryPath
         old?.close()
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
-        let replacement = try directory(generation)
+        let replacement = try SSHMultiplexingDirectory(generation: generation)
+        defer { replacement.close() }
         old?.close(); old = nil
         XCTAssertTrue(FileManager.default.fileExists(atPath: replacement.directoryPath))
     }
 
     func testCleanupChecksDirectoryIdentity() throws {
-        let value = try directory()
+        let value = try SSHMultiplexingDirectory(generation: UUID())
+        defer { value.close() }
         let moved = value.directoryPath + "-moved"
         XCTAssertEqual(rename(value.directoryPath, moved), 0)
         defer { _ = rmdir(moved); _ = rmdir(value.directoryPath) }
@@ -95,7 +101,8 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
     }
 
     func testRealUnixSocketBindingAndOpenSSHTemporaryNameFit() throws {
-        let value = try directory()
+        let value = try SSHMultiplexingDirectory(generation: UUID())
+        defer { value.close() }
         for path in [value.socketPath, value.socketPath + ".0123456789abcdef"] {
             #if canImport(Darwin)
             let fd = socket(AF_UNIX, SOCK_STREAM, 0)
