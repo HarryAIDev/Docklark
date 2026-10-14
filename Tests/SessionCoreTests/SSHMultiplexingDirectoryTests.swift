@@ -118,7 +118,12 @@ final class SSHMultiplexingDirectoryTests: XCTestCase {
             #endif
             let result = withUnsafePointer(to: &address) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    // 显式指定模块，避免 macOS 测试类中的同名实例方法遮蔽 POSIX bind。
+                    #if canImport(Darwin)
+                    return Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    #else
+                    return Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    #endif
                 }
             }
             XCTAssertEqual(result, 0, "bind errno: \(errno)")
