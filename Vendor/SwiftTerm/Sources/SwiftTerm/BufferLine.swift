@@ -38,7 +38,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         set {
             guard newValue != isWrappedValue else { return }
             isWrappedValue = newValue
-            bump()
+            bump(content: false)
         }
     }
     private var bidiStateValue: BidiPresentationState
@@ -48,7 +48,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         set {
             guard newValue != bidiStateValue else { return }
             bidiStateValue = newValue
-            bump()
+            bump(content: false)
         }
     }
     private var renderModeValue: RenderLineMode = .single
@@ -57,7 +57,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         set {
             guard newValue != renderModeValue else { return }
             renderModeValue = newValue
-            bump()
+            bump(content: false)
         }
     }
 #if DEBUG
@@ -72,7 +72,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         set {
             guard newValue != semanticMarksValue else { return }
             semanticMarksValue = newValue
-            bump()
+            bump(content: false)
         }
     }
     /// The prompt-group epoch of a line created by a hard line feed inside a
@@ -91,7 +91,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         set {
             guard newValue != semanticHardContinuationGroupValue else { return }
             semanticHardContinuationGroupValue = newValue
-            bump()
+            bump(content: false)
         }
     }
     /// Link to the owning buffer, used only so `copyFrom` can ask which of two
@@ -171,7 +171,7 @@ public final class BufferLine: CustomDebugStringConvertible {
             // The common recycle and snapshot path writes nil to an empty row.
             guard newValue != nil || imagesValue != nil else { return }
             imagesValue = newValue
-            bump()
+            bump(content: false)
         }
     }
 
@@ -181,9 +181,14 @@ public final class BufferLine: CustomDebugStringConvertible {
     /// changes without diffing individual cells.
     public var generation: UInt64 { _generation }
     private(set) var _generation: UInt64 = 0
+    /// Cell writes/erases and recycling, separate from render-only metadata.
+    private(set) var contentGeneration: UInt64 = 0
 
     @inline(__always)
-    private func bump() { _generation &+= 1 }
+    private func bump(content: Bool = true) {
+        _generation &+= 1
+        if content { contentGeneration = _generation }
+    }
 
     public convenience init (cols: Int, fillData: CharData? = nil, isWrapped: Bool = false,
                              bidiState: BidiPresentationState = .default)
@@ -591,7 +596,7 @@ public final class BufferLine: CustomDebugStringConvertible {
             semanticMarksValue.removeAll(keepingCapacity: true)
         }
         semanticHardContinuationGroupValue = nil
-        bump()
+        bump(content: false)
     }
     /// Test whether contains any chars.
     public func hasContent (index: Int) -> Bool {

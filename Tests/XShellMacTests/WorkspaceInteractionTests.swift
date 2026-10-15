@@ -285,6 +285,73 @@ final class WorkspaceInteractionTests: XCTestCase {
             }
         }
     }
+    func testDividerGestureYieldsToOutputAndEscapeRestoresItsStart() async throws {
+        let workspace = try fixture(), a = try open(workspace), _ = try open(workspace, name: "第二个")
+        try await settle(workspace); workspace.splitTab(a.id, edge: .right); try await settle(workspace)
+        let split = try XCTUnwrap(descendants(workspace.layoutContainer).compactMap { $0 as? NSSplitView }.first)
+        let handle = try XCTUnwrap(descendants(split).compactMap { $0 as? SplitDividerHandle }.first)
+        let window = try XCTUnwrap(workspace.window)
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint, count: Int = 1) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: count, pressure: 1))
+        }
+        let start = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+        let original = split.arrangedSubviews[0].frame.width
+        let target = NSPoint(x: start.x - 100, y: start.y)
+        handle.mouseDown(with: try mouse(.leftMouseDown, start))
+        // Reaching this line proves mouseDown did not enter a nested tracking loop.
+        a.terminal.feed(text: "output-during-drag\r\n")
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, target)); try await settle(workspace)
+        XCTAssertEqual(split.arrangedSubviews[0].frame.width, original - 100, accuracy: 1)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: target, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        handle.keyDown(with: escape); try await settle(workspace)
+        XCTAssertEqual(split.arrangedSubviews[0].frame.width, original, accuracy: 1)
+        XCTAssertTrue(String(decoding: a.terminal.getBufferAsData(), as: UTF8.self).contains("output-during-drag"))
+        handle.mouseDown(with: try mouse(.leftMouseDown, start))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, target))
+        handle.mouseUp(with: try mouse(.leftMouseUp, target))
+        let final = a.terminal.terminalDimensions
+        try await settle(workspace)
+        XCTAssertEqual(split.arrangedSubviews[0].frame.width, original - 100, accuracy: 1)
+        XCTAssertEqual(a.terminal.terminalDimensions.cols, final.cols)
+        XCTAssertEqual(a.terminal.terminalDimensions.rows, final.rows)
+        let changedWidth = split.arrangedSubviews[0].frame.width
+        handle.mouseDown(with: try mouse(.leftMouseDown, target))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, start))
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        try await settle(workspace)
+        XCTAssertEqual(split.arrangedSubviews[0].frame.width, changedWidth, accuracy: 1)
+        handle.mouseDown(with: try mouse(.leftMouseDown, target, count: 2)); try await settle(workspace)
+        XCTAssertEqual(split.arrangedSubviews[0].frame.width, (split.bounds.width - split.dividerThickness) / 2, accuracy: 1)
+    }
+
+    func testConnectedSelectedTabColorsAndScrollingScreenshots() async throws {
+        let workspace = try fixture()
+        var sessions: [SSHSession] = []
+        for index in 1...8 { sessions.append(try open(workspace, name: "SSH 服务器 \(index)")) }
+        let selected = sessions[5]; workspace.select(selected.id)
+        let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        workspace.window?.setContentSize(NSSize(width: 850, height: 600)); try await settle(workspace)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            workspace.window?.appearance = NSAppearance(named: theme)
+            for color: UInt32? in [nil, 0x64B5F6] {
+                workspace.setTabColor(color, for: selected.id); try await settle(workspace)
+                pane.tabBar.scrollHorizontally(by: 200); try await settle(workspace)
+                if ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] != nil {
+                    try await Task.sleep(for: .milliseconds(1600)) // Let the native overlay scroller fade.
+                }
+                let button = try XCTUnwrap(pane.tabButtons.first(where: \.selected))
+                XCTAssertEqual(NSColor(cgColor: try XCTUnwrap(pane.accentStrip.layer?.backgroundColor))?.rgbValue, button.fillColor.rgbValue)
+                XCTAssertTrue(pane.tabBar.row is SessionTabRow)
+                try captureFixture(workspace, name: "connected-tab-\(theme == .aqua ? "light" : "dark")-\(color == nil ? "default" : "blue")")
+            }
+        }
+        workspace.select(sessions[0].id); workspace.setTabColor(0x64B5F6, for: sessions[0].id)
+        try await settle(workspace); pane.tabBar.scrollHorizontally(by: -100000); pane.tabBar.scrollHorizontally(by: 30)
+        if ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] != nil { try await Task.sleep(for: .milliseconds(1600)) }
+        try await settle(workspace); try captureFixture(workspace, name: "connected-tab-clipped")
+    }
 
     func testPreferencesRoundTripAndHoverPreserveResponder() throws {
         let name = "Docklark.PreferenceRoundTrip." + UUID().uuidString, defaults = UserDefaults(suiteName: name)!

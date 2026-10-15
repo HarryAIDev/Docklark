@@ -227,6 +227,78 @@ final class TerminalLifecycleTests: XCTestCase {
             try await f.wait { (try? String(contentsOf: result, encoding: .utf8)) == "abcdefghijklmnopqrstuvwxyz" }
         }
     }
+    func testFilledColoredPromptHistorySurvivesInteractiveResizeAndInput() async throws {
+        for (bash, remote) in [(false, false), (true, false), (true, true)] {
+            let f = try fixture(); try await f.local()
+            f.session.terminal.suspendsRenderingWhenNotVisible = false
+            f.window.makeKeyAndOrderFront(nil)
+            if remote {
+                let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+                f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+            }
+            if bash { f.type("HISTFILE=/dev/null /bin/bash --noprofile --norc\r") }
+            let plain = "[root@lab-dashboard-test ~ 09:49:26]# "
+            let ps1 = bash
+                ? "\\[\\e[31m\\][\\[\\e[1;33m\\]root@lab-dashboard-test ~ 09:49:26\\[\\e[36m\\]]# \\[\\e[0m\\]"
+                : "%F{red}[%B%F{yellow}root@lab-dashboard-test ~ 09:49:26%b%F{cyan}]# %f"
+            let ready = f.directory.appendingPathComponent("colored-ready")
+            f.type("HISTFILE=/dev/null; cd \(SessionBridge.shellQuote(f.directory.path)); PS1=\(SessionBridge.shellQuote(ps1)); printf '\\nRESIZE_HISTORY_BEGIN\\n'; printf READY > colored-ready\r")
+            try await f.wait { (try? String(contentsOf: ready, encoding: .utf8)) == "READY" }
+            func historyTail() -> [String] {
+                let lines = f.output.components(separatedBy: "\n")
+                guard let start = lines.lastIndex(of: "RESIZE_HISTORY_BEGIN") else { return [] }
+                var tail = Array(lines.dropFirst(start + 1))
+                while tail.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { tail.removeLast() }
+                return tail
+            }
+            f.type(String(repeating: "\r", count: 60))
+            try await f.wait { historyTail().count == 61 }
+            let before = historyTail()
+            XCTAssertEqual(before, Array(repeating: plain, count: 61))
+            var observedColumns = Set<Int>()
+            f.session.terminal.beginInteractiveResize()
+            for width in Array(stride(from: 800.0, through: 280, by: -40)) + Array(stride(from: 280.0, through: 1280, by: 40)) {
+                f.window.setContentSize(NSSize(width: width, height: 500)); f.window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+                observedColumns.insert(f.session.terminal.terminalDimensions.cols)
+            }
+            f.session.terminal.endInteractiveResize()
+            XCTAssertGreaterThan(observedColumns.count, 8, "Intermediate frame resizes must reach the terminal during the gesture")
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(historyTail(), before, "bash=\(bash) remote=\(remote)")
+            let draft = "printf '%s' resize-ok > resize-result"
+            f.type(draft)
+            f.session.terminal.beginInteractiveResize()
+            for (index, width) in [900.0, 360, 700, 280, 1280].enumerated() {
+                f.window.setContentSize(NSSize(width: width, height: 500)); f.window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(60))
+                if index == 2 { f.type("\r") } // Execute while the resize gesture is still active.
+            }
+            f.session.terminal.endInteractiveResize()
+            try await Task.sleep(for: .milliseconds(150))
+            let result = f.directory.appendingPathComponent("resize-result")
+            try await f.wait { (try? String(contentsOf: result, encoding: .utf8)) == "resize-ok" }
+            let expectedTail = Array(before.dropLast()) + [plain + draft, plain]
+            try await f.wait { historyTail() == expectedTail }
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(historyTail(), expectedTail)
+            let screen = f.session.terminal.terminalStateSnapshot()
+            let occupiedRows = screen.cursor.row + 1
+            XCTAssertEqual(Array(screen.visibleRows.prefix(occupiedRows).map(\.text)), Array(expectedTail.suffix(occupiedRows)))
+            XCTAssertTrue(screen.visibleRows.dropFirst(occupiedRows).allSatisfy { $0.text.trimmingCharacters(in: .whitespaces).isEmpty })
+            XCTAssertEqual(screen.cursor.col, plain.count)
+            if let path = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] {
+                let directory = URL(fileURLWithPath: path)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                f.session.terminal.drawMetalFrameNow()
+                f.window.contentView?.displayIfNeeded()
+                let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", String(f.window.windowNumber),
+                    directory.appendingPathComponent("pty-after-resize-\(bash ? "bash" : "zsh")-\(remote ? "ssh" : "local").png").path]
+                try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
+            }
+        }
+    }
     func testRealPTYResizeAndLessExitRestoreTheShell() async throws {
         let f = try fixture(); try await f.local()
         for (index, size) in [NSSize(width: 620, height: 320), NSSize(width: 980, height: 540)].enumerated() {

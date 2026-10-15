@@ -88,7 +88,7 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 }
 @MainActor
 final class HorizontalBar: NSScrollView {
-    let row = NSStackView()
+    let row: NSStackView
     var contextMenuProvider: (() -> NSMenu)?
     var scrollsVerticallyToHorizontally = false
     private let overlayScrolling: Bool
@@ -98,8 +98,8 @@ final class HorizontalBar: NSScrollView {
         get { super.scrollerStyle }
         set { super.scrollerStyle = overlayScrolling ? .overlay : newValue }
     }
-    init(height: CGFloat = 32, overlayScrolling: Bool = false) {
-        self.overlayScrolling = overlayScrolling
+    init(height: CGFloat = 32, overlayScrolling: Bool = false, row: NSStackView = NSStackView()) {
+        self.overlayScrolling = overlayScrolling; self.row = row
         super.init(frame: .zero)
         if overlayScrolling { scrollerStyle = .overlay }
         drawsBackground = false; hasHorizontalScroller = true; hasVerticalScroller = false

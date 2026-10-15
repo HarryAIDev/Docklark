@@ -1716,6 +1716,52 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         window?.makeFirstResponder (self)
     }
 
+    private var interactiveResizeDepth = 0
+    // A PTY redraw can cross an SSH round trip. A short batching interval keeps
+    // the next geometry from overtaking that repaint during a continuous drag.
+    var interactiveResizeInterval: TimeInterval = 0.05
+    private var interactiveSizeTimer: Timer?
+    private var interactiveSizeTimerID: UUID?
+    private var interactiveSize: (cols: Int, rows: Int)?
+    func scheduleInteractiveSize(cols: Int, rows: Int) {
+        interactiveSize = (cols, rows)
+        if interactiveResizeInterval == 0 { publishInteractiveSize(); return }
+        guard interactiveSizeTimer == nil else { return }
+        let identifier = UUID(); interactiveSizeTimerID = identifier
+        let timer = Timer(timeInterval: interactiveResizeInterval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.interactiveSizeTimerID == identifier else { return }
+                self.publishInteractiveSize()
+            }
+        }
+        interactiveSizeTimer = timer; RunLoop.main.add(timer, forMode: .common)
+    }
+    private func publishInteractiveSize() {
+        interactiveSizeTimer?.invalidate(); interactiveSizeTimer = nil; interactiveSizeTimerID = nil
+        guard let size = interactiveSize else { return }; interactiveSize = nil
+        renderOwner.mailbox.queueSize(cols: size.cols, rows: size.rows)
+        frameDriver.markDirty()
+    }
+    func cancelInteractiveSize() {
+        interactiveSizeTimer?.invalidate(); interactiveSizeTimer = nil; interactiveSizeTimerID = nil; interactiveSize = nil
+    }
+    /// Split views do not set NSView.inLiveResize. Hosts bracket those gestures
+    /// explicitly to share the frame-coalesced resize path.
+    public func beginInteractiveResize() { interactiveResizeDepth += 1 }
+    public func endInteractiveResize() {
+        guard interactiveResizeDepth > 0 else { return }
+        interactiveResizeDepth -= 1
+        if interactiveResizeDepth == 0 { finishInteractiveSizeChange() }
+    }
+    private func finishInteractiveSizeChange() {
+        guard cellDimension != nil else { return }
+        _ = processSizeChange(newSize: frame.size)
+        frameDriver.markDirty(); updateCursorPosition()
+    }
+    open override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        if interactiveResizeDepth == 0 { finishInteractiveSizeChange() }
+    }
     open override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateScrollerFrame()
@@ -1726,7 +1772,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         // synchronous, and that is not conservatism — see the note on
         // `queueSizeChange`, where deferring broke a host's re-entrancy guard
         // and made stalls ten times worse.
-        if inLiveResize {
+        if inLiveResize || interactiveResizeDepth > 0 {
             queueSizeChange(newSize: frame.size)
         } else {
             _ = processSizeChange(newSize: frame.size)

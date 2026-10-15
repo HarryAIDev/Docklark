@@ -23,8 +23,21 @@
 
 ## 2026-10-15：普通缓冲区尺寸重排
 
+本节描述独立终端的默认重排；Docklark 的交互式 PTY 使用下节的兼容策略。
+
 - `Buffer.swift`：光标所在软换行段参与缩窄／加宽重排，取消跳过该段后仍裁剪字符的旧路径。当前光标、保存光标及滚动视口通过实际行对象和逻辑单元格偏移映射到新布局，保留行尾待换行状态及光标前的空白列。
 - 缩窄时只回收光标之后真正空闲的尾行，保留光标下方已有输出；宽字符重排支持一次跨过多条旧行的加宽。
 - `Terminal.swift`：宽度重排使用 Buffer 映射后的保存光标；仅行数变化继续保留原相对偏移。备用屏幕继续使用原有网格行为，返回普通屏幕时仍延迟重排。
 - `CursorReflowTests.swift`：长提示符／草稿、行中和保存光标、Unicode、待换行、空白列、历史视口、备用屏幕、光标下方输出及反复宽度变化。
 - 原生 zsh、bash 的 PTY 草稿与 `stty size` 验证位于宿主 `TerminalLifecycleTests`。实现与本轮验收记录见 `docs/workspace-resize-and-sftp-copy.md`。
+
+## 2026-10-15 后续：PTY 重绘兼容与尺寸时序
+
+- `TerminalOptions.reflowCursorLine` 默认 true，保留独立终端行为；Docklark 显式设为 false，光标所在逻辑段由 Shell 负责重绘。
+- `PTYBufferResize.swift`：历史按逻辑段重排，活动段保留物理行。超宽内容绑定行身份、版本和原列宽；未修改时放宽恢复，发生写入或擦除的行丢弃过时的隐藏尾部。活动段成为历史后，按每行真实源列宽重排，并刷新显示及滚动信息。
+- `BufferLine.contentGeneration` 区分单元格修改和渲染／提示符元数据；只更新 OSC 133 提示符标记时不会错误丢弃保留的正文。
+- `MacTerminalView` 增加成对的 `beginInteractiveResize/endInteractiveResize`，分屏手势共享每帧尺寸合并，结束时同步提交最终尺寸。
+- macOS 连续手势每 50 ms 发布最新尺寸，再由渲染帧消费，避免高频网格变化抢在 SSH 重绘之前；结束、撤销及显式尺寸操作取消待发定时器并立即提交最终尺寸。
+- `TerminalRenderMailbox` 为尺寸请求分配递增序号；终端锁内拒绝过期提交，主线程拒绝过期通知。单独跟踪“已更新网格但尚未通知 PTY”，避免同单元格大小更新或结束手势时漏通知。
+- `PTYCursorResizeTests` 和 `ResizeCoalescingTests` 覆盖保留状态、历史转换、备用屏幕、延迟回调、最终尺寸及待通知状态；宿主回归比较满屏彩色提示符缩放前后的完整历史，并验证手势中执行命令。
+- 详细记录见 `docs/pty-resize-and-connected-tabs.md`。

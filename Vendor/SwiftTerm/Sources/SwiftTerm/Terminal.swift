@@ -567,6 +567,10 @@ open class Terminal {
      * Returns the active buffer (either the normal buffer or the alternative buffer)
      */
     public var buffer: Buffer { _buffer }
+    /// View geometry commits are serialized by terminalLock. A render request
+    /// captured before a synchronous final resize must never roll it back.
+    var lastViewResizeRevision: UInt64 = 0
+    var viewResizeNeedsNotification = false
     private(set) var _buffer: Buffer
 
     /// Controls whether primary pointer clicks are routed to an active OSC 133
@@ -1120,6 +1124,7 @@ open class Terminal {
                               scrollback: options.scrollback, bidiState: options.initialBidiState,
                               arena: cellArena)
         normalBuffer.fillViewportRows()
+        normalBuffer.reflowCursorLine = options.reflowCursorLine
 
         // The alt buffer should never have scrollback.
         // See http://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-The-Alternate-Screen-Buffer
@@ -1257,6 +1262,7 @@ open class Terminal {
                               scrollback: options.scrollback, bidiState: currentBidiState,
                               arena: cellArena)
         normalBuffer.terminal = self
+        normalBuffer.reflowCursorLine = options.reflowCursorLine
 
         normalBuffer.fillViewportRows()
         normalBuffer.setupTabStops(tabStopWidth: tabStopWidth)
@@ -7383,6 +7389,9 @@ open class Terminal {
         defer {
             parseDepth -= 1
             if parseDepth == 0 {
+                if self.buffer.reconcilePTYResize() {
+                    refresh(startRow: 0, endRow: rows - 1); hasPendingScrollNotification = true
+                }
                 deliverPendingScrollNotification()
                 reconcileSynchronizedOutputWatchdog()
             }
@@ -7397,6 +7406,9 @@ open class Terminal {
         defer {
             parseDepth -= 1
             if parseDepth == 0 {
+                if self.buffer.reconcilePTYResize() {
+                    refresh(startRow: 0, endRow: rows - 1); hasPendingScrollNotification = true
+                }
                 deliverPendingScrollNotification()
                 reconcileSynchronizedOutputWatchdog()
             }

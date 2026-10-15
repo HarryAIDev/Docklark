@@ -70,12 +70,29 @@ final class SessionTabButton: NSView {
             attributedTitle = text; closeButton.contentTintColor = foreground
         }
         needsDisplay = true
+        superview?.needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1), xRadius: 6, yRadius: 6)
+        let shape = selected ? Self.connectedShape(in: bounds) : NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1), xRadius: 6, yRadius: 6)
         fillColor.setFill(); shape.fill()
         if window?.firstResponder === selectButton { NSColor.keyboardFocusIndicatorColor.setStroke(); shape.lineWidth = 2; shape.stroke() }
         attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39), height: 16))
+    }
+    static func connectedShape(in bounds: NSRect) -> NSBezierPath {
+        let rect = NSRect(x: bounds.minX + 0.5, y: bounds.minY, width: bounds.width - 1, height: bounds.height - 1)
+        let radius: CGFloat = 6, curve = radius * 0.55228475
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: rect.minX, y: rect.minY))
+        path.line(to: NSPoint(x: rect.minX, y: rect.maxY - radius))
+        path.curve(to: NSPoint(x: rect.minX + radius, y: rect.maxY),
+                   controlPoint1: NSPoint(x: rect.minX, y: rect.maxY - radius + curve),
+                   controlPoint2: NSPoint(x: rect.minX + radius - curve, y: rect.maxY))
+        path.line(to: NSPoint(x: rect.maxX - radius, y: rect.maxY))
+        path.curve(to: NSPoint(x: rect.maxX, y: rect.maxY - radius),
+                   controlPoint1: NSPoint(x: rect.maxX - radius + curve, y: rect.maxY),
+                   controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY - radius + curve))
+        path.line(to: NSPoint(x: rect.maxX, y: rect.minY)); path.close()
+        return path
     }
     @objc private func selectTab() { pane?.workspace?.select(sessionID) }
     override func rightMouseDown(with event: NSEvent) { showContextMenu(event) }
@@ -142,6 +159,33 @@ final class SessionTabButton: NSView {
     func activate(clickCount: Int) {
         if clickCount == 2 { _ = pane?.workspace?.duplicateTab(sessionID) }
         else { selectTab() }
+    }
+}
+
+/// Draw the selected tab's feet in the row, so the tab's hit target and width
+/// stay unchanged and the scroll view clips the complete connected silhouette.
+@MainActor
+final class SessionTabRow: NSStackView {
+    override func layout() { super.layout(); needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let tab = arrangedSubviews.compactMap({ $0 as? SessionTabButton }).first(where: \.selected) else { return }
+        let rect = tab.convert(tab.bounds, to: self)
+        let left = rect.minX + 0.5, right = rect.maxX - 0.5, bottom = rect.minY
+        let radius: CGFloat = 4, curve = radius * 0.55228475
+        let feet = NSBezierPath()
+        feet.move(to: NSPoint(x: left - radius, y: bottom))
+        feet.curve(to: NSPoint(x: left, y: bottom + radius),
+                   controlPoint1: NSPoint(x: left - radius + curve, y: bottom),
+                   controlPoint2: NSPoint(x: left, y: bottom + radius - curve))
+        feet.line(to: NSPoint(x: left, y: bottom)); feet.close()
+        feet.move(to: NSPoint(x: right, y: bottom + radius))
+        feet.curve(to: NSPoint(x: right + radius, y: bottom),
+                   controlPoint1: NSPoint(x: right, y: bottom + radius - curve),
+                   controlPoint2: NSPoint(x: right + radius - curve, y: bottom))
+        feet.line(to: NSPoint(x: right, y: bottom)); feet.close()
+        tab.fillColor.setFill(); feet.fill()
     }
 }
 

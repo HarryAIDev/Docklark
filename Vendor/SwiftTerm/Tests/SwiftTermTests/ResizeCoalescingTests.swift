@@ -84,6 +84,7 @@ struct ResizeCoalescingTests {
             font: nil,
             options: TerminalOptions(cols: 80, rows: 24, scrollback: 100))
         view.frameDriver.invalidate()
+        view.interactiveResizeInterval = 0 // This fixture advances frame boundaries explicitly.
         view.processSizeChange(newSize: view.frame.size)
 
         let source = ManualTickSource()
@@ -127,6 +128,61 @@ struct ResizeCoalescingTests {
         let actual = view.withTerminal { ($0.cols, $0.rows) }
         #expect(actual.0 == expectedCols)
         #expect(actual.1 == expectedRows)
+    }
+
+    @Test func splitGestureFlushesFinalSizeAndRejectsOldFrameEffects() async {
+        let delegate = SizeRecordingDelegate()
+        let (view, _, _) = makeView(delegate: delegate)
+        await drainMainQueue(); delegate.sizes.removeAll()
+        view.beginInteractiveResize()
+        view.setFrameSize(CGSize(width: 300, height: 250))
+        let old = view.prepareFrame(viewState: view.captureFrameViewState()!)
+        #expect(old?.mainEffects.resizedTo != nil)
+        view.setFrameSize(CGSize(width: 800, height: 400))
+        view.endInteractiveResize()
+        let final = view.terminalDimensions
+        #expect(delegate.sizes.count == 1)
+        if let old { view.applyFrameSideEffects(old.mainEffects) }
+        view.frameTick()
+        #expect(delegate.sizes.count == 1)
+        #expect(view.terminalDimensions.cols == final.cols && view.terminalDimensions.rows == final.rows)
+        #expect(delegate.sizes.last?.cols == final.cols && delegate.sizes.last?.rows == final.rows)
+    }
+
+    @Test func pendingResizeCannotUndoExplicitResize() async {
+        let delegate = SizeRecordingDelegate()
+        let (view, _, _) = makeView(delegate: delegate)
+        await drainMainQueue(); delegate.sizes.removeAll()
+        view.setFrameSize(CGSize(width: 300, height: 250))
+        view.resize(cols: 100, rows: 30)
+        view.frameTick()
+        #expect(view.terminalDimensions.cols == 100 && view.terminalDimensions.rows == 30)
+        #expect(delegate.sizes.count == 1)
+    }
+    @Test func finishDeliversAnAlreadyCommittedButUnnotifiedGrid() async {
+        let delegate = SizeRecordingDelegate()
+        let (view, _, _) = makeView(delegate: delegate)
+        await drainMainQueue(); delegate.sizes.removeAll()
+        view.beginInteractiveResize(); view.setFrameSize(CGSize(width: 720, height: 350))
+        let old = view.prepareFrame(viewState: view.captureFrameViewState()!)
+        #expect(old?.mainEffects.resizedTo != nil && delegate.sizes.isEmpty)
+        view.endInteractiveResize()
+        #expect(delegate.sizes.count == 1)
+        if let old { view.applyFrameSideEffects(old.mainEffects) }
+        #expect(delegate.sizes.count == 1)
+    }
+    @Test func newerSameCellSizeStillDeliversThePendingHostNotification() async {
+        let delegate = SizeRecordingDelegate()
+        let (view, _, _) = makeView(delegate: delegate)
+        await drainMainQueue(); delegate.sizes.removeAll()
+        view.setFrameSize(CGSize(width: 720, height: 350))
+        let first = view.prepareFrame(viewState: view.captureFrameViewState()!)
+        view.setFrameSize(CGSize(width: 720.01, height: 350))
+        let second = view.prepareFrame(viewState: view.captureFrameViewState()!)
+        if let first { view.applyFrameSideEffects(first.mainEffects) }
+        #expect(delegate.sizes.isEmpty)
+        if let second { view.applyFrameSideEffects(second.mainEffects) }
+        #expect(delegate.sizes.count == 1)
     }
 
     /// A resize with nothing else happening still reaches the host: the queue

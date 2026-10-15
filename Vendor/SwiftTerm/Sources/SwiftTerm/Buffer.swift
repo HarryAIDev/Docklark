@@ -228,6 +228,8 @@ public final class Buffer {
     public var savedCharset: [UInt8:String]? = nil
     
     var hasScrollback : Bool
+    var reflowCursorLine = true
+    let ptyResizeState = PTYResizeState()
     var cols: Int {
         get { _cols }
         set { _cols = newValue }
@@ -957,6 +959,10 @@ public final class Buffer {
     
     public func resize (newCols : Int, newRows : Int)
     {
+        if !reflowCursorLine && hasScrollback && newCols != cols {
+            resizeForPTY(newCols: newCols, newRows: newRows)
+            return
+        }
         let tracking = isReflowEnabled && cols != newCols
         let cursor = tracking ? reflowPosition(row: yBase + y, column: x) : nil
         let saved = tracking ? reflowPosition(row: yBase + savedY, column: savedX) : nil

@@ -34,7 +34,7 @@ final class DocklarkTerminalView: TerminalView {
     var onAppearanceChanged: ((NSColor) -> Void)?
 
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame, options: TerminalOptions(reflowCursorLine: false))
         shiftAlwaysSelectsText = true
         colorSettings.register(self)
         NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)

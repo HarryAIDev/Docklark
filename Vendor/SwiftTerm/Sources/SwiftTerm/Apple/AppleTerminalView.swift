@@ -591,6 +591,10 @@ struct FrameChangedRange: Sendable, Equatable {
 struct FrameTerminalSize: Sendable, Equatable {
     let cols: Int
     let rows: Int
+    let revision: UInt64
+    init(cols: Int, rows: Int, revision: UInt64 = 0) {
+        self.cols = cols; self.rows = rows; self.revision = revision
+    }
 }
 
 /// The complete render-to-main message for one frame.
@@ -1821,8 +1825,12 @@ extension TerminalView {
         let newRows = Int (newSize.height / cellDimension.height)
         let newCols = Int (getEffectiveWidth (size: newSize) / cellDimension.width)
 
+#if os(macOS)
+        scheduleInteractiveSize(cols: newCols, rows: newRows)
+#else
         renderOwner.mailbox.queueSize(cols: newCols, rows: newRows)
         frameDriver?.markDirty()
+#endif
     }
 
     /// Resizes the terminal immediately.
@@ -1833,15 +1841,20 @@ extension TerminalView {
     /// `queueSizeChange` instead.
     @discardableResult
     func processSizeChange (newSize: CGSize) -> Bool {
+#if os(macOS)
+        cancelInteractiveSize()
+#endif
         if newSize.width == 0 && newSize.height == 0 {
             return false
         }
         let newRows = Int (newSize.height / cellDimension.height)
         let newCols = Int (getEffectiveWidth (size: newSize) / cellDimension.width)
         let cellPixels = currentCellPixelSize()
-        
-        var didResize = false
+        let revision = renderOwner.mailbox.beginImmediateResize()
+        var didResize = false, notifyResize = false
         withTerminal { terminal in
+            guard revision > terminal.lastViewResizeRevision else { return }
+            terminal.lastViewResizeRevision = revision
             if newCols != terminal.cols || newRows != terminal.rows {
                 selection.active = false
                 terminal.resize(
@@ -1851,19 +1864,21 @@ extension TerminalView {
                     cellHeight: cellPixels.height)
                 search.invalidate ()
                 didResize = true
+                terminal.viewResizeNeedsNotification = true
             } else {
                 terminal.updatePixelGeometry(
                     cellWidth: cellPixels.width,
                     cellHeight: cellPixels.height)
             }
+            notifyResize = terminal.viewResizeNeedsNotification
+            terminal.viewResizeNeedsNotification = false
         }
-        if didResize {
+        if notifyResize {
             accessibility.invalidate ()
             terminalDelegate?.sizeChanged (source: self, newCols: newCols, newRows: newRows)
             updateScroller()
-            return true
         }
-        return false
+        return didResize
     }
 
     func refreshCachedViewState ()
@@ -3746,14 +3761,7 @@ extension TerminalView {
             set { mainEffects.blinkRows = newValue }
         }
         var resizedTo: (cols: Int, rows: Int)? {
-            get {
-                mainEffects.resizedTo.map { (cols: $0.cols, rows: $0.rows) }
-            }
-            set {
-                mainEffects.resizedTo = newValue.map {
-                    FrameTerminalSize(cols: $0.cols, rows: $0.rows)
-                }
-            }
+            mainEffects.resizedTo.map { (cols: $0.cols, rows: $0.rows) }
         }
 #if os(macOS)
         var scroller: ScrollerState? {
@@ -3821,7 +3829,12 @@ extension TerminalView {
     /// undone because it touches the view. Main thread only.
     func applyFrameSideEffects (_ effects: MainFrameEffects)
     {
-        if let resized = effects.resizedTo {
+        if let resized = effects.resizedTo, withTerminal({ terminal in
+            guard terminal.lastViewResizeRevision == resized.revision, terminal.viewResizeNeedsNotification,
+                  terminal.cols == resized.cols, terminal.rows == resized.rows else { return false }
+            terminal.viewResizeNeedsNotification = false
+            return true
+        }) {
             // The delegate call is what reaches the pty ioctl, so it runs once
             // per frame now rather than once per drag step.
             accessibility.invalidate()
@@ -4469,8 +4482,14 @@ extension TerminalView {
      */
     public func resize (cols: Int, rows: Int)
     {
+#if os(macOS)
+        cancelInteractiveSize()
+#endif
         let cellPixels = currentCellPixelSize()
+        let revision = renderOwner.mailbox.beginImmediateResize()
         withTerminal { terminal in
+            terminal.lastViewResizeRevision = revision
+            terminal.viewResizeNeedsNotification = false
             terminal.resize(
                 cols: cols,
                 rows: rows,

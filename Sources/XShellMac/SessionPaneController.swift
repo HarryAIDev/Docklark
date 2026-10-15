@@ -12,7 +12,7 @@ final class SessionPaneView: NSView {
 final class SessionPaneController: NSViewController {
     let id: UUID
     weak var workspace: SessionWindowController?
-    let tabBar = HorizontalBar(height: 30, overlayScrolling: true)
+    let tabBar = HorizontalBar(height: 30, overlayScrolling: true, row: SessionTabRow())
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
@@ -81,7 +81,8 @@ final class SessionPaneController: NSViewController {
         refreshMonitoring()
     }
     func updateAccent() {
-        let rgb = state?.selected.flatMap { workspace?.tab($0)?.appearance.color }
+        let tab = state?.selected.flatMap { workspace?.tab($0) }
+        let rgb = tab.map { $0.appearance.color ?? WorkspaceTabAppearance.defaultRGB }
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             accentStrip.layer?.backgroundColor = (rgb.map(SearchColorSettings.color) ?? .separatorColor).cgColor
         }

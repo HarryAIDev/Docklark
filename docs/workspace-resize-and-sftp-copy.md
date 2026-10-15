@@ -1,5 +1,7 @@
 # 工作区、终端重排与 SFTP 自动副本
 
+本文记录首轮修改（`d7e75e7`）。标签连接造型及交互式 PTY 重绘的后续修正见 [后续验收记录](pty-resize-and-connected-tabs.md)；SFTP 与悬停功能延续本轮行为。
+
 ## 界面行为
 
 - 字体工具按钮使用固定英文 locale 的 SF Symbols，中英文均显示小号 A、大号 A、Aa；说明和快捷键提示仍本地化。

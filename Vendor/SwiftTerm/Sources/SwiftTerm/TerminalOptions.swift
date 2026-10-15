@@ -142,6 +142,9 @@ public struct KittyGraphicsConfiguration: Sendable, Equatable {
 
 /// Configuration options for the terminal at startup, these values are only read at startup
 public struct TerminalOptions: Sendable {
+    /// PTY shells redraw their own input paragraph after SIGWINCH. Standalone
+    /// embedders can retain terminal-managed cursor-paragraph reflow.
+    public var reflowCursorLine: Bool
     /// Desired number of columns at startup (default 80)
     public var cols: Int
     /// Desired number of rows at startup (default 25)
@@ -247,7 +250,9 @@ public struct TerminalOptions: Sendable {
               kittyClipboardPolicy: KittyClipboardPolicy = Self.default.kittyClipboardPolicy,
               kittyClipboardWriteLimitBytes: Int = Self.default.kittyClipboardWriteLimitBytes,
               kittyClipboardMaximumRepresentations: Int = Self.default.kittyClipboardMaximumRepresentations,
-              kittyClipboardMaximumAliases: Int = Self.default.kittyClipboardMaximumAliases) {
+              kittyClipboardMaximumAliases: Int = Self.default.kittyClipboardMaximumAliases,
+              reflowCursorLine: Bool = true) {
+        self.reflowCursorLine = reflowCursorLine
         self.cols = cols
         self.rows = rows
         self.convertEol = convertEol

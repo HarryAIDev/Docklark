@@ -29,6 +29,7 @@ final class TerminalRenderMailbox: Sendable {
     private struct State {
         var latestViewState: FrameViewState?
         var pendingSize: FrameTerminalSize?
+        var sizeRevision: UInt64 = 0
         var suppressAccessibility = false
         var blinkRows: [Int] = []
 #if os(macOS)
@@ -44,7 +45,15 @@ final class TerminalRenderMailbox: Sendable {
 
     func queueSize (cols: Int, rows: Int) {
         state.withLock {
-            $0.pendingSize = FrameTerminalSize(cols: cols, rows: rows)
+            $0.sizeRevision &+= 1
+            $0.pendingSize = FrameTerminalSize(cols: cols, rows: rows, revision: $0.sizeRevision)
+        }
+    }
+
+    func beginImmediateResize() -> UInt64 {
+        state.withLock {
+            $0.sizeRevision &+= 1; $0.pendingSize = nil
+            return $0.sizeRevision
         }
     }
 
@@ -544,7 +553,7 @@ final class TerminalRenderOwner: Sendable {
                     cursor: session.snapshot.cursor,
                     cursorRowCount: session.snapshot.rowCount,
                     scrollPosition: capturedScrollPosition)
-                frozen.resizedTo = (cols: resizedTo.cols, rows: resizedTo.rows)
+                frozen.mainEffects.resizedTo = resizedTo
 #if os(macOS)
                 frozen.scroller = scrollerState
 #endif
@@ -643,7 +652,7 @@ final class TerminalRenderOwner: Sendable {
                     cursorRowCount: session.snapshot.rowCount,
                     scrollPosition: capturedScrollPosition)
             }
-            result.resizedTo = resizedTo.map { (cols: $0.cols, rows: $0.rows) }
+            result.mainEffects.resizedTo = resizedTo
 #if os(macOS)
             result.scroller = scrollerState
 #endif
@@ -677,11 +686,13 @@ final class TerminalRenderOwner: Sendable {
                 cellHeight: cellPixelHeight)
             return nil
         }
+        guard pending.revision > terminal.lastViewResizeRevision else { return nil }
+        terminal.lastViewResizeRevision = pending.revision
         guard pending.cols != terminal.cols || pending.rows != terminal.rows else {
             terminal.updatePixelGeometry(
                 cellWidth: cellPixelWidth,
                 cellHeight: cellPixelHeight)
-            return nil
+            return terminal.viewResizeNeedsNotification ? pending : nil
         }
         let interval = Profiling.begin(.frameResize)
         defer { interval.end("cols=%d", pending.cols) }
@@ -691,6 +702,7 @@ final class TerminalRenderOwner: Sendable {
             rows: pending.rows,
             cellWidth: cellPixelWidth,
             cellHeight: cellPixelHeight)
+        terminal.viewResizeNeedsNotification = true
         search?.invalidate()
         return pending
     }

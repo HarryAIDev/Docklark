@@ -98,6 +98,12 @@ final class SplitDividerHandle: NSView {
     private weak var split: NSSplitView?
     private let firstMinimum: CGFloat
     private let secondMinimum: CGFloat
+    private struct Drag {
+        let original: CGFloat
+        let start: NSPoint
+        let terminals: [DocklarkTerminalView]
+    }
+    private var drag: Drag?
     init(split: NSSplitView, firstMinimum: CGFloat = 0, secondMinimum: CGFloat = 0) {
         self.split = split; self.firstMinimum = firstMinimum; self.secondMinimum = secondMinimum
         super.init(frame: .zero)
@@ -121,21 +127,50 @@ final class SplitDividerHandle: NSView {
         if event.clickCount == 2 {
             move(to: ((split.isVertical ? split.bounds.width : split.bounds.height) - split.dividerThickness) / 2); return
         }
-        let original = split.isVertical ? first.frame.width : first.frame.height
-        let start = split.convert(event.locationInWindow, from: nil)
-        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
-                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
-            if next.type == .keyDown {
-                if next.keyCode == 53 { move(to: original); return }
-                continue
-            }
-            let point = split.convert(next.locationInWindow, from: nil)
-            let delta = split.isVertical ? point.x - start.x : (split.isFlipped ? point.y - start.y : start.y - point.y)
-            move(to: original + delta)
-            if next.type == .leftMouseUp { return }
+        finishDrag(cancelled: false)
+        func terminals(in view: NSView) -> [DocklarkTerminalView] {
+            if let terminal = view as? DocklarkTerminalView { return [terminal] }
+            return view.subviews.flatMap { terminals(in: $0) }
+        }
+        let views = split.arrangedSubviews.flatMap { terminals(in: $0) }
+        views.forEach { $0.beginInteractiveResize() }
+        drag = Drag(original: split.isVertical ? first.frame.width : first.frame.height,
+                    start: split.convert(event.locationInWindow, from: nil), terminals: views)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let split, let drag else { return }
+        let point = split.convert(event.locationInWindow, from: nil)
+        let delta = split.isVertical ? point.x - drag.start.x : (split.isFlipped ? point.y - drag.start.y : drag.start.y - point.y)
+        move(to: drag.original + delta)
+    }
+    override func mouseUp(with event: NSEvent) {
+        mouseDragged(with: event); finishDrag(cancelled: false)
+    }
+    private func finishDrag(cancelled: Bool) {
+        guard let drag else { return }; self.drag = nil
+        if cancelled { move(to: drag.original) }
+        split?.layoutSubtreeIfNeeded()
+        drag.terminals.forEach { $0.endInteractiveResize() }
+    }
+    override func cancelOperation(_ sender: Any?) { finishDrag(cancelled: true) }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { finishDrag(cancelled: true) }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
+                name: NSWindow.didResignKeyNotification, object: window)
         }
     }
+    @objc private func windowLostFocus(_ notification: Notification) { finishDrag(cancelled: true) }
     override func keyDown(with event: NSEvent) {
+        if drag != nil {
+            if event.keyCode == 53 { finishDrag(cancelled: true) }
+            return
+        }
         guard let split, let first = split.arrangedSubviews.first else { return }
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 40 : 10
         let delta: CGFloat
