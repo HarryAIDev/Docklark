@@ -1,8 +1,7 @@
 import AppKit
 import SessionCore
 
-/// One fixed-height connection and resource strip. Secondary metrics stay in a
-/// detail popover so narrow panes retain CPU, memory and their settings controls.
+/// A fixed-height strip that sheds lower-priority fields using measured text widths.
 @MainActor
 final class ResourceMonitorBar: NSView {
     let metrics = NSStackView()
@@ -27,6 +26,8 @@ final class ResourceMonitorBar: NSView {
     var onRefresh: (() -> Void)?
     private var lastPresentation = ResourceMonitorPresentation()
     private var endpoint: String?
+    private var connectionMinimum: NSLayoutConstraint!
+    private var connectionMaximum: NSLayoutConstraint!
 
     init(preferences: ResourceMonitorPreferences = .shared) {
         self.preferences = preferences
@@ -52,14 +53,21 @@ final class ResourceMonitorBar: NSView {
         }
         connectionField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         connectionField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        connectionField.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
-        for field in [stateField, cpuField, memoryField, connectionStateField] {
-            field.setContentCompressionResistancePriority(.required, for: .horizontal)
+        connectionMaximum = connectionField.widthAnchor.constraint(lessThanOrEqualToConstant: 320)
+        connectionMaximum.isActive = true
+        connectionMinimum = connectionField.widthAnchor.constraint(greaterThanOrEqualToConstant: 32)
+        connectionMinimum.isActive = true
+        stateField.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // Optional metrics must not become the window's hard minimum width before
+        // layout has a chance to hide them for the newly allocated viewport.
+        for field in [cpuField, memoryField, swapField, loadField, uptimeField, connectionStateField] {
+            field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         }
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         metrics.orientation = .horizontal; metrics.alignment = .centerY; metrics.spacing = 8
+        metrics.setClippingResistancePriority(.defaultLow, for: .horizontal)
         metrics.distribution = .fill; metrics.detachesHiddenViews = true
-        for field in [stateField, connectionField, connectionStateField, cpuField, memoryField, spacer] { metrics.addArrangedSubview(field) }
+        for field in [stateField, connectionField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
         for child in [metrics, detailsButton, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
         NSLayoutConstraint.activate([
             metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -81,10 +89,28 @@ final class ResourceMonitorBar: NSView {
     }
     required init?(coder: NSCoder) { fatalError("Use init(preferences:)") }
     override func layout() {
-        let hideState = bounds.width < 680
-        if connectionStateField.isHidden != hideState { connectionStateField.isHidden = hideState }
         updateSettingsTitle()
+        updateVisibleMetrics()
         super.layout()
+    }
+    private func updateVisibleMetrics() {
+        guard bounds.width > 0 else { return }
+        let optional = [uptimeField, loadField, swapField, connectionStateField, memoryField, cpuField]
+        let spacing: CGFloat = bounds.width < 420 ? 4 : 8
+        metrics.spacing = spacing
+        let minimum: CGFloat = bounds.width < 420 ? 32 : 56
+        connectionMinimum.constant = minimum
+        let available = max(0, bounds.width - 24 - detailsButton.intrinsicContentSize.width - settingsButton.intrinsicContentSize.width)
+        var visible = optional
+        func needed() -> CGFloat {
+            stateField.intrinsicContentSize.width + minimum + visible.reduce(0) { $0 + $1.intrinsicContentSize.width } + spacing * CGFloat(visible.count + 2)
+        }
+        while needed() > available, !visible.isEmpty { visible.removeFirst() }
+        connectionMaximum.constant = max(minimum, min(320, available - (needed() - minimum)))
+        for field in optional {
+            let hidden = !visible.contains { $0 === field }
+            if field.isHidden != hidden { field.isHidden = hidden }
+        }
     }
     private func updateSettingsTitle() {
         let compact = bounds.width > 0 && bounds.width < 420

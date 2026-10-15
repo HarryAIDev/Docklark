@@ -19,7 +19,7 @@ final class ActionMenuItem: NSMenuItem {
 }
 
 @MainActor
-final class ActionButton: NSButton {
+final class ActionButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
     private let actionFile: String
     private let actionLine: UInt
@@ -27,6 +27,7 @@ final class ActionButton: NSButton {
         actionFile = file; actionLine = line
         handler = action
         super.init(frame: .zero)
+        hoverFeedback.enabled = false
         self.title = title; bezelStyle = .rounded; target = self; self.action = #selector(invoke)
         font = .systemFont(ofSize: 12)
     }
@@ -88,6 +89,8 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 @MainActor
 final class HorizontalBar: NSScrollView {
     let row = NSStackView()
+    var contextMenuProvider: (() -> NSMenu)?
+    var scrollsVerticallyToHorizontally = false
     private let overlayScrolling: Bool
     // AppKit reapplies device-specific styles after attachment or input changes.
     // Compact tabs opt out so a legacy scroller cannot take their content height.
@@ -115,6 +118,19 @@ final class HorizontalBar: NSScrollView {
         row.widthAnchor.constraint(greaterThanOrEqualTo: contentView.widthAnchor).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
+    override func scrollWheel(with event: NSEvent) {
+        guard scrollsVerticallyToHorizontally, abs(event.scrollingDeltaX) < abs(event.scrollingDeltaY) else {
+            super.scrollWheel(with: event); return
+        }
+        scrollHorizontally(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 12))
+    }
+    func scrollHorizontally(by delta: CGFloat) {
+        guard delta.isFinite else { return }
+        let limit = max(0, row.bounds.width - contentView.bounds.width)
+        let x = min(limit, max(0, contentView.bounds.minX + delta))
+        contentView.scroll(to: NSPoint(x: x, y: 0)); reflectScrolledClipView(contentView)
+    }
     func replace(_ views: [NSView]) {
         for view in row.arrangedSubviews { row.removeArrangedSubview(view); view.removeFromSuperview() }
         for view in views {
@@ -130,7 +146,9 @@ final class HorizontalBar: NSScrollView {
         preferEmpty.isActive = true
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         row.addArrangedSubview(spacer)
+        needsLayout = true
     }
+    override func layout() { super.layout(); if scrollsVerticallyToHorizontally { scrollHorizontally(by: 0) } }
 }
 @MainActor
 final class FileDropView: NSView {

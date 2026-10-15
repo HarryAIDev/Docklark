@@ -1,0 +1,120 @@
+import AppKit
+import SessionCore
+
+enum WorkspaceRow: String, CaseIterable {
+    case favorites, toolbar, tabs, monitor, quickCommands, composer
+    var title: String { L10n.text("workspace.row." + rawValue) }
+}
+
+enum TabDisplayOption: String, CaseIterable {
+    case numbers, status, terminalTitle
+    var title: String { L10n.text("workspace.tab_display." + rawValue) }
+}
+
+@MainActor
+final class WorkspaceViewPreferences {
+    static let shared = WorkspaceViewPreferences()
+    static let changed = Notification.Name("Docklark.WorkspaceViewPreferencesChanged")
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    func isVisible(_ row: WorkspaceRow) -> Bool {
+        defaults.object(forKey: "Docklark.Row." + row.rawValue) as? Bool ?? true
+    }
+    func shows(_ option: TabDisplayOption) -> Bool {
+        defaults.object(forKey: "Docklark.TabDisplay." + option.rawValue) as? Bool ?? (option != .terminalTitle)
+    }
+    func setVisible(_ row: WorkspaceRow, _ value: Bool) {
+        guard isVisible(row) != value else { return }
+        defaults.set(value, forKey: "Docklark.Row." + row.rawValue); notify()
+    }
+    func setShown(_ option: TabDisplayOption, _ value: Bool) {
+        defaults.set(value, forKey: "Docklark.TabDisplay." + option.rawValue); notify()
+    }
+    func restoreDefaults() {
+        for row in WorkspaceRow.allCases { defaults.removeObject(forKey: "Docklark.Row." + row.rawValue) }
+        for option in TabDisplayOption.allCases { defaults.removeObject(forKey: "Docklark.TabDisplay." + option.rawValue) }
+        notify()
+    }
+    private func notify() { NotificationCenter.default.post(name: Self.changed, object: self) }
+    func visibilityMenu() -> NSMenu {
+        let menu = NSMenu(title: L10n.text("workspace.function_rows")); menu.autoenablesItems = false
+        for row in WorkspaceRow.allCases {
+            let item = ActionMenuItem(row.title) { [weak self] in
+                guard let self else { return }; self.setVisible(row, !self.isVisible(row))
+            }
+            item.state = isVisible(row) ? .on : .off; menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(ActionMenuItem(L10n.text("workspace.restore_display")) { [weak self] in self?.restoreDefaults() })
+        return menu
+    }
+    func tabDisplayMenu() -> NSMenu {
+        let menu = NSMenu(title: L10n.text("workspace.tab_display")); menu.autoenablesItems = false
+        for option in TabDisplayOption.allCases {
+            let item = ActionMenuItem(option.title) { [weak self] in
+                guard let self else { return }; self.setShown(option, !self.shows(option))
+            }
+            item.state = shows(option) ? .on : .off; menu.addItem(item)
+        }
+        return menu
+    }
+}
+
+@MainActor
+final class WorkspaceContextView: NSView {
+    var contextMenuProvider: (() -> NSMenu)?
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
+}
+
+/// Shared hover treatment for icon buttons and popup buttons; never changes focus.
+@MainActor
+final class ButtonHoverFeedback {
+    private weak var view: NSView?
+    private var tracking: NSTrackingArea?
+    private(set) var isHovered = false
+    private var hasAppliedStyle = false
+    var enabled = true { didSet { updateTracking(); refresh() } }
+    init(_ view: NSView) { self.view = view }
+    func updateTracking() {
+        guard let view else { return }
+        if let tracking { view.removeTrackingArea(tracking) }
+        tracking = nil
+        guard enabled else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: view)
+        view.addTrackingArea(area); tracking = area
+    }
+    func setHovered(_ value: Bool) { isHovered = value; refresh() }
+    func refresh() {
+        guard let view else { return }
+        let active = enabled && isHovered && (view as? NSControl)?.isEnabled != false
+        guard active || hasAppliedStyle else { return }
+        if active { view.wantsLayer = true; view.layer?.cornerRadius = 5; hasAppliedStyle = true }
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color = active ? NSColor.labelColor.withAlphaComponent(0.13).cgColor : NSColor.clear.cgColor
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let old = view.layer?.backgroundColor {
+                let animation = CABasicAnimation(keyPath: "backgroundColor")
+                animation.fromValue = old; animation.toValue = color; animation.duration = 0.12
+                view.layer?.add(animation, forKey: "Docklark.Hover")
+            }
+            view.layer?.backgroundColor = color
+        }
+    }
+}
+
+@MainActor
+class WorkspaceHoverButton: NSButton {
+    var contextMenuProvider: (() -> NSMenu)?
+    lazy var hoverFeedback = ButtonHoverFeedback(self)
+    override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = contextMenuProvider?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self); return
+        }
+        super.mouseDown(with: event)
+    }
+}

@@ -74,6 +74,11 @@ public indirect enum WorkspaceNode: Equatable, Sendable {
     }
 }
 
+public enum WorkspaceArrangement: String, CaseIterable, Sendable {
+    case columns, rows, grid, merged
+    public var title: String { L10n.text("workspace.arrange." + rawValue) }
+}
+
 public struct WorkspaceLayout: Equatable, Sendable {
     public private(set) var root: WorkspaceNode
     public private(set) var activePane: UUID
@@ -126,5 +131,51 @@ public struct WorkspaceLayout: Equatable, Sendable {
     public mutating func setRatio(_ ratio: Double, for split: UUID) {
         guard ratio.isFinite else { return }
         root = root.adjusting(split, ratio: ratio)
+    }
+
+    /// A one-shot reorder must retain the selected tab and reject missing/duplicate IDs.
+    @discardableResult
+    public mutating func reorder(_ ordered: [UUID], in id: UUID) -> Bool {
+        guard var pane = pane(id), ordered.count == pane.tabs.count, Set(ordered) == Set(pane.tabs) else { return false }
+        pane.tabs = ordered; root = root.replacing(id, with: .pane(pane)); return true
+    }
+
+    /// Rebuild only the split tree. Pane IDs, tabs, selection and active pane survive.
+    @discardableResult
+    public mutating func arrange(_ arrangement: WorkspaceArrangement, width: Double, height: Double) -> Bool {
+        guard panes.count > 1, width.isFinite, height.isFinite, width > 0, height > 0 else { return false }
+        let groups = panes
+        func joined(_ nodes: [WorkspaceNode], horizontal: Bool) -> WorkspaceNode {
+            if nodes.count == 1 { return nodes[0] }
+            let middle = nodes.count / 2
+            return .split(id: UUID(), horizontal: horizontal, ratio: Double(middle) / Double(nodes.count),
+                          first: joined(Array(nodes[..<middle]), horizontal: horizontal),
+                          second: joined(Array(nodes[middle...]), horizontal: horizontal))
+        }
+        let next: WorkspaceNode
+        switch arrangement {
+        case .merged:
+            next = .pane(WorkspacePane(id: activePane, tabs: tabs, selected: pane(activePane)?.selected))
+        case .columns, .rows:
+            next = joined(groups.map(WorkspaceNode.pane), horizontal: arrangement == .columns)
+        case .grid:
+            let columns = (1...groups.count).filter { columns in
+                let rows = (groups.count + columns - 1) / columns
+                return Double(columns) * WorkspaceSplitSizing.minimumWidth + Double(columns - 1) <= width &&
+                    Double(rows) * WorkspaceSplitSizing.minimumHeight + Double(rows - 1) <= height
+            }.min { a, b in
+                let ar = (groups.count + a - 1) / a, br = (groups.count + b - 1) / b
+                let aScore = abs(a - ar), bScore = abs(b - br)
+                return aScore == bScore ? a > b : aScore < bScore
+            }
+            guard let columns else { return false }
+            var rows: [WorkspaceNode] = []
+            for start in stride(from: 0, to: groups.count, by: columns) {
+                rows.append(joined(groups[start..<min(start + columns, groups.count)].map(WorkspaceNode.pane), horizontal: true))
+            }
+            next = joined(rows, horizontal: false)
+        }
+        guard next.minimumSize.width <= width, next.minimumSize.height <= height else { return false }
+        root = next; return true
     }
 }

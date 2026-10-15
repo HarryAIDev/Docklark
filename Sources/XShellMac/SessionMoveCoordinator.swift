@@ -29,7 +29,7 @@ final class SessionMoveCoordinator {
         let local = window.convertPoint(fromScreen: point)
         for pane in workspace.panes.values {
             let tabPoint = pane.tabBar.convert(local, from: nil)
-            if pane.tabBar.bounds.contains(tabPoint) {
+            if !pane.tabBar.isHiddenOrHasHiddenAncestor, pane.tabBar.bounds.contains(tabPoint) {
                 let rows = pane.tabButtons
                 let rowPoint = pane.tabBar.row.convert(local, from: nil)
                 let index = rows.firstIndex(where: { rowPoint.x < $0.frame.midX }) ?? rows.count

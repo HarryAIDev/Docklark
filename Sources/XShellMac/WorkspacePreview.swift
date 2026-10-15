@@ -25,6 +25,10 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private let sftpSession = OfflineSFTPSession()
     private var sftpBrowser: SFTPBrowserWindowController?
     private var managers: [CatalogManagerController] = []
+    private lazy var workspaceMenus = WorkspaceMenuController(appearance: appearance, store: store,
+        windows: { [weak self] in self?.controllers ?? [] }, newWindow: { [weak self] in _ = self?.makeWindow() },
+        manageConnections: { [weak self] in self?.showManager(.connections) },
+        manageCommands: { [weak self] in self?.showManager(.commands) }, showHelp: {}, showAbout: {})
     init(store: CatalogStore) { self.store = store }
     func applicationDidFinishLaunching(_ notification: Notification) {
         TerminalColorSettings.shared.configure(store: store)
@@ -42,6 +46,10 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         }
         appMenu.addItem(withTitle: L10n.text("workspace_preview.quit_offline_preview"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = menu; appearance.apply(.dark)
+        for section in [WorkspaceMenuSection.view, .tabs, .tools] {
+            let entry = NSMenuItem(title: section.title, action: nil, keyEquivalent: "")
+            entry.submenu = workspaceMenus.makeMenu(section, scope: WorkspaceMenuScope(system: true)); menu.addItem(entry)
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkSFTPPreview") as? Bool == true {
             let browser = SFTPBrowserWindowController(session: sftpSession)
             sftpBrowser = browser; browser.showOfflinePreview(); NSApp.activate(ignoringOtherApps: true); return
@@ -54,8 +62,14 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             _ = makeWindow(); NSApp.activate(ignoringOtherApps: true); return
         }
         let window = makeWindow()
+        for (index, name) in ["设备", "日志", "SN", "VNC", "磁盘", "进程", "SSH", "网络", "负载", "内存", "服务", "配置", "版本", "目录", "容器", "编译", "状态", "时间", "用户", "清理"].enumerated() {
+            store.upsert(QuickCommand(name: name, text: "echo offline-preview-\(index)"))
+        }
         for (index, name) in ["开发服务器", "日志监控", "数据库", "备用连接"].enumerated() {
-            window.open(ConnectionProfile(name: name, host: "example.invalid", username: "offline"), startImmediately: false)
+            var profile = ConnectionProfile(name: name, host: "server-\(index).example.invalid", username: "offline",
+                tabColorRGB: [0xFFB74D, 0x81C784, 0x64B5F6, 0xBA68C8][index])
+            profile.favorite = true; store.upsert(profile)
+            window.open(profile, startImmediately: false)
             window.selected?.terminal.canReconnect = { false }
             window.selected?.terminal.onReconnect = nil
             window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE UI TEST\r\n\r\n[\(index + 1)] \(name)\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
@@ -93,6 +107,7 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         window.onManageConnections = { [weak self] in self?.showManager(.connections) }
         window.onManageCommands = { [weak self] in self?.showManager(.commands) }
         window.onClosed = { [weak self, weak window] in self?.controllers.removeAll { $0 === window } }
+        window.installCommandToolbar(menus: workspaceMenus)
         controllers.append(window); window.showWindow(nil); window.window?.makeKeyAndOrderFront(nil)
         return window
     }

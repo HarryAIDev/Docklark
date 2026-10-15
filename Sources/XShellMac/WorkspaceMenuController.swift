@@ -201,7 +201,17 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             return true
         case .closeTab:
             item.title = workspace == nil ? L10n.text("common.close_window") : binding.command.title
+            if let workspace, let id = workspace.selectedTabID { return workspace.canCloseTab(id) }
             return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
+        case .duplicateTab: return workspace.flatMap { w in w.selectedTabID.map { w.canMove($0) } } ?? false
+        case .lockTab:
+            guard let workspace, let id = workspace.selectedTabID else { return false }
+            item.state = workspace.tab(id)?.isLocked == true ? .on : .off
+            item.title = L10n.text(item.state == .on ? "workspace.unlock_tab" : "workspace.lock_tab")
+            return workspace.acceptsSessionMoves
+        case .closeOtherTabs, .closeRightTabs, .closeGroup, .closeAllTabs:
+            guard let workspace, let id = workspace.selectedTabID else { return false }
+            return !workspace.closeCandidates(closeScope(command), relativeTo: id).isEmpty
         case .closeWindow:
             return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
         case .minimize:
@@ -275,6 +285,12 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .fileTransfer: if let session { SFTPBrowserCoordinator.shared.open(session) }
         case .find: workspace?.showSearch()
         case .renameTab: workspace?.renameSelected()
+        case .duplicateTab: if let id = workspace?.selectedTabID { _ = workspace?.duplicateTab(id) }
+        case .lockTab: if let id = workspace?.selectedTabID { workspace?.toggleTabLock(id) }
+        case .closeOtherTabs, .closeRightTabs, .closeGroup, .closeAllTabs:
+            if let workspace, let id = workspace.selectedTabID {
+                workspace.closeTabs(workspace.closeCandidates(closeScope(binding.command), relativeTo: id))
+            }
         case .previousTab: workspace?.selectRelative(-1)
         case .nextTab: workspace?.selectRelative(1)
         case .selectAll:
@@ -288,8 +304,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
                 WorkspaceMenuRules.fontSize(current: Double(terminal.font.pointSize), delta: binding.command == .largerFont ? 1 : -1)
             terminal.font = NSFontManager.shared.convert(terminal.font, toSize: CGFloat(size))
         case .focusTerminal: workspace?.focusSelected()
-        case .focusComposer:
-            if let workspace { workspace.window?.makeFirstResponder(workspace.commandController.composer) }
+        case .focusComposer: workspace?.focusComposer()
         case .alwaysOnTop:
             if let window = workspace?.window { window.level = window.level == .floating ? .normal : .floating }
         case .fullScreen:
@@ -325,6 +340,14 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     private func placeholder(_ text: String, in menu: NSMenu) {
         let item = NSMenuItem(title: text, action: nil, keyEquivalent: ""); item.isEnabled = false; menu.addItem(item)
     }
+    private func closeScope(_ command: WorkspaceMenuCommand) -> TabCloseScope {
+        switch command {
+        case .closeOtherTabs: .others
+        case .closeRightTabs: .right
+        case .closeGroup: .group
+        default: .window
+        }
+    }
     private func moveItems(from source: NSMenu, to menu: NSMenu) {
         menu.autoenablesItems = source.autoenablesItems
         for item in source.items { source.removeItem(item); menu.addItem(item) }
@@ -334,6 +357,12 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let scope = menu.scope
         let workspace = workspace(for: scope)
         switch kind {
+        case .interfaceRows: moveItems(from: (workspace?.viewPreferences ?? .shared).visibilityMenu(), to: menu)
+        case .tabDisplay: moveItems(from: (workspace?.viewPreferences ?? .shared).tabDisplayMenu(), to: menu)
+        case .tabArrangement:
+            if let workspace { moveItems(from: workspace.arrangementMenu(), to: menu) }
+        case .tabSort:
+            if let workspace, let id = workspace.selectedTabID { moveItems(from: workspace.tabSortMenu(id), to: menu) }
         case .appearance:
             // Build from current settings whenever either surface opens; no stale check marks.
             moveItems(from: appearance.makeMenu(), to: menu)

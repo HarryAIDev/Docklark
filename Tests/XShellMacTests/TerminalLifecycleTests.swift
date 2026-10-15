@@ -103,6 +103,45 @@ final class TerminalLifecycleTests: XCTestCase {
         let fixture = try TerminalFixture()
         addTeardownBlock { await fixture.cleanup() }; return fixture
     }
+    func testDuplicateManualSSHUsesItsEntryAndAnIndependentProcess() async throws {
+        let f = try fixture(); try await f.local()
+        let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+        f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+        let copy = try f.session.makeDuplicate()
+        addTeardownBlock { @MainActor in
+            copy.close()
+            for _ in 0..<150 where copy.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertNotEqual(copy.id, f.session.id); XCTAssertEqual(copy.profile.id, f.session.profile.id)
+        XCTAssertEqual(copy.lastManualInvocation, f.session.lastManualInvocation)
+        XCTAssertFalse(copy.isRunning)
+        copy.start(); try await f.wait { copy.state == .connected }
+        XCTAssertEqual(copy.resourceMonitorTarget?.port, port)
+        XCTAssertNotEqual(copy.inputGeneration, f.session.inputGeneration)
+        XCTAssertNotEqual(copy.connectionChannel?.target.socketPath, f.session.connectionChannel?.target.socketPath)
+        copy.close(); try await f.wait { copy.state == .closed }
+        XCTAssertEqual(f.session.state, .connected); XCTAssertTrue(f.session.canSendCommands)
+    }
+    func testDuplicateLocalShellRetainsWorkingDirectory() async throws {
+        let f = try fixture(); try await f.local()
+        let subdirectory = f.directory.appendingPathComponent("working")
+        try FileManager.default.createDirectory(at: subdirectory, withIntermediateDirectories: false)
+        f.type("cd \(SessionBridge.shellQuote(subdirectory.path)); printf READY > changed-directory\r")
+        try await f.wait { FileManager.default.fileExists(atPath: subdirectory.appendingPathComponent("changed-directory").path) }
+        let copy = try f.session.makeDuplicate()
+        addTeardownBlock { @MainActor in
+            copy.close()
+            for _ in 0..<150 where copy.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        copy.startLocalShell()
+        try await f.wait { copy.canSendCommands && String(decoding: copy.terminal.getBufferAsData(), as: UTF8.self).contains("DOCKLARK_READY>") }
+        XCTAssertTrue(copy.sendCommand("pwd > duplicate-directory", execute: true))
+        let result = subdirectory.appendingPathComponent("duplicate-directory")
+        try await f.wait { FileManager.default.fileExists(atPath: result.path) }
+        let actual = try String(contentsOf: result, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(URL(fileURLWithPath: actual).resolvingSymlinksInPath(), subdirectory.resolvingSymlinksInPath())
+        XCTAssertEqual(f.session.state, .local)
+    }
     func testRealLocalShellControlCCancelsInputAndRunningJob() async throws {
         let f = try fixture(); try await f.local()
         f.type("printf BAD > cancelled-command")

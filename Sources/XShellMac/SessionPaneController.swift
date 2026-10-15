@@ -5,6 +5,7 @@ import SessionCore
 final class SessionPaneView: NSView {
     weak var controller: SessionPaneController?
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); controller?.refreshMonitoring() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); controller?.updateAccent() }
 }
 
 @MainActor
@@ -15,10 +16,11 @@ final class SessionPaneController: NSViewController {
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
+    let accentStrip = NSView()
     let monitorBar = ResourceMonitorBar()
+    private let monitorHost = NSView()
     let resourceMonitor = ResourceMonitor()
     private var systemSleeping = false
-    private var terminalWithMonitor: NSLayoutConstraint!
     var state: WorkspacePane? { workspace?.layout.pane(id) }
     var selected: SSHSession? { state?.selected.flatMap { workspace?.session($0) } }
     // Compatibility accessors, not per-pane views: every pane returns the SAME window composer.
@@ -50,20 +52,36 @@ final class SessionPaneController: NSViewController {
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
-        for child in [tabBar, terminalContainer, monitorBar] {
-            child.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(child)
+        accentStrip.wantsLayer = true
+        accentStrip.identifier = NSUserInterfaceItemIdentifier("Docklark.TabAccent")
+        monitorBar.translatesAutoresizingMaskIntoConstraints = false; monitorHost.addSubview(monitorBar)
+        let stack = NSStackView(views: [tabBar, accentStrip, terminalContainer, monitorHost])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
+        for child in [tabBar, accentStrip, terminalContainer, monitorHost] {
+            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        terminalWithMonitor = terminalContainer.bottomAnchor.constraint(equalTo: monitorBar.topAnchor, constant: -3)
+        terminalContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
         NSLayoutConstraint.activate([
-            tabBar.topAnchor.constraint(equalTo: view.topAnchor),
-            tabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            terminalContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
-            terminalContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor), terminalContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            terminalWithMonitor, terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
-            monitorBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            monitorBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            monitorBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -5)
+            accentStrip.heightAnchor.constraint(equalToConstant: 3),
+            terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
+            monitorHost.heightAnchor.constraint(equalToConstant: 38),
+            monitorBar.leadingAnchor.constraint(equalTo: monitorHost.leadingAnchor, constant: 8),
+            monitorBar.trailingAnchor.constraint(equalTo: monitorHost.trailingAnchor, constant: -8),
+            monitorBar.topAnchor.constraint(equalTo: monitorHost.topAnchor, constant: 3)
         ])
+        pin(stack, to: view); applyVisibility()
+    }
+    func applyVisibility() {
+        guard let preferences = workspace?.viewPreferences else { return }
+        tabBar.isHidden = !preferences.isVisible(.tabs)
+        monitorHost.isHidden = !preferences.isVisible(.monitor)
+        refreshMonitoring()
+    }
+    func updateAccent() {
+        let rgb = state?.selected.flatMap { workspace?.tab($0)?.appearance.color }
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            accentStrip.layer?.backgroundColor = (rgb.map(SearchColorSettings.color) ?? .separatorColor).cgColor
+        }
     }
     func refresh() {
         guard let state else { return }
@@ -91,6 +109,7 @@ final class SessionPaneController: NSViewController {
     }
     func refreshStatus() {
         refreshMonitoring()
+        updateAccent()
         terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
         let session = selected
         let size = session?.terminal.terminalDimensions
@@ -101,7 +120,7 @@ final class SessionPaneController: NSViewController {
     override func viewWillDisappear() { resourceMonitor.stop(); super.viewWillDisappear() }
     private var monitoringVisible: Bool {
         !systemSleeping && view.window?.isVisible == true && view.window?.isMiniaturized == false &&
-            !view.isHiddenOrHasHiddenAncestor && !NSApp.isHidden
+            !view.isHiddenOrHasHiddenAncestor && !monitorHost.isHidden && !NSApp.isHidden
     }
     @objc private func monitorVisibilityChanged() { refreshMonitoring() }
     @objc private func monitorWillSleep() { systemSleeping = true; refreshMonitoring() }

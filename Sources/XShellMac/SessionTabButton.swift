@@ -21,9 +21,17 @@ final class SessionTabButton: NSView {
     private let colorRGB: UInt32?
     private(set) var fillColor = NSColor.clear
     private let fullTitle: String
+    private let showsStatus: Bool
+    private let statusColor: NSColor
     init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
         sessionID = tab.id; self.pane = pane; self.selected = selected; colorRGB = tab.appearance.color
-        fullTitle = "\(tab.session?.state.indicator ?? "○") \(index + 1) \(tab.session?.displayName ?? L10n.text("common.new_tab"))"
+        let preferences = pane.workspace?.viewPreferences ?? .shared
+        showsStatus = preferences.shows(.status)
+        statusColor = selected ? .systemGreen : .secondaryLabelColor
+        let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? L10n.text("common.new_tab")
+        fullTitle = [showsStatus ? (tab.session?.state.indicator ?? "○") : nil,
+                     preferences.shows(.numbers) ? String(index + 1) : nil,
+                     tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -32,6 +40,7 @@ final class SessionTabButton: NSView {
         selectButton.setAccessibilityLabel(fullTitle)
         selectButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(selectButton)
         closeButton.isBordered = false; closeButton.font = .systemFont(ofSize: 18)
+        closeButton.isEnabled = !tab.isLocked
         closeButton.toolTip = L10n.text("session_tab_button.close_this_tab"); closeButton.setAccessibilityLabel(L10n.text("session_tab_button.close", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))"))
         closeButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(closeButton)
         let measured = (fullTitle as NSString).size(withAttributes: [.font: font]).width
@@ -57,7 +66,7 @@ final class SessionTabButton: NSView {
             let foreground = SearchColorSettings.color(RGBColor.contrastingForeground(fillColor.rgbValue ?? 0))
             let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingMiddle
             let text = NSMutableAttributedString(string: fullTitle, attributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: paragraph])
-            text.addAttribute(.foregroundColor, value: selected ? NSColor.systemGreen : NSColor.secondaryLabelColor, range: NSRange(location: 0, length: 1))
+            if showsStatus { text.addAttribute(.foregroundColor, value: statusColor, range: NSRange(location: 0, length: 1)) }
             attributedTitle = text; closeButton.contentTintColor = foreground
         }
         needsDisplay = true
@@ -69,8 +78,12 @@ final class SessionTabButton: NSView {
         attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39), height: 16))
     }
     @objc private func selectTab() { pane?.workspace?.select(sessionID) }
-    override func rightMouseDown(with event: NSEvent) { showColorMenu(event) }
-    private func showColorMenu(_ event: NSEvent) { NSMenu.popUpContextMenu(makeColorMenu(), with: event, for: self) }
+    override func rightMouseDown(with event: NSEvent) { showContextMenu(event) }
+    private func showContextMenu(_ event: NSEvent) { NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self) }
+    func makeContextMenu() -> NSMenu {
+        guard let workspace = pane?.workspace else { return NSMenu() }
+        return WorkspaceTabMenus.make(workspace: workspace, id: sessionID, colors: makeColorMenu())
+    }
     func makeColorMenu() -> NSMenu {
         let menu = NSMenu(title: L10n.text("common.tab_color")); menu.autoenablesItems = false
         let presets: [(String, UInt32)] = [(L10n.text("session_tab_button.light_gray"), 0xD9D9D9), (L10n.text("common.red"), 0xE57373), (L10n.text("session_tab_button.orange"), 0xFFB74D), (L10n.text("common.yellow"), 0xFFF176),
@@ -92,7 +105,7 @@ final class SessionTabButton: NSView {
         return menu
     }
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) { showColorMenu(event); return }
+        if event.modifierFlags.contains(.control) { showContextMenu(event); return }
         guard let source = pane?.workspace, let window else { return }
         let origin = window.convertPoint(toScreen: event.locationInWindow)
         var dragging = false
@@ -121,10 +134,14 @@ final class SessionTabButton: NSView {
                 if dragging { coordinator.updatePreview(sessionID, from: source, at: point) }
             } else {
                 if dragging { coordinator.finishDrag(sessionID, from: source, at: point, cancelled: false) }
-                else { selectTab() }
+                else { activate(clickCount: event.clickCount) }
                 return
             }
         }
+    }
+    func activate(clickCount: Int) {
+        if clickCount == 2 { _ = pane?.workspace?.duplicateTab(sessionID) }
+        else { selectTab() }
     }
 }
 

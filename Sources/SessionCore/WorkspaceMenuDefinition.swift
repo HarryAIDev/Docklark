@@ -24,16 +24,18 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
             [.command(.undo), .command(.redo), .separator, .command(.cut), .command(.copy),
              .command(.paste), .command(.selectAll), .command(.clearSelection), .separator, .command(.find)]
         case .view:
-            [.submenu(.appearance), .submenu(.terminalColors), .command(.opacity), .separator,
+            [.submenu(.interfaceRows), .submenu(.appearance), .submenu(.terminalColors), .command(.opacity), .separator,
              .command(.largerFont), .command(.smallerFont), .command(.defaultFont), .separator,
              .command(.focusTerminal), .command(.focusComposer), .separator,
              .command(.alwaysOnTop), .command(.fullScreen)]
         case .tools:
             [.command(.commands), .submenu(.keyboard), .submenu(.monitor), .separator, .command(.configurationFolder)]
         case .tabs:
-            [.command(.newTab), .command(.closeTab), .command(.renameTab), .submenu(.tabColor), .separator,
+            [.command(.newTab), .command(.duplicateTab), .command(.closeTab), .command(.renameTab), .command(.lockTab),
+             .command(.closeOtherTabs), .command(.closeRightTabs), .command(.closeGroup), .command(.closeAllTabs),
+             .submenu(.tabColor), .submenu(.tabDisplay), .submenu(.tabSort), .separator,
              .command(.previousTab), .command(.nextTab), .submenu(.openTabs), .separator,
-             .command(.splitRight), .command(.splitBottom), .command(.detachTab)]
+             .command(.splitRight), .command(.splitBottom), .command(.detachTab), .submenu(.tabArrangement)]
         case .window:
             [.command(.newWindow), .command(.closeWindow), .separator,
              .command(.minimize), .command(.zoom), .command(.bringAllToFront), .submenu(.workspaces)]
@@ -50,10 +52,15 @@ public enum WorkspaceMenuEntry: Equatable, Sendable {
 
 public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
     case recents, appearance, terminalColors, keyboard, monitor, tabColor, openTabs, workspaces, logLevel
+    case interfaceRows, tabDisplay, tabSort, tabArrangement
     public var title: String {
         switch self {
         case .recents: L10n.text("workspace_menu_definition.recent_connections")
         case .appearance: L10n.text("workspace_menu_definition.appearance")
+        case .interfaceRows: L10n.text("workspace.function_rows")
+        case .tabDisplay: L10n.text("workspace.tab_display")
+        case .tabSort: L10n.text("workspace.sort_tabs")
+        case .tabArrangement: L10n.text("workspace.arrangement")
         case .terminalColors: L10n.text("common.terminal_color_scheme")
         case .keyboard: L10n.text("workspace_menu_definition.terminal_keyboard")
         case .monitor: L10n.text("workspace_menu_definition.resource_monitor")
@@ -80,6 +87,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     case opacity, largerFont, smallerFont, defaultFont, focusTerminal, focusComposer, alwaysOnTop, fullScreen
     case commands, configurationFolder
     case newTab, closeTab, renameTab, previousTab, nextTab, splitRight, splitBottom, detachTab
+    case duplicateTab, lockTab, closeOtherTabs, closeRightTabs, closeGroup, closeAllTabs
     case newWindow, closeWindow, minimize, zoom, bringAllToFront
     case help, website, reportIssue, openLogs, exportLogs, about
 
@@ -110,6 +118,12 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .commands: L10n.text("workspace_menu_definition.quick_commands")
         case .configurationFolder: L10n.text("workspace_menu_definition.show_configuration_file_in_finder")
         case .newTab: L10n.text("workspace_menu_definition.new_tab_quick_connect")
+        case .duplicateTab: L10n.text("workspace.duplicate_session")
+        case .lockTab: L10n.text("workspace.lock_tab")
+        case .closeOtherTabs: L10n.text("workspace.close.others")
+        case .closeRightTabs: L10n.text("workspace.close.right")
+        case .closeGroup: L10n.text("workspace.close.group")
+        case .closeAllTabs: L10n.text("workspace.close.window")
         case .closeTab: L10n.text("workspace_menu_definition.close_tab")
         case .renameTab: L10n.text("workspace_menu_definition.rename_tab")
         case .previousTab: L10n.text("workspace_menu_definition.previous_tab")

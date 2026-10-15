@@ -11,12 +11,17 @@ enum WorkspaceTabContent {
     var appearance: WorkspaceTabAppearance {
         switch self { case .home(let home): home.tabAppearance; case .ssh(let session): session.tabAppearance }
     }
+    var isLocked: Bool { session?.isLocked ?? home?.isLocked ?? false }
+    func setLocked(_ value: Bool) {
+        session?.isLocked = value; home?.isLocked = value
+    }
 }
 
 @MainActor
 final class QuickStartController: NSViewController, NSComboBoxDelegate {
     let id = UUID()
     let tabAppearance = WorkspaceTabAppearance()
+    var isLocked = false
     weak var workspace: SessionWindowController?
     let addressField = NSComboBox(frame: .zero)
     private let scroll = NSScrollView()

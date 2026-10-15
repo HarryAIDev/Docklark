@@ -10,6 +10,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let recents: RecentConnectionsStore
     let colorSettings: TerminalColorSettings
     let opacitySettings: WindowOpacitySettings
+    let viewPreferences: WorkspaceViewPreferences
     private let allowsConnections: Bool
     private(set) var layout = WorkspaceLayout()
     private var storage: [UUID: WorkspaceTabContent] = [:]
@@ -23,7 +24,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let layoutContainer = NSView()
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
-    let commandToolbarHost = NSView()
+    let commandToolbarHost = WorkspaceContextView()
     private(set) var commandToolbar: WorkspaceToolbarView?
     var onNewWindow: (() -> Void)?
     var onCreateDetachedWindow: (() -> SessionWindowController?)?
@@ -39,9 +40,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     var acceptsSessionMoves: Bool { !isClosed && !closeAfterExit && window?.attachedSheet == nil && NSApp.modalWindow == nil }
 
     init(store: CatalogStore, allowsConnections: Bool = true, recents: RecentConnectionsStore = .shared, showsStartPage: Bool = true,
-         colors: TerminalColorSettings = .shared, opacity: WindowOpacitySettings = .shared) {
+         colors: TerminalColorSettings = .shared, opacity: WindowOpacitySettings = .shared,
+         viewPreferences: WorkspaceViewPreferences = .shared) {
         self.store = store; self.allowsConnections = allowsConnections; self.recents = recents
         colorSettings = colors; opacitySettings = opacity
+        self.viewPreferences = viewPreferences
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
@@ -56,6 +59,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         SessionMoveCoordinator.shared.register(self)
         opacitySettings.register(window)
         NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged(_:)), name: CatalogStore.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(viewPreferencesChanged(_:)), name: WorkspaceViewPreferences.changed, object: viewPreferences)
+        applyViewPreferences()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     func session(_ id: UUID) -> SSHSession? { storage[id]?.session }
@@ -78,7 +83,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         do {
             let next = try SSHSession(profile: profile, colors: colorSettings)
             let homeID = insertionIndex == nil ? selectedTabID.flatMap { storage[$0]?.home?.id } : nil
-            if let homeID { next.tabAppearance.colorOverride = storage[homeID]?.appearance.colorOverride }
+            if let homeID {
+                next.tabAppearance.colorOverride = storage[homeID]?.appearance.colorOverride
+                next.isLocked = storage[homeID]?.isLocked ?? false
+            }
             let index = insertionIndex ?? homeID.flatMap { layout.pane(layout.activePane)?.tabs.firstIndex(of: $0) }
             storage[next.id] = .ssh(next); bind(next)
             layout.insert(next.id, in: layout.activePane, at: index)
@@ -103,7 +111,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
         session.onChanged = { [weak self, weak session] in
             guard let self, let session, self.storage[session.id]?.session === session else { return }
-            let presentation = "\(session.state)|\(session.displayName)|\(session.endpointLabel)"
+            let presentation = "\(session.state)|\(session.tabTitle(showTerminalTitle: self.viewPreferences.shows(.terminalTitle)))|\(session.endpointLabel)"
             if self.runningState[session.id] != presentation {
                 self.runningState[session.id] = presentation; self.refreshAll()
             } else { self.refreshStatus() }
@@ -121,15 +129,16 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let toolbar = commandToolbarHost
         toolbar.identifier = NSUserInterfaceItemIdentifier("Docklark.ToolbarHost")
         let composer = commandController.view
-        for view in [favoriteBar, toolbar, layoutContainer, composer] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
-        NSLayoutConstraint.activate([
-            favoriteBar.topAnchor.constraint(equalTo: content.topAnchor), favoriteBar.leadingAnchor.constraint(equalTo: content.leadingAnchor), favoriteBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            toolbar.topAnchor.constraint(equalTo: favoriteBar.bottomAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 34),
-            layoutContainer.topAnchor.constraint(equalTo: toolbar.bottomAnchor), layoutContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            layoutContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor), layoutContainer.bottomAnchor.constraint(equalTo: composer.topAnchor),
-            composer.leadingAnchor.constraint(equalTo: content.leadingAnchor), composer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            composer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
-        ])
+        favoriteBar.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
+        commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
+        let stack = NSStackView(views: [favoriteBar, toolbar, layoutContainer, composer])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
+        toolbar.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        layoutContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        for child in [favoriteBar, toolbar, layoutContainer, composer] {
+            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        pin(stack, to: content)
     }
     func installCommandToolbar(menus: WorkspaceMenuController) {
         guard commandToolbar == nil else { return }
@@ -138,6 +147,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     func rebuildLayout() {
         let ids = Set(layout.panes.map(\.id))
+        for (id, pane) in panes where !ids.contains(id) { pane.resourceMonitor.stop() }
         panes = panes.filter { ids.contains($0.key) }
         for state in layout.panes where panes[state.id] == nil { panes[state.id] = SessionPaneController(id: state.id, workspace: self) }
         // Native split controllers own their layout constraints and divider tracking.
@@ -160,8 +170,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let root = build(layout.root); layoutController = root
         contentController.addChild(root)
         pin(root.view, to: layoutContainer)
-        let minimum = layout.root.minimumSize
-        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + 138))
+        updateMinimumSize()
         refreshAll()
     }
     func reloadCatalog() {
@@ -175,6 +184,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         storage.values.compactMap(\.home).forEach { $0.reload() }
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
             let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
+            button.hoverFeedback.enabled = true
+            button.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
             button.toolTip = "\(ConnectionFolder.displayPath(profile.group)) · \(profile.username)@\(profile.host):\(profile.port)"; return button
         }
         favoriteBar.replace([label(L10n.text("common.favorites_2"), small: true)] + (favorites.isEmpty ? [label(L10n.text("session_window_controller.add_favorites_in_connection_manager"), small: true)] : favorites))
@@ -236,13 +247,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     func activateSearchResult(_ id: UUID) { select(id, focusTerminal: false) }
     func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
-    private func disconnect(_ id: UUID) {
+    func disconnect(_ id: UUID) {
         guard let s = storage[id]?.session, s.canDisconnect,
               confirm(L10n.text("session_window_controller.disconnect", "\(s.displayName)"), L10n.text("session_window_controller.only_this_tab_will_disconnect_temporary_files_from_active"), accept: L10n.text("session_window_controller.disconnect_2")) else { return }
         s.disconnect(); refreshStatus()
     }
     func reconnectSelected() { if let id = selected?.id { reconnect(id) } }
-    private func reconnect(_ id: UUID) {
+    func reconnect(_ id: UUID) {
         guard let session = storage[id]?.session, !session.isClosing, allowsConnections else { return }
         if session.isRunning {
             guard confirm(L10n.text("session_window_controller.reconnect", "\(session.displayName)"), L10n.text("session_window_controller.the_current_terminal_process_will_end_and_this_tab"), accept: L10n.text("common.reconnect")) else { return }
@@ -250,7 +261,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         session.reconnect(); refreshAll()
     }
     func renameSelected() {
-        guard let s = selected else { return }
+        if let id = selectedTabID { renameTab(id) }
+    }
+    func renameTab(_ id: UUID) {
+        guard let s = session(id) else { return }
         let input = NSTextField(string: s.displayName); input.frame.size = NSSize(width: 320, height: 24)
         let alert = NSAlert(); alert.messageText = L10n.text("session_window_controller.rename_tab"); alert.informativeText = L10n.text("session_window_controller.renaming_changes_only_the_tab_title_it_does_not"); alert.accessoryView = input
         alert.addButton(withTitle: L10n.text("common.save")); alert.addButton(withTitle: L10n.text("common.cancel"))
@@ -262,11 +276,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     func closeSelected() { if let id = selectedTabID { closeTab(id) } else { window?.performClose(nil) } }
-    func closeTab(_ id: UUID) {
-        guard let entry = storage[id] else { return }
+    func closeTab(_ id: UUID, confirmRunning: Bool = true) {
+        guard let entry = storage[id], !entry.isLocked else { return }
         guard let s = entry.session else { removeSession(id); return }
         if s.isRunning {
-            guard confirm(L10n.text("session_window_controller.close_and_disconnect", "\(s.displayName)"), L10n.text("session_window_controller.this_tab_s_connection_and_transfers_will_end_other"), accept: L10n.text("common.close")) else { return }
+            if confirmRunning, !confirm(L10n.text("session_window_controller.close_and_disconnect", "\(s.displayName)"), L10n.text("session_window_controller.this_tab_s_connection_and_transfers_will_end_other"), accept: L10n.text("common.close")) { return }
             closingIDs.insert(id); s.close()
         } else { s.close() }
     }
@@ -320,5 +334,93 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }
         commandToolbar?.stop(); isClosed = true; commandController.stop(); stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func viewPreferencesChanged(_ note: Notification) { applyViewPreferences() }
+    func applyViewPreferences() {
+        let hidesFocusedComposer = !viewPreferences.isVisible(.composer) && window?.firstResponder === commandController.composer
+        favoriteBar.isHidden = !viewPreferences.isVisible(.favorites)
+        commandToolbarHost.isHidden = !viewPreferences.isVisible(.toolbar)
+        commandController.applyVisibility()
+        panes.values.forEach { $0.applyVisibility() }
+        updateMinimumSize(); refreshAll()
+        if hidesFocusedComposer { focusSelected() }
+    }
+    private func updateMinimumSize() {
+        let chrome = (viewPreferences.isVisible(.favorites) ? 32.0 : 0) +
+            (viewPreferences.isVisible(.toolbar) ? 34.0 : 0) + commandController.preferredHeight
+        let minimum = layout.root.minimumSize
+        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + chrome))
+    }
+    func focusComposer() {
+        viewPreferences.setVisible(.composer, true); window?.makeFirstResponder(commandController.composer)
+    }
+    func addHomeTab(nextTo id: UUID) {
+        guard let group = layout.containing(id), acceptsSessionMoves else { return }
+        let home = QuickStartController(workspace: self)
+        storage[home.id] = .home(home)
+        layout.insert(home.id, in: group.id, at: group.tabs.firstIndex(of: id).map { $0 + 1 })
+        refreshAll(); focusSelected(); searchController?.workspaceChanged()
+    }
+    @discardableResult
+    func duplicateTab(_ id: UUID) -> UUID? {
+        guard canMove(id), let entry = storage[id], let group = layout.containing(id) else { return nil }
+        let copy: WorkspaceTabContent
+        do {
+            if let session = entry.session { copy = .ssh(try session.makeDuplicate()) }
+            else {
+                let home = QuickStartController(workspace: self)
+                home.tabAppearance.colorOverride = entry.appearance.colorOverride; copy = .home(home)
+            }
+        } catch { message(L10n.text("session_window_controller.unable_to_open_connection"), error.localizedDescription); return nil }
+        storage[copy.id] = copy
+        if let session = copy.session { bind(session) }
+        copy.appearance.connectionColor = entry.appearance.connectionColor
+        layout.insert(copy.id, in: group.id, at: group.tabs.firstIndex(of: id).map { $0 + 1 })
+        refreshAll(); focusSelected(); searchController?.workspaceChanged(); onSessionChanged?()
+        if allowsConnections, let session = copy.session {
+            if entry.session?.state == .local || entry.session?.state == .localFailed { session.startLocalShell() }
+            else { session.start() }
+        }
+        return copy.id
+    }
+    func toggleTabLock(_ id: UUID) {
+        guard let entry = storage[id] else { return }; entry.setLocked(!entry.isLocked); refreshAll()
+    }
+    func canCloseTab(_ id: UUID) -> Bool { storage[id] != nil && storage[id]?.isLocked == false && !closingIDs.contains(id) }
+    func closeTabs(_ ids: [UUID]) {
+        let eligible = ids.filter { canCloseTab($0) }
+        guard !eligible.isEmpty else { return }
+        let running = eligible.compactMap { session($0) }.filter(\.isRunning)
+        if !running.isEmpty, !confirm(L10n.text("workspace.close_many"),
+            running.map(\.displayName).joined(separator: "\n") + "\n\n" + L10n.text("workspace.close_many_detail"), accept: L10n.text("common.close")) { return }
+        eligible.forEach { closeTab($0, confirmRunning: false) }
+    }
+    func canArrange(_ arrangement: WorkspaceArrangement) -> Bool {
+        guard acceptsSessionMoves else { return false }
+        var next = layout
+        return next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height)
+    }
+    func arrange(_ arrangement: WorkspaceArrangement) {
+        guard acceptsSessionMoves else { return }
+        var next = layout
+        guard next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height) else { return }
+        applyMovedLayout(next); focusSelected()
+    }
+    func sortTabs(in paneID: UUID, byHost: Bool) {
+        guard let pane = layout.pane(paneID) else { return }
+        func key(_ id: UUID) -> String {
+            guard let session = session(id) else { return "" }
+            return byHost ? (session.state == .local ? "" : session.lastManualInvocation?.resolvedHost ?? session.profile.host) :
+                session.tabTitle(showTerminalTitle: viewPreferences.shows(.terminalTitle))
+        }
+        let ordered = pane.tabs.enumerated().sorted { a, b in
+            let x = key(a.element), y = key(b.element)
+            if x.isEmpty != y.isEmpty { return !x.isEmpty }
+            let result = x.localizedStandardCompare(y)
+            return result == .orderedSame ? a.offset < b.offset : result == .orderedAscending
+        }.map(\.element)
+        guard layout.reorder(ordered, in: paneID) else { return }; refreshAll()
     }
 }

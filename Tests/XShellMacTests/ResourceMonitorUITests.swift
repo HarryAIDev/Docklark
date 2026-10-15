@@ -5,6 +5,35 @@ import XCTest
 
 @MainActor
 final class ResourceMonitorUITests: XCTestCase {
+    func testAdaptiveMetricsRevealSecondaryFieldsAndFitMinimumPane() async throws {
+        _ = NSApplication.shared
+        let bar = ResourceMonitorBar()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 50), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; defer { window.close() }
+        let root = try XCTUnwrap(window.contentView); bar.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(bar)
+        NSLayoutConstraint.activate([bar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor), bar.centerYAnchor.constraint(equalTo: root.centerYAnchor)])
+        bar.updateConnection(endpoint: "operator@very-long-production-host.example.test:2222", status: "SSH 已连接", state: .connected, dimensions: "120×40")
+        bar.cpuField.stringValue = "CPU 98.5%"; bar.memoryField.stringValue = "内存 78.2%"
+        bar.swapField.stringValue = "Swap 25.3%"; bar.loadField.stringValue = "负载 12.34 / 8.90 / 7.65"; bar.uptimeField.stringValue = "运行 416天 1小时"
+        window.makeKeyAndOrderFront(nil)
+        for width in [1280.0, 850, 420, 260] {
+            window.setContentSize(NSSize(width: width, height: 50)); root.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80)); root.layoutSubtreeIfNeeded()
+            for button in [bar.detailsButton, bar.settingsButton] {
+                XCTAssertGreaterThanOrEqual(button.frame.minX, 0)
+                XCTAssertLessThanOrEqual(button.frame.maxX, width, "root=\(root.frame), bar=\(bar.frame), minimum=\(window.contentMinSize)")
+            }
+            XCTAssertGreaterThanOrEqual(bar.connectionField.frame.width, 31)
+            if width == 1280 {
+                for field in [bar.swapField, bar.loadField, bar.uptimeField] { XCTAssertFalse(field.isHidden) }
+            }
+            if width >= 420 { XCTAssertFalse(bar.cpuField.isHidden); XCTAssertFalse(bar.memoryField.isHidden) }
+            for field in [bar.stateField, bar.connectionField, bar.cpuField, bar.memoryField, bar.swapField, bar.loadField, bar.uptimeField] where !field.isHidden {
+                let frame = field.convert(field.bounds, to: bar)
+                XCTAssertLessThanOrEqual(frame.maxX, bar.detailsButton.frame.minX)
+            }
+        }
+    }
     func testDetailsContainCapacitiesWithoutNestedTooltipsAndFitBothThemes() async throws {
         _ = NSApplication.shared
         let suite = "Docklark.Details.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

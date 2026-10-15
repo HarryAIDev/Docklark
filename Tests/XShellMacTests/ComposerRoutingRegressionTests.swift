@@ -11,8 +11,11 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("docklark-composer-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
+        let defaultsName = "Docklark.Composer." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: defaultsName)!
         let window = SessionWindowController(store: store, allowsConnections: false,
-            recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+            recents: RecentConnectionsStore(persists: false), showsStartPage: false,
+            viewPreferences: WorkspaceViewPreferences(defaults: defaults))
         addTeardownBlock { @MainActor in
             let sessions = window.sessions
             for session in sessions { session.close() }
@@ -20,6 +23,7 @@ final class ComposerRoutingRegressionTests: XCTestCase {
                 try? await Task.sleep(for: .milliseconds(20))
             }
             window.window?.close()
+            defaults.removePersistentDomain(forName: defaultsName)
             try? FileManager.default.removeItem(at: directory)
         }
         window.showWindow(nil)
@@ -87,6 +91,26 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         controller.useCommand(QuickCommand(name: "危险标记测试", text: "printf BLOCKED > must-not-exist", mode: .execute, dangerous: true))
         XCTAssertEqual(confirmations, 1)
         for home in homes { XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("must-not-exist").path)) }
+        controller.setScope(.activeSession); window.select(sessions[0].id)
+        window.viewPreferences.setVisible(.composer, false)
+        controller.useCommand(QuickCommand(name: "临时预览", text: "printf TEMP > temporary-target", mode: .preview),
+                              scope: .selectedSessions, selected: [sessions[1].id])
+        XCTAssertEqual(controller.scope, .activeSession); XCTAssertTrue(controller.hasTemporaryScope)
+        XCTAssertTrue(window.viewPreferences.isVisible(.composer))
+        XCTAssertEqual(controller.currentPlan()?.recipients.map(\.sessionID), [sessions[1].id])
+        for home in homes { XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("temporary-target").path)) }
+        controller.sendComposer()
+        try await wait { FileManager.default.fileExists(atPath: homes[1].appendingPathComponent("temporary-target").path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: homes[0].appendingPathComponent("temporary-target").path))
+        XCTAssertFalse(controller.hasTemporaryScope); XCTAssertEqual(controller.currentPlan()?.scope, .activeSession)
+        controller.useCommand(QuickCommand(name: "原范围", text: "printf BASE > ordinary-target", mode: .execute))
+        try await wait { FileManager.default.fileExists(atPath: homes[0].appendingPathComponent("ordinary-target").path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: homes[1].appendingPathComponent("ordinary-target").path))
+        controller.useCommand(QuickCommand(name: "已失效预览", text: "echo NEVER", mode: .preview),
+                              scope: .selectedSessions, selected: [sessions[1].id])
+        sessions[1].close(); try await wait { sessions[1].state == .closed }
+        XCTAssertTrue(controller.composer.string.isEmpty); XCTAssertFalse(controller.hasTemporaryScope)
+        XCTAssertEqual(confirmations, 1)
     }
 
     private func wait(_ predicate: () -> Bool) async throws {

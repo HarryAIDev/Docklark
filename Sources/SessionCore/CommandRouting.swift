@@ -1,13 +1,16 @@
 import Foundation
 
 public enum CommandSendScope: Int, CaseIterable, Sendable {
-    case activeSession, currentWindow, allWindows, selectedSessions
+    // Keep the original raw values stable.
+    case activeSession, currentWindow, allWindows, selectedSessions, currentPane, visibleSessions
     public var title: String {
         switch self {
         case .activeSession: L10n.text("command_routing.active_session")
         case .currentWindow: L10n.text("command_routing.all_ssh_sessions_in_this_window")
         case .allWindows: L10n.text("command_routing.all_ssh_sessions_in_all_windows")
         case .selectedSessions: L10n.text("command_routing.selected_windows_sessions")
+        case .currentPane: L10n.text("workspace.current_group_ssh")
+        case .visibleSessions: L10n.text("workspace.visible_ssh")
         }
     }
 }
@@ -18,9 +21,13 @@ public struct CommandRecipient: Equatable, Sendable {
     public let generation: UUID
     public let isRemote: Bool
     public let canSend: Bool
-    public init(sessionID: UUID, windowID: UUID, generation: UUID, isRemote: Bool, canSend: Bool) {
+    public let paneID: UUID?
+    public let isVisible: Bool
+    public init(sessionID: UUID, windowID: UUID, generation: UUID, isRemote: Bool, canSend: Bool,
+                paneID: UUID? = nil, isVisible: Bool = false) {
         self.sessionID = sessionID; self.windowID = windowID; self.generation = generation
         self.isRemote = isRemote; self.canSend = canSend
+        self.paneID = paneID; self.isVisible = isVisible
     }
 }
 
@@ -36,7 +43,7 @@ public struct CommandDeliveryPlan: Equatable, Sendable {
     public var requiresConfirmation: Bool { false }
 
     public init(scope: CommandSendScope, windowID: UUID, activeSession: UUID?, selected: Set<UUID>,
-                candidates: [CommandRecipient]) {
+                candidates: [CommandRecipient], activePane: UUID? = nil) {
         self.scope = scope
         var seen = Set<UUID>()
         recipients = candidates.filter { candidate in
@@ -46,6 +53,8 @@ public struct CommandDeliveryPlan: Equatable, Sendable {
             case .currentWindow: return candidate.windowID == windowID && candidate.isRemote
             case .allWindows: return candidate.isRemote
             case .selectedSessions: return selected.contains(candidate.sessionID)
+            case .currentPane: return activePane != nil && candidate.windowID == windowID && candidate.paneID == activePane && candidate.isRemote
+            case .visibleSessions: return candidate.windowID == windowID && candidate.isVisible && candidate.isRemote
             }
         }.sorted { $0.sessionID.uuidString < $1.sessionID.uuidString }
         hasMissingSelection = scope == .selectedSessions && Set(recipients.map(\.sessionID)) != selected

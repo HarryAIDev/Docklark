@@ -1,0 +1,254 @@
+import AppKit
+import XCTest
+import SessionCore
+@testable import XShellMac
+
+@MainActor
+final class WorkspaceInteractionTests: XCTestCase {
+    private func fixture(preferences: WorkspaceViewPreferences? = nil) throws -> SessionWindowController {
+        _ = NSApplication.shared
+        let name = "Docklark.WorkspaceInteractions." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
+        let colors = TerminalColorSettings(defaults: defaults); colors.configure(store: store)
+        let workspace = SessionWindowController(store: store, allowsConnections: false, recents: RecentConnectionsStore(persists: false),
+            colors: colors, opacity: WindowOpacitySettings(defaults: defaults), viewPreferences: preferences ?? WorkspaceViewPreferences(defaults: defaults))
+        workspace.showWindow(nil)
+        addTeardownBlock { @MainActor in
+            workspace.window?.close(); defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return workspace
+    }
+    private func open(_ workspace: SessionWindowController, name: String = "服务器", host: String = "example.invalid") throws -> SSHSession {
+        workspace.open(ConnectionProfile(name: name, host: host, username: "offline"), startImmediately: false)
+        return try XCTUnwrap(workspace.selected)
+    }
+    private func settle(_ workspace: SessionWindowController) async throws {
+        workspace.window?.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        workspace.window?.contentView?.layoutSubtreeIfNeeded()
+    }
+    private func click(_ item: NSMenuItem) throws {
+        XCTAssertTrue(item.isEnabled); XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+    }
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    func testDuplicateTargetsClickedTabAndCopiesAppearanceWithoutCredentialsOrLock() throws {
+        let workspace = try fixture(), a = try open(workspace), b = try open(workspace, name: "另一个")
+        a.displayName = "自定义名称"; a.terminal.font = .monospacedSystemFont(ofSize: 19, weight: .regular)
+        workspace.setTabColor(0x64B5F6, for: a.id); workspace.toggleTabLock(a.id)
+        let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        let button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == a.id })
+        let menu = button.makeContextMenu()
+        XCTAssertEqual(workspace.selectedTabID, b.id)
+        try click(try XCTUnwrap(menu.item(withTitle: L10n.text("workspace.duplicate_session"))))
+        let copy = try XCTUnwrap(workspace.selected)
+        XCTAssertNotEqual(copy.id, a.id); XCTAssertFalse(copy === a)
+        XCTAssertEqual(copy.profile, a.profile); XCTAssertEqual(copy.displayName, "自定义名称")
+        XCTAssertEqual(copy.terminal.font.pointSize, 19); XCTAssertEqual(copy.tabAppearance.color, 0x64B5F6)
+        XCTAssertFalse(copy.isLocked); XCTAssertFalse(copy.isRunning)
+        XCTAssertEqual(workspace.layout.tabs, [a.id, copy.id, b.id]); XCTAssertTrue(workspace.store.value.connections.isEmpty)
+        workspace.closeTabs([a.id, copy.id, b.id])
+        XCTAssertEqual(workspace.layout.tabs, [a.id]); XCTAssertFalse(workspace.canCloseTab(a.id))
+        workspace.closeSelected(); XCTAssertNotNil(workspace.session(a.id))
+    }
+    func testDoubleClickOnlyDuplicatesOnceAndCloseButtonStaysSeparate() throws {
+        let workspace = try fixture(), a = try open(workspace)
+        let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        let button = try XCTUnwrap(pane.tabButtons.first)
+        button.activate(clickCount: 2)
+        XCTAssertEqual(workspace.sessions.count, 2)
+        let current = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == a.id })
+        current.activate(clickCount: 3); XCTAssertEqual(workspace.sessions.count, 2)
+        current.closeButton.performClick(nil); XCTAssertEqual(workspace.sessions.count, 1)
+    }
+    func testHomeDuplicateIsUnlockedAndConnectingPreservesOriginalLock() throws {
+        let workspace = try fixture(), home = try XCTUnwrap(workspace.selectedTabID)
+        workspace.setTabColor(0x81C784, for: home); workspace.toggleTabLock(home)
+        let copy = try XCTUnwrap(workspace.duplicateTab(home))
+        XCTAssertNotNil(workspace.tab(copy)?.home); XCTAssertFalse(try XCTUnwrap(workspace.tab(copy)).isLocked)
+        XCTAssertEqual(workspace.tab(copy)?.appearance.color, 0x81C784)
+        workspace.select(home)
+        let session = try open(workspace)
+        XCTAssertTrue(session.isLocked); XCTAssertEqual(session.tabAppearance.color, 0x81C784)
+        session.setTerminalTitle(source: session.terminal, title: "\n\u{1b}")
+        XCTAssertEqual(session.tabTitle(showTerminalTitle: true), session.displayName)
+    }
+    func testPointerTrackingDistinguishesDoubleClickDragAndEscape() async throws {
+        let workspace = try fixture(), session = try open(workspace)
+        try await settle(workspace)
+        let window = try XCTUnwrap(workspace.window), pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        func event(_ type: NSEvent.EventType, point: NSPoint, count: Int = 2) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: count, pressure: 1))
+        }
+        var button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == session.id })
+        var point = button.convert(NSPoint(x: 25, y: 14), to: nil)
+        NSApp.postEvent(try event(.leftMouseUp, point: point), atStart: true)
+        button.mouseDown(with: try event(.leftMouseDown, point: point))
+        XCTAssertEqual(workspace.sessions.count, 2)
+        try await settle(workspace)
+        button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == session.id })
+        point = button.convert(NSPoint(x: 25, y: 14), to: nil)
+        let dragged = NSPoint(x: point.x + 10, y: point.y)
+        NSApp.postEvent(try event(.leftMouseUp, point: dragged), atStart: true)
+        NSApp.postEvent(try event(.leftMouseDragged, point: dragged), atStart: true)
+        button.mouseDown(with: try event(.leftMouseDown, point: point))
+        XCTAssertEqual(workspace.sessions.count, 2)
+        button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == session.id })
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        NSApp.postEvent(escape, atStart: true); button.mouseDown(with: try event(.leftMouseDown, point: point))
+        XCTAssertEqual(workspace.sessions.count, 2)
+    }
+    func testGlobalVisibilityReclaimsHeightAcrossWindowsAndRestores() async throws {
+        let one = try fixture(), two = try fixture(preferences: one.viewPreferences)
+        _ = try open(one); _ = try open(two)
+        try await settle(one); try await settle(two)
+        let first = try XCTUnwrap(one.panes[one.layout.activePane]), second = try XCTUnwrap(two.panes[two.layout.activePane])
+        let before = first.terminalContainer.frame.height
+        one.focusComposer()
+        for row in WorkspaceRow.allCases { one.viewPreferences.setVisible(row, false) }
+        try await settle(one); try await settle(two)
+        XCTAssertTrue(one.commandToolbarHost.isHidden); XCTAssertTrue(two.commandToolbarHost.isHidden)
+        XCTAssertTrue(first.tabBar.isHidden); XCTAssertTrue(second.tabBar.isHidden)
+        XCTAssertTrue(one.commandController.view.isHidden); XCTAssertEqual(one.commandController.preferredHeight, 0)
+        XCTAssertGreaterThan(first.terminalContainer.frame.height, before + 100)
+        XCTAssertFalse(first.resourceMonitor.isCollecting)
+        XCTAssertTrue(one.window?.firstResponder === one.selected?.terminal)
+        one.focusComposer(); try await settle(one)
+        XCTAssertFalse(one.commandController.view.isHidden); XCTAssertFalse(two.commandController.view.isHidden)
+        XCTAssertEqual(one.commandController.preferredHeight, 38)
+        one.viewPreferences.restoreDefaults(); try await settle(one)
+        XCTAssertFalse(first.tabBar.isHidden); XCTAssertEqual(one.commandController.preferredHeight, 72)
+        XCTAssertEqual(first.terminalContainer.frame.height, before, accuracy: 2)
+    }
+    func testTabDisplayPersistenceTitleSanitizationAndAccentAfterMove() async throws {
+        let one = try fixture(), a = try open(one), b = try open(one)
+        a.setTerminalTitle(source: a.terminal, title: "\u{1B}远端标题\n")
+        one.viewPreferences.setShown(.terminalTitle, true)
+        XCTAssertEqual(a.tabTitle(showTerminalTitle: true), "远端标题")
+        a.displayName = "人工名称"; XCTAssertEqual(a.tabTitle(showTerminalTitle: true), "人工名称")
+        one.setTabColor(0xE57373, for: a.id); one.select(a.id)
+        try await settle(one)
+        let pane = try XCTUnwrap(one.panes[one.layout.activePane])
+        XCTAssertEqual(NSColor(cgColor: try XCTUnwrap(pane.accentStrip.layer?.backgroundColor))?.rgbValue, 0xE57373)
+        one.select(b.id); one.setTabColor(0x64B5F6, for: b.id); try await settle(one)
+        XCTAssertEqual(NSColor(cgColor: try XCTUnwrap(pane.accentStrip.layer?.backgroundColor))?.rgbValue, 0x64B5F6)
+        one.toggleTabLock(a.id)
+        let two = try fixture(preferences: one.viewPreferences)
+        XCTAssertTrue(SessionMoveCoordinator.shared.move(a.id, from: one, to: two, pane: two.layout.activePane))
+        XCTAssertTrue(two.session(a.id) === a); XCTAssertTrue(a.isLocked)
+        let target = try XCTUnwrap(two.panes[two.layout.activePane]); try await settle(two)
+        XCTAssertEqual(NSColor(cgColor: try XCTUnwrap(target.accentStrip.layer?.backgroundColor))?.rgbValue, 0xE57373)
+    }
+    func testQuickCommandContextCopiesStableIDAndWheelScrollsOnlyButtons() async throws {
+        let workspace = try fixture()
+        for index in 1...35 { XCTAssertTrue(workspace.store.upsert(QuickCommand(name: "命令 \(index)", text: "echo \(index)"))) }
+        workspace.window?.setContentSize(NSSize(width: 850, height: 600)); try await settle(workspace)
+        let controller = workspace.commandController
+        let bars = descendants(controller.view).compactMap { $0 as? HorizontalBar }
+        let bar = try XCTUnwrap(bars.first)
+        XCTAssertGreaterThan(bar.row.bounds.width, bar.contentView.bounds.width)
+        let before = bar.contentView.bounds.minX
+        bar.scrollHorizontally(by: 200); XCTAssertGreaterThan(bar.contentView.bounds.minX, before)
+        bar.scrollHorizontally(by: 100000); XCTAssertEqual(bar.contentView.bounds.maxX, bar.row.bounds.maxX, accuracy: 1)
+        bar.scrollHorizontally(by: -100000); XCTAssertEqual(bar.contentView.bounds.minX, 0)
+        let command = try XCTUnwrap(workspace.store.value.commands.first)
+        let menu = controller.makeCommandMenu(command.id)
+        try click(try XCTUnwrap(menu.item(withTitle: L10n.text("common.duplicate"))))
+        let copy = try XCTUnwrap(workspace.store.value.commands.last)
+        XCTAssertNotEqual(copy.id, command.id); XCTAssertEqual(copy.text, command.text); XCTAssertEqual(copy.mode, command.mode)
+        XCTAssertEqual(controller.makeCommandMenu(nil).items.count, 2)
+    }
+    func testSortAndArrangeRetainSessionsAndActiveSelection() async throws {
+        let workspace = try fixture(), a = try open(workspace, name: "主机 10", host: "b.invalid")
+        let b = try open(workspace, name: "主机 2", host: "a.invalid"), c = try open(workspace, name: "主机 2", host: "a.invalid")
+        let group = workspace.layout.activePane
+        workspace.sortTabs(in: group, byHost: false)
+        XCTAssertEqual(workspace.layout.tabs, [b.id, c.id, a.id]); XCTAssertEqual(workspace.selectedTabID, c.id)
+        try await settle(workspace)
+        workspace.splitTab(a.id, edge: .right); try await settle(workspace)
+        let groups = workspace.layout.panes
+        workspace.arrange(.rows); try await settle(workspace)
+        XCTAssertEqual(workspace.layout.panes, groups)
+        workspace.arrange(.merged); XCTAssertEqual(workspace.layout.panes.count, 1)
+        for session in [a, b, c] { XCTAssertTrue(workspace.session(session.id) === session) }
+    }
+    func testPreferencesRoundTripAndHoverPreserveResponder() throws {
+        let name = "Docklark.PreferenceRoundTrip." + UUID().uuidString, defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = WorkspaceViewPreferences(defaults: defaults)
+        preferences.setVisible(.favorites, false); preferences.setShown(.numbers, false); preferences.setShown(.terminalTitle, true)
+        let restored = WorkspaceViewPreferences(defaults: defaults)
+        XCTAssertFalse(restored.isVisible(.favorites)); XCTAssertFalse(restored.shows(.numbers)); XCTAssertTrue(restored.shows(.terminalTitle))
+        let workspace = try fixture(), session = try open(workspace)
+        workspace.focusSelected()
+        let button = WorkspaceToolbarButton(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+        workspace.window?.contentView?.addSubview(button)
+        button.hoverFeedback.setHovered(true)
+        XCTAssertTrue(button.hoverFeedback.isHovered); XCTAssertTrue(workspace.window?.firstResponder === session.terminal)
+        button.isEnabled = false
+        XCTAssertEqual(button.layer?.backgroundColor?.alpha, 0)
+    }
+    func testWorkspaceScreenshotsAndSystemCloseLock() async throws {
+        let workspace = try fixture()
+        for (index, name) in ["开发服务器", "编译机", "日志中心"].enumerated() {
+            var profile = ConnectionProfile(name: name, host: "server-\(index).example.test", username: "demo", tabColorRGB: [0xFFB74D, 0x81C784, 0x64B5F6][index])
+            profile.favorite = true; XCTAssertTrue(workspace.store.upsert(profile))
+            workspace.open(profile, startImmediately: false)
+            workspace.selected?.terminal.feed(text: "Docklark · OFFLINE UI TEST\r\n\r\n\u{1b}[32mdemo@server-\(index)\u{1b}[0m:~$ \r\n")
+        }
+        for (index, name) in ["设备", "日志", "SN", "VNC", "磁盘", "进程", "SSH", "网络", "负载", "内存", "服务", "配置", "版本", "目录", "容器", "编译", "状态", "时间", "用户", "清理"].enumerated() {
+            XCTAssertTrue(workspace.store.upsert(QuickCommand(name: name, text: "echo preview-\(index)")))
+        }
+        let menus = WorkspaceMenuController(appearance: AppearanceSettings(), store: workspace.store,
+            windows: { [weak workspace] in [workspace].compactMap { $0 } }, newWindow: {}, manageConnections: {}, manageCommands: {}, showHelp: {}, showAbout: {})
+        menus.keyWindow = { [weak workspace] in workspace?.window }
+        workspace.installCommandToolbar(menus: menus)
+        let selected = try XCTUnwrap(workspace.selectedTabID)
+        workspace.toggleTabLock(selected)
+        let menu = menus.makeMenu(.tabs, scope: WorkspaceMenuScope(system: true))
+        let close = try XCTUnwrap(menu.items.first { $0.identifier?.rawValue == "Docklark.Command.closeTab" })
+        XCTAssertFalse(menus.validateMenuItem(close))
+        menus.performCommand(close); XCTAssertEqual(workspace.selectedTabID, selected)
+        workspace.toggleTabLock(selected)
+        guard let evidence = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] else { return }
+        let directory = URL(fileURLWithPath: evidence); try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            workspace.window?.appearance = NSAppearance(named: appearance)
+            for width in [1280.0, 850] {
+                workspace.window?.setContentSize(NSSize(width: width, height: 650)); try await settle(workspace)
+                let window = try XCTUnwrap(workspace.window)
+                let bar = try XCTUnwrap(workspace.panes[workspace.layout.activePane]?.monitorBar)
+                var presentation = ResourceMonitorPresentation()
+                presentation.sample = try RemoteMetricsSample.parse(Data("""
+                DOCKLARK_METRICS_V1
+                host offline-preview
+                cpu 100 0 0 900 0 0 0 0
+                btime 1700000000
+                MemTotal: 41125151 kB
+                MemAvailable: 36280443 kB
+                SwapTotal: 41869640 kB
+                SwapFree: 40949269 kB
+                load 0.65 0.36 0.14
+                uptime 35946000
+                cores 8
+                DOCKLARK_METRICS_END
+                """.utf8))
+                presentation.cpuPercent = 8.7; presentation.updatedAt = Date(); presentation.message = "OFFLINE UI TEST"
+                bar.update(presentation, endpoint: workspace.selected?.endpointLabel)
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.contentView?.displayIfNeeded()
+                // Native buttons/terminal surfaces are compositor-backed; cacheDisplay
+                // omits those layers. Capture only this disposable fixture window.
+                let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", String(window.windowNumber),
+                    directory.appendingPathComponent("workspace-\(L10n.language.rawValue)-\(theme)-\(Int(width)).png").path]
+                try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
+            }
+        }
+    }
+}

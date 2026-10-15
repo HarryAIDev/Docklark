@@ -17,9 +17,24 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     weak var ownerWindow: NSWindow?
     private var customName: String?
     private var automaticName: String
+    var isLocked = false
+    private(set) var terminalTitle = ""
     var displayName: String {
         get { customName ?? automaticName }
         set { customName = newValue }
+    }
+    func tabTitle(showTerminalTitle: Bool) -> String {
+        customName ?? (showTerminalTitle && !terminalTitle.isEmpty ? terminalTitle : automaticName)
+    }
+    func makeDuplicate() throws -> SSHSession {
+        rememberLocalDirectory()
+        let copy = try SSHSession(profile: profile, helperExecutable: helperExecutable,
+                                  environment: environmentOverride, colors: terminal.colorSettings)
+        copy.lastManualInvocation = lastManualInvocation; copy.localDirectory = localDirectory
+        copy.customName = customName; copy.automaticName = automaticName
+        copy.tabAppearance.colorOverride = tabAppearance.colorOverride
+        copy.terminal.font = terminal.font
+        return copy
     }
     private var localProcess: SessionProcess?
     private var remoteProcess: SessionProcess?
@@ -557,7 +572,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
         guard canAcceptInput else { return }; enqueue(Array(data))
     }
-    func setTerminalTitle(source: TerminalView, title: String) {}
+    func setTerminalTitle(source: TerminalView, title: String) {
+        let visible = String(String.UnicodeScalarView(title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = visible.isEmpty ? "" : WorkspaceMenuRules.displayTitle(visible)
+        guard clean != terminalTitle else { return }
+        terminalTitle = clean; onChanged?()
+    }
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) { onOutputChanged?() }

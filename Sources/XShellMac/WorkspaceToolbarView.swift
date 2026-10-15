@@ -12,6 +12,7 @@ final class WorkspaceToolbarView: NSView {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("Docklark.CommandToolbar")
         let bar = HorizontalBar(height: 34, overlayScrolling: true)
+        bar.contextMenuProvider = { [weak workspace] in workspace?.viewPreferences.visibilityMenu() ?? NSMenu() }
         var views: [NSView] = []
         for (index, group) in WorkspaceToolbarDefinition.groups.enumerated() {
             if index > 0 {
@@ -25,6 +26,7 @@ final class WorkspaceToolbarView: NSView {
                 case .command(let command):
                     let item = menus.toolbarItem(command, scope: scope)
                     let button = WorkspaceToolbarButton(frame: .zero)
+                    button.contextMenuProvider = bar.contextMenuProvider
                     button.title = command.title; button.imagePosition = .imageOnly; button.isBordered = false
                     button.image = NSImage(systemSymbolName: definition.symbol, accessibilityDescription: command.title)
                         ?? NSImage(systemSymbolName: "square", accessibilityDescription: command.title)
@@ -38,6 +40,7 @@ final class WorkspaceToolbarView: NSView {
                     size(button); commands.append((button, item)); views.append(button)
                 case .submenu(let kind):
                     let button = WorkspaceMenuButton(frame: .zero, pullsDown: true)
+                    button.contextMenuProvider = bar.contextMenuProvider
                     button.menu = menus.toolbarMenu(kind, scope: scope, symbol: definition.symbol)
                     button.isBordered = false
                     if let cell = button.cell as? NSPopUpButtonCell {
@@ -82,7 +85,7 @@ final class WorkspaceToolbarView: NSView {
 }
 
 @MainActor
-final class WorkspaceToolbarButton: NSButton {
+final class WorkspaceToolbarButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
     override init(frame: NSRect) { super.init(frame: frame); target = self; action = #selector(invoke) }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -94,9 +97,19 @@ final class WorkspaceToolbarButton: NSButton {
 
 @MainActor
 final class WorkspaceMenuButton: NSPopUpButton {
+    var contextMenuProvider: (() -> NSMenu)?
+    lazy var hoverFeedback = ButtonHoverFeedback(self)
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = contextMenuProvider?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self); return
+        }
         window?.makeKeyAndOrderFront(nil); super.mouseDown(with: event)
     }
 }

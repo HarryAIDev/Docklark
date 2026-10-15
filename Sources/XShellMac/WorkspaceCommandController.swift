@@ -12,12 +12,28 @@ final class WorkspaceCommandController: NSObject {
     let targetButton = NSButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
     private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
     private let quickBar = HorizontalBar(height: 30, overlayScrolling: true)
+    private var toolsRow: NSStackView!
+    private var inputRow: NSStackView!
+    private var rootStack: NSStackView!
+    private var heightConstraint: NSLayoutConstraint!
+    let temporaryScopeButton = NSButton(title: L10n.text("workspace.temporary_target"), target: nil, action: nil)
     private let sendButton = NSButton(title: L10n.text("common.send"), target: nil, action: nil)
     private(set) var scope: CommandSendScope = .activeSession
     private(set) var selectedSessionIDs = Set<UUID>()
     private var lastPlan: CommandDeliveryPlan?
     private var stagedPlan: CommandDeliveryPlan?
     private var stagedDanger = false
+    private struct ScopeRequest {
+        let scope: CommandSendScope
+        let selected: Set<UUID>
+    }
+    private var stagedRequest: ScopeRequest?
+    var hasTemporaryScope: Bool { stagedRequest != nil }
+    var preferredHeight: Double {
+        guard let preferences = workspace?.viewPreferences else { return 72 }
+        let quick = preferences.isVisible(.quickCommands), input = preferences.isVisible(.composer)
+        return (quick ? 30 : 0) + (input ? 28 : 0) + (quick && input ? 4 : 0) + (quick || input ? 10 : 0)
+    }
     var workspaceProvider: () -> [SessionWindowController] = { SessionMoveCoordinator.shared.registeredWorkspaces }
     // Test injection avoids dismissing a real modal dialog from a test runner.
     var approveDelivery: ((String, String) -> Bool)?
@@ -44,7 +60,10 @@ final class WorkspaceCommandController: NSObject {
         groups.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 132 : 112).isActive = true
         let manage = ActionButton(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() }
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        quickBar.scrollsVerticallyToHorizontally = true
+        quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
         let tools = NSStackView(views: [groups, quickBar, manage])
+        toolsRow = tools
         tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         tools.spacing = 6; tools.orientation = .horizontal; tools.alignment = .centerY; tools.distribution = .fill
         composer.minSize = .zero; composer.isRichText = false
@@ -56,6 +75,10 @@ final class WorkspaceCommandController: NSObject {
         composer.textContainer?.containerSize.height = CGFloat.greatestFiniteMagnitude
         composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         composer.onSubmit = { [weak self] in self?.sendComposer() }
+        composer.onCancel = { [weak self] in
+            guard self?.hasTemporaryScope == true else { return false }
+            self?.cancelTemporaryCommand(); return true
+        }
         composer.toolTip = L10n.text("workspace_command_controller.enter_sends_and_executes_shift_enter_inserts_a_newline")
         let scroll = NSScrollView(); scroll.documentView = composer; scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
@@ -65,15 +88,30 @@ final class WorkspaceCommandController: NSObject {
         scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         scopePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let input = NSStackView(views: [scopePicker, targetButton, scroll, sendButton])
+        temporaryScopeButton.bezelStyle = .rounded; temporaryScopeButton.controlSize = .small
+        temporaryScopeButton.target = self; temporaryScopeButton.action = #selector(cancelTemporaryCommand)
+        temporaryScopeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let input = NSStackView(views: [scopePicker, targetButton, temporaryScopeButton, scroll, sendButton])
+        inputRow = input
         input.identifier = NSUserInterfaceItemIdentifier("Docklark.ComposerInputRow")
         input.orientation = .horizontal; input.alignment = .centerY; input.distribution = .fill
         input.detachesHiddenViews = true; input.spacing = 6
         let root = NSStackView(views: [tools, input]); root.orientation = .vertical; root.alignment = .leading
+        rootStack = root; root.detachesHiddenViews = true
         root.spacing = 4; root.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
         for row in [tools, input] { row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true }
         pin(root, to: view)
-        view.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        heightConstraint = view.heightAnchor.constraint(equalToConstant: 72); heightConstraint.isActive = true
+        applyVisibility()
+    }
+    func applyVisibility() {
+        guard let preferences = workspace?.viewPreferences, toolsRow != nil else { return }
+        toolsRow.isHidden = !preferences.isVisible(.quickCommands)
+        inputRow.isHidden = !preferences.isVisible(.composer)
+        view.isHidden = toolsRow.isHidden && inputRow.isHidden
+        heightConstraint.constant = preferredHeight
+        rootStack.spacing = toolsRow.isHidden || inputRow.isHidden ? 0 : 4
+        rootStack.edgeInsets = view.isHidden ? .init() : NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
     }
 
     private var workspaces: [SessionWindowController] {
@@ -84,35 +122,43 @@ final class WorkspaceCommandController: NSObject {
     private var members: [(SessionWindowController, SSHSession)] {
         workspaces.flatMap { window in window.sessions.map { (window, $0) } }
     }
-    func currentPlan() -> CommandDeliveryPlan? {
+    func currentPlan() -> CommandDeliveryPlan? { makePlan(stagedRequest) }
+    private func makePlan(_ request: ScopeRequest?) -> CommandDeliveryPlan? {
         guard let workspace, workspace.acceptsCommandRouting else { return nil }
         let candidates = members.map { window, session in
             CommandRecipient(sessionID: session.id, windowID: window.workspaceID, generation: session.inputGeneration,
                              isRemote: session.state.isRemote || session.state == .switching,
-                             canSend: window.window?.attachedSheet == nil && session.canSendCommands)
+                             canSend: window.window?.attachedSheet == nil && session.canSendCommands,
+                             paneID: window.layout.containing(session.id)?.id,
+                             isVisible: window.layout.containing(session.id)?.selected == session.id)
         }
-        return CommandDeliveryPlan(scope: scope, windowID: workspace.workspaceID, activeSession: workspace.selected?.id,
-                                   selected: selectedSessionIDs, candidates: candidates)
+        return CommandDeliveryPlan(scope: request?.scope ?? scope, windowID: workspace.workspaceID, activeSession: workspace.selected?.id,
+                                   selected: request?.selected ?? selectedSessionIDs, candidates: candidates, activePane: workspace.layout.activePane)
     }
     private func clearDraft() {
-        composer.string = ""; stagedDanger = false; stagedPlan = nil
+        composer.string = ""; stagedDanger = false; stagedPlan = nil; stagedRequest = nil
     }
+    @objc func cancelTemporaryCommand() { clearDraft(); lastPlan = nil; refresh() }
     func setScope(_ value: CommandSendScope) {
+        if stagedRequest != nil { clearDraft(); lastPlan = nil }
         scope = value; scopePicker.selectItem(at: value.rawValue); refresh()
     }
-    func setSelectedSessions(_ ids: Set<UUID>) { selectedSessionIDs = ids; refresh() }
+    func setSelectedSessions(_ ids: Set<UUID>) { selectedSessionIDs = ids; if stagedRequest != nil { clearDraft() }; refresh() }
     @objc private func scopeChanged() {
         guard let value = CommandSendScope(rawValue: scopePicker.indexOfSelectedItem) else { return }
         setScope(value)
     }
     func refresh() {
-        let plan = currentPlan()
+        var plan = currentPlan()
         if let lastPlan {
-            if plan.map({ !lastPlan.hasSameTargets(as: $0) }) ?? true { clearDraft() }
+            if plan.map({ !lastPlan.hasSameTargets(as: $0) }) ?? true { clearDraft(); plan = currentPlan() }
         }
         lastPlan = plan
-        targetButton.isHidden = scope != .selectedSessions
-        targetButton.isEnabled = scope == .selectedSessions
+        let effectiveScope = stagedRequest?.scope ?? scope
+        scopePicker.selectItem(at: effectiveScope.rawValue)
+        temporaryScopeButton.isHidden = stagedRequest == nil
+        targetButton.isHidden = effectiveScope != .selectedSessions || stagedRequest != nil
+        targetButton.isEnabled = effectiveScope == .selectedSessions
         targetButton.title = selectedSessionIDs.isEmpty ? L10n.text("workspace_command_controller.select_targets") : L10n.text("workspace_command_controller.selected", "\(selectedSessionIDs.count)")
         let count = plan?.recipients.count ?? 0
         sendButton.title = count > 1 ? L10n.text("workspace_command_controller.send_to", "\(count)") : L10n.text("common.send")
@@ -123,8 +169,9 @@ final class WorkspaceCommandController: NSObject {
         let details = members.filter { ids.contains($0.1.id) }.map { window, session in
             "\(WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows"))) / \(WorkspaceMenuRules.displayTitle(session.displayName)) · \(session.endpointLabel)"
         }.joined(separator: "\n")
-        scopePicker.toolTip = scope.title + L10n.plural("workspace_command_controller.targets_n", count: count) + details +
+        scopePicker.toolTip = effectiveScope.title + L10n.plural("workspace_command_controller.targets_n", count: count) + details +
             L10n.text("workspace_command_controller.nwindow_wide_scopes_include_ssh_sessions_only_excluding_local")
+        temporaryScopeButton.toolTip = L10n.text("workspace.cancel_temporary_target") + "\n" + (scopePicker.toolTip ?? "")
         sendButton.toolTip = plan?.canSend == true ? L10n.text("workspace_command_controller.enter_sends_and_executes_only_quick_commands_marked_as") : L10n.text("workspace_command_controller.targets_are_missing_authenticating_transferring_files_or_have_an")
     }
 
@@ -171,16 +218,98 @@ final class WorkspaceCommandController: NSObject {
         let commands = (workspace?.store.value.commands ?? []).filter { group == nil || $0.group == group }
         let buttons: [NSView] = commands.map { command in
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
+            button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
             button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
     }
+    func makeCommandMenu(_ id: UUID?) -> NSMenu {
+        let menu = NSMenu(); menu.autoenablesItems = false
+        guard let workspace else { return menu }
+        let command = id.flatMap { key in workspace.store.value.commands.first { $0.id == key } }
+        let writable = workspace.store.loadError == nil
+        if let command {
+            let execution = NSMenu(title: L10n.text("workspace.use_command_to")); execution.autoenablesItems = false
+            for scope in CommandSendScope.allCases {
+                let item = ActionMenuItem(scope.title) { [weak self] in
+                    guard let self, let current = self.workspace?.store.value.commands.first(where: { $0.id == command.id }) else { return }
+                    if scope == .selectedSessions { self.chooseTemporaryTargets(for: current) }
+                    else { self.useCommand(current, scope: scope) }
+                }
+                item.isEnabled = scope == .selectedSessions ? !members.isEmpty :
+                    makePlan(ScopeRequest(scope: scope, selected: []))?.canSend == true
+                execution.addItem(item)
+            }
+            let parent = NSMenuItem(title: execution.title, action: nil, keyEquivalent: ""); parent.submenu = execution; menu.addItem(parent)
+            menu.addItem(.separator())
+            let edit = ActionMenuItem(L10n.text("workspace.edit_command")) { [weak self] in self?.editQuickCommand(command.id) }
+            edit.isEnabled = writable; menu.addItem(edit)
+            let copy = ActionMenuItem(L10n.text("common.duplicate")) { [weak self] in self?.duplicateQuickCommand(command.id) }
+            copy.isEnabled = writable; menu.addItem(copy)
+            let remove = ActionMenuItem(L10n.text("common.delete")) { [weak self] in self?.deleteQuickCommand(command.id) }
+            remove.isEnabled = writable; menu.addItem(remove)
+            menu.addItem(.separator())
+        }
+        let add = ActionMenuItem(L10n.text("catalog_store.new_quick_command")) { [weak self] in self?.editQuickCommand(nil) }
+        add.isEnabled = writable; menu.addItem(add)
+        menu.addItem(ActionMenuItem(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() })
+        return menu
+    }
+    private func editQuickCommand(_ id: UUID?) {
+        guard let store = workspace?.store else { return }
+        let existing = id.flatMap { key in store.value.commands.first { $0.id == key } }
+        guard id == nil || existing != nil else { return }
+        if let command = editCommand(existing) { _ = store.upsert(command) }
+    }
+    private func duplicateQuickCommand(_ id: UUID) {
+        guard let store = workspace?.store, var command = store.value.commands.first(where: { $0.id == id }) else { return }
+        command.id = UUID(); command.name = String(command.name.prefix(60)) + L10n.text("common.copy_2")
+        _ = store.upsert(command)
+    }
+    private func deleteQuickCommand(_ id: UUID) {
+        guard let store = workspace?.store, let command = store.value.commands.first(where: { $0.id == id }),
+              confirm(L10n.text("workspace.delete_command"), command.name, accept: L10n.text("common.delete")) else { return }
+        _ = store.modify { $0.commands.removeAll { $0.id == id } }
+    }
+    private func chooseTemporaryTargets(for command: QuickCommand) {
+        var choices: [(UUID, NSButton)] = []
+        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6
+        for window in workspaces where !window.sessions.isEmpty {
+            let buttons = window.sessions.map { session in
+                let button = NSButton(checkboxWithTitle: WorkspaceMenuRules.displayTitle(session.displayName) + " · " + session.endpointLabel, target: nil, action: nil)
+                button.state = selectedSessionIDs.contains(session.id) ? .on : .off
+                choices.append((session.id, button)); return button
+            }
+            let all = ActionButton(WorkspaceMenuRules.displayTitle(window.window?.title ?? "") + " · " + L10n.text("workspace.select_window_targets")) {
+                let state: NSControl.StateValue = buttons.allSatisfy { $0.state == .on } ? .off : .on
+                buttons.forEach { $0.state = state }
+            }
+            stack.addArrangedSubview(all); buttons.forEach { stack.addArrangedSubview($0) }
+        }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 540, height: 300))
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        stack.translatesAutoresizingMaskIntoConstraints = false; scroll.documentView = stack
+        stack.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor).isActive = true
+        let alert = NSAlert(); alert.messageText = L10n.text("workspace.select_command_targets")
+        alert.informativeText = command.name + " · " + command.mode.title; alert.accessoryView = scroll
+        alert.addButton(withTitle: command.mode.title); alert.addButton(withTitle: L10n.text("common.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let selected = Set(choices.filter { $0.1.state == .on }.map(\.0))
+        guard !selected.isEmpty else { return }
+        useCommand(command, scope: .selectedSessions, selected: selected)
+    }
     func useCommand(_ command: QuickCommand) {
-        guard let plan = currentPlan(), plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
+        useCommand(command, request: nil)
+    }
+    func useCommand(_ command: QuickCommand, scope: CommandSendScope, selected: Set<UUID> = []) {
+        useCommand(command, request: ScopeRequest(scope: scope, selected: selected))
+    }
+    private func useCommand(_ command: QuickCommand, request: ScopeRequest?) {
+        guard let plan = makePlan(request), plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
         if command.mode == .preview {
-            composer.string = command.text; stagedPlan = plan; stagedDanger = command.dangerous
-            workspace?.window?.makeFirstResponder(composer)
-        } else { _ = deliver(command.text, execute: command.mode == .execute, dangerous: command.dangerous, plan: plan) }
+            stagedRequest = request; composer.string = command.text; stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
+            workspace?.focusComposer(); refresh()
+        } else { _ = deliver(command.text, execute: command.mode == .execute, dangerous: command.dangerous, plan: plan, request: request) }
     }
     @objc private func submit() { sendComposer() }
     func sendComposer() {
@@ -188,12 +317,12 @@ final class WorkspaceCommandController: NSObject {
         guard let plan = currentPlan(), let previous = stagedPlan ?? lastPlan, previous.hasSameTargets(as: plan) else {
             message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets")); refresh(); return
         }
-        if deliver(composer.string, execute: true, dangerous: stagedDanger, plan: plan) {
-            clearDraft(); composer.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        if deliver(composer.string, execute: true, dangerous: stagedDanger, plan: plan, request: stagedRequest) {
+            clearDraft(); composer.scrollRangeToVisible(NSRange(location: 0, length: 0)); refresh()
         }
     }
     @discardableResult
-    private func deliver(_ text: String, execute: Bool, dangerous: Bool, plan: CommandDeliveryPlan) -> Bool {
+    private func deliver(_ text: String, execute: Bool, dangerous: Bool, plan: CommandDeliveryPlan, request: ScopeRequest?) -> Bool {
         guard NSApp.modalWindow == nil, plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is")); return false }
         do { try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate() }
         catch { message(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
@@ -207,7 +336,7 @@ final class WorkspaceCommandController: NSObject {
         }
         // Recheck every recipient even without a dialog. Dangerous-command confirmation
         // runs an event loop, so it must not bypass identity/generation/readiness checks.
-        guard let current = currentPlan(), plan.canDeliver(comparedWith: current) else {
+        guard let current = makePlan(request), plan.canDeliver(comparedWith: current) else {
             message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); refresh(); return false
         }
         var sent: [String] = []
