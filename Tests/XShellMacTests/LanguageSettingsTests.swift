@@ -5,16 +5,40 @@ import SessionCore
 
 @MainActor
 final class LanguageSettingsTests: XCTestCase {
+    func testRestartPromptOffersImmediateAndManualRestart() {
+        _ = NSApplication.shared
+        let alert = LanguageSettings.makeRestartPrompt(L10n.text("language.updated"), L10n.text("language.next_launch"))
+        XCTAssertEqual(alert.buttons.map(\.title), [L10n.text("language.restart_now"), L10n.text("language.restart_later")])
+        XCTAssertEqual(alert.buttons.map(\.keyEquivalent), ["\r", "\u{1b}"])
+    }
+
+    func testRestartNowSavesLanguageBeforeRequestingRelaunch() {
+        let suite = "Docklark.RestartNowTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var restarts = 0
+        let settings = LanguageSettings(defaults: defaults, activeLanguage: .english, notify: { _, _ in true }, restart: {
+            XCTAssertEqual(defaults.string(forKey: AppLanguage.preferenceKey), "zh-Hans")
+            restarts += 1
+        })
+        settings.select(.simplifiedChinese)
+        XCTAssertEqual(restarts, 1); XCTAssertEqual(settings.activeLanguage, .english)
+        settings.select(.simplifiedChinese); XCTAssertEqual(restarts, 1)
+        settings.select(.english); XCTAssertEqual(restarts, 1)
+    }
+
     func testSelectionSavesForNextLaunchWithoutChangingActiveLanguage() throws {
         _ = NSApplication.shared
         let suite = "Docklark.LanguageSettingsTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        var notifications = 0
-        let settings = LanguageSettings(defaults: defaults, activeLanguage: .english, notify: { _, _ in notifications += 1 })
+        var notifications = 0, restarts = 0
+        let settings = LanguageSettings(defaults: defaults, activeLanguage: .english,
+            notify: { _, _ in notifications += 1; return false }, restart: { restarts += 1 })
         let menu = try XCTUnwrap(settings.makeMenuItem().submenu)
         XCTAssertEqual(menu.items.map(\.title), ["English", "简体中文"])
         XCTAssertEqual(menu.items.map(\.state), [.on, .off])
+        XCTAssertEqual(restarts, 0)
         let selected = menu.items[1]
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(selected.action), to: selected.target, from: selected))
         XCTAssertEqual(settings.selectedLanguage, .simplifiedChinese)
@@ -28,13 +52,14 @@ final class LanguageSettingsTests: XCTestCase {
         XCTAssertEqual(notifications, 1)
         XCTAssertEqual(AppLanguage.resolve(defaults: defaults, environment: [:]), .english)
         XCTAssertEqual(menu.items.map(\.state), [.on, .off])
+        XCTAssertEqual(restarts, 0)
     }
 
     func testAuthenticationHelperInheritsCurrentLanguageNotPendingPreference() throws {
         let suite = "Docklark.HelperLanguageTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = LanguageSettings(defaults: defaults, activeLanguage: L10n.language, notify: { _, _ in })
+        let settings = LanguageSettings(defaults: defaults, activeLanguage: L10n.language, notify: { _, _ in false })
         settings.select(L10n.language == .english ? .simplifiedChinese : .english)
         XCTAssertNotEqual(settings.selectedLanguage, settings.activeLanguage)
         let context = try SSHAskPassContext(profile: ConnectionProfile(name: "test", host: "example.test", username: "user"))

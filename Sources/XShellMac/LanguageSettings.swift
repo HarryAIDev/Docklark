@@ -6,12 +6,14 @@ final class LanguageSettings: NSObject {
     let activeLanguage: AppLanguage
     private(set) var selectedLanguage: AppLanguage
     private let defaults: UserDefaults
-    private let notify: (String, String) -> Void
+    private let notify: (String, String) -> Bool
+    private let restart: () -> Void
     private var items: [NSMenuItem] = []
 
     init(defaults: UserDefaults = .standard, activeLanguage: AppLanguage = L10n.language,
-         notify: @escaping (String, String) -> Void = { message($0, $1) }) {
-        self.defaults = defaults; self.activeLanguage = activeLanguage; self.notify = notify
+         notify: @escaping (String, String) -> Bool = { makeRestartPrompt($0, $1).runModal() == .alertFirstButtonReturn },
+         restart: @escaping () -> Void = { ApplicationRelaunch.shared.request() }) {
+        self.defaults = defaults; self.activeLanguage = activeLanguage; self.notify = notify; self.restart = restart
         selectedLanguage = defaults.string(forKey: AppLanguage.preferenceKey).flatMap(AppLanguage.init(rawValue:)) ?? activeLanguage
         super.init()
     }
@@ -40,8 +42,15 @@ final class LanguageSettings: NSObject {
         selectedLanguage = language; defaults.set(language.rawValue, forKey: AppLanguage.preferenceKey)
         for item in items { item.state = item.representedObject as? String == language.rawValue ? .on : .off }
         if language != activeLanguage {
-            notify(L10n.text("language.updated"), L10n.text("language.next_launch"))
+            if notify(L10n.text("language.updated"), L10n.text("language.next_launch")) { restart() }
         }
+    }
+
+    static func makeRestartPrompt(_ title: String, _ detail: String) -> NSAlert {
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
+        alert.addButton(withTitle: L10n.text("language.restart_now")).keyEquivalent = "\r"
+        alert.addButton(withTitle: L10n.text("language.restart_later")).keyEquivalent = "\u{1b}"
+        return alert
     }
 
     @objc private func selectLanguage(_ item: NSMenuItem) {

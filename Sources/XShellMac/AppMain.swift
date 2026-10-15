@@ -134,10 +134,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         RuntimeLog.shared.record(.info, "app", "quit_requested")
         guard controllers.contains(where: { $0.hasRunningSession }) else {
+            guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }
             controllers.forEach { $0.stopSession() }; return .terminateNow
         }
         if quitPending { return .terminateLater }
-        guard confirm(L10n.text("app_main.quit_and_disconnect_all_workspaces"), L10n.text("app_main.this_app_s_ssh_sessions_and_file_transfers_will"), accept: L10n.text("app_main.disconnect_quit")) else { return .terminateCancel }
+        guard confirm(L10n.text("app_main.quit_and_disconnect_all_workspaces"), L10n.text("app_main.this_app_s_ssh_sessions_and_file_transfers_will"), accept: L10n.text("app_main.disconnect_quit")) else {
+            ApplicationRelaunch.shared.cancel(); return .terminateCancel
+        }
+        guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }
         quitPending = true; controllers.forEach { $0.stopSession() }
         return .terminateLater
     }

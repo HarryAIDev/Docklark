@@ -270,7 +270,7 @@
 "docklark_terminal_view.upload_files_to_current_directory" = "Upload Files to Current Directory…";
 "folder.default" = "Default";
 "language.menu" = "Language";
-"language.next_launch" = "Your language preference will take effect the next time you open Docklark.";
+"language.next_launch" = "Restart Docklark to apply the new language. You can restart now or restart manually later.";
 "language.updated" = "Language Preference Saved";
 "palette.ansi_dark" = "ANSI Dark";
 "palette.ansi_light" = "ANSI Light";
@@ -940,3 +940,8 @@
 "quick_start.title" = "⚡ Quick Start";
 "transfer.direction.upload" = "Upload";
 "transfer.direction.download" = "Download";
+"language.restart_now" = "Restart Now";
+"language.restart_later" = "Restart Later";
+"language.restart_failed" = "Unable to Restart Docklark";
+"language.restart_manually" = "Your language preference is saved. Quit and reopen Docklark manually to apply it.";
+"language.restart_requires_app" = "To restart automatically, open an installed copy of Docklark or the standalone development preview.";

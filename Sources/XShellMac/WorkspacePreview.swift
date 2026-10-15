@@ -101,6 +101,9 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         managers.append(controller); controller.reload(); controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        ApplicationRelaunch.shared.prepareForTermination() ? .terminateNow : .terminateCancel
+    }
 }
 
 @MainActor

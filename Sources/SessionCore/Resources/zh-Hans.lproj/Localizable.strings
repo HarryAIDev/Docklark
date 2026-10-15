@@ -270,7 +270,7 @@
 "docklark_terminal_view.upload_files_to_current_directory" = "上传文件到当前目录…";
 "folder.default" = "默认";
 "language.menu" = "语言";
-"language.next_launch" = "语言设置将在下次启动 Docklark 时生效。";
+"language.next_launch" = "重启 Docklark 后将应用新语言。你可以立即重启，或以后手动重启。";
 "language.updated" = "语言偏好已保存";
 "palette.ansi_dark" = "ANSI 黑底";
 "palette.ansi_light" = "ANSI 白底";
@@ -940,3 +940,8 @@
 "quick_start.title" = "⚡ 快速开始";
 "transfer.direction.upload" = "发送";
 "transfer.direction.download" = "接收";
+"language.restart_now" = "立即重启";
+"language.restart_later" = "以后手动重启";
+"language.restart_failed" = "无法重启 Docklark";
+"language.restart_manually" = "语言偏好已保存。请稍后退出并重新打开 Docklark，以应用新语言。";
+"language.restart_requires_app" = "请运行已安装的 Docklark 或独立开发预览，再使用立即重启。";
