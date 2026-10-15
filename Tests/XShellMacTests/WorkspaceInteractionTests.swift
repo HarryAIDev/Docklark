@@ -34,6 +34,15 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(item.isEnabled); XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    private func captureFixture(_ workspace: SessionWindowController, name: String) throws {
+        guard let evidence = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"], let window = workspace.window else { return }
+        let directory = URL(fileURLWithPath: evidence)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        window.contentView?.layoutSubtreeIfNeeded(); window.contentView?.displayIfNeeded()
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-o", "-l", String(window.windowNumber), directory.appendingPathComponent(name + ".png").path]
+        try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
+    }
 
     func testDuplicateTargetsClickedTabAndCopiesAppearanceWithoutCredentialsOrLock() throws {
         let workspace = try fixture(), a = try open(workspace), b = try open(workspace, name: "另一个")
@@ -177,6 +186,106 @@ final class WorkspaceInteractionTests: XCTestCase {
         workspace.arrange(.merged); XCTAssertEqual(workspace.layout.panes.count, 1)
         for session in [a, b, c] { XCTAssertTrue(workspace.session(session.id) === session) }
     }
+    func testVerticalAndNestedSplitFillWorkspaceAndKeepComposerAtBottom() async throws {
+        let workspace = try fixture(), a = try open(workspace), b = try open(workspace, name: "第二个")
+        workspace.setTabColor(0x64B5F6, for: a.id); workspace.setTabColor(0x4DD0E1, for: b.id)
+        for session in [a, b] {
+            session.terminal.feed(text: "Docklark - OFFLINE LAYOUT TEST\r\n\r\ndemo@Precision-Tower-3620:~# \r\n")
+        }
+        try await settle(workspace)
+        workspace.splitTab(a.id, edge: .bottom); try await settle(workspace)
+        let root = try XCTUnwrap(workspace.window?.contentView)
+        let split = try XCTUnwrap(descendants(workspace.layoutContainer).compactMap { $0 as? NSSplitView }.first)
+        let layoutFrame = workspace.layoutContainer.convert(workspace.layoutContainer.bounds, to: root)
+        let composer = workspace.commandController.view
+        let composerFrame = composer.convert(composer.bounds, to: root)
+        let bottom = try XCTUnwrap(workspace.panes.values.first { $0.view.isDescendant(of: split.arrangedSubviews[1]) })
+        let monitorFrame = bottom.monitorBar.convert(bottom.monitorBar.bounds, to: root)
+        let height = split.arrangedSubviews[1].frame.height
+        try captureFixture(workspace, name: "split-before")
+        split.setPosition(split.arrangedSubviews[0].frame.height - 90, ofDividerAt: 0)
+        try await settle(workspace)
+        XCTAssertEqual(workspace.layoutContainer.convert(workspace.layoutContainer.bounds, to: root), layoutFrame)
+        XCTAssertEqual(composer.convert(composer.bounds, to: root), composerFrame)
+        XCTAssertEqual(bottom.monitorBar.convert(bottom.monitorBar.bounds, to: root), monitorFrame)
+        XCTAssertEqual(split.arrangedSubviews[1].frame.height, height + 90, accuracy: 1)
+        try captureFixture(workspace, name: "split-after-up")
+        for pane in workspace.panes.values {
+            let tab = try XCTUnwrap(pane.tabButtons.first)
+            let rect = tab.convert(tab.bounds, to: pane.view)
+            let accent = pane.accentStrip.convert(pane.accentStrip.bounds, to: pane.view)
+            XCTAssertEqual(rect.minY, accent.maxY, accuracy: 1)
+            XCTAssertEqual(pane.tabBar.bounds.height, 30, accuracy: 0.1)
+        }
+        let c = try open(workspace, name: "嵌套面板")
+        workspace.splitTab(c.id, edge: .right); try await settle(workspace)
+        for nested in descendants(workspace.layoutContainer).compactMap({ $0 as? NSSplitView }) {
+            let available = (nested.isVertical ? nested.bounds.width : nested.bounds.height) - nested.dividerThickness
+            nested.setPosition(available * 0.4, ofDividerAt: 0)
+        }
+        try await settle(workspace)
+        XCTAssertEqual(composer.convert(composer.bounds, to: root), composerFrame)
+        XCTAssertEqual(workspace.layoutContainer.convert(workspace.layoutContainer.bounds, to: root), layoutFrame)
+        try captureFixture(workspace, name: "split-nested")
+    }
+
+    func testFontSymbolsAndBottomHoverPreserveActionsAndFocus() async throws {
+        let workspace = try fixture(), session = try open(workspace)
+        workspace.setTabColor(0x4DD0E1, for: session.id)
+        session.terminal.feed(text: "Docklark - OFFLINE HOVER TEST\r\n\r\ndemo@Precision-Tower-3620:~# ")
+        XCTAssertTrue(workspace.store.upsert(QuickCommand(name: "悬停测试", text: "echo hover")))
+        workspace.commandController.reloadCatalog()
+        let menus = WorkspaceMenuController(appearance: AppearanceSettings(), store: workspace.store,
+            windows: { [weak workspace] in [workspace].compactMap { $0 } }, newWindow: {}, manageConnections: {}, manageCommands: {}, showHelp: {}, showAbout: {})
+        workspace.installCommandToolbar(menus: menus); try await settle(workspace); workspace.focusSelected()
+        let toolbar = try XCTUnwrap(workspace.commandToolbar)
+        for command in [WorkspaceMenuCommand.smallerFont, .largerFont, .defaultFont] {
+            let button = try XCTUnwrap(descendants(toolbar).compactMap { $0 as? NSButton }.first {
+                $0.identifier?.rawValue == "Docklark.Toolbar." + command.rawValue
+            })
+            XCTAssertEqual(button.image?.locale?.language.languageCode?.identifier, "en")
+            XCTAssertTrue(button.toolTip?.hasPrefix(command.title) == true)
+        }
+        let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        let controls = descendants(workspace.commandController.view) + descendants(pane.monitorBar)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            workspace.window?.appearance = NSAppearance(named: theme)
+            for button in controls.compactMap({ $0 as? WorkspaceHoverButton }) {
+                XCTAssertTrue(button.hoverFeedback.enabled)
+                let target = button.target, action = button.action, enabled = button.isEnabled
+                button.hoverFeedback.setHovered(true)
+                XCTAssertTrue(workspace.window?.firstResponder === session.terminal)
+                XCTAssertTrue(button.target === target); XCTAssertEqual(button.action, action)
+                button.isEnabled = false; XCTAssertEqual(button.layer?.backgroundColor?.alpha ?? 0, 0)
+                button.isEnabled = enabled; button.hoverFeedback.setHovered(false)
+                XCTAssertEqual(button.layer?.backgroundColor?.alpha ?? 0, 0)
+            }
+            for picker in controls.compactMap({ $0 as? WorkspaceHoverPopUpButton }) {
+                let selected = picker.indexOfSelectedItem
+                picker.hoverFeedback.setHovered(true)
+                XCTAssertEqual(picker.indexOfSelectedItem, selected)
+                XCTAssertTrue(workspace.window?.firstResponder === session.terminal)
+                picker.hoverFeedback.setHovered(false)
+            }
+            if let button = controls.compactMap({ $0 as? ActionButton }).first(where: { $0.title == "悬停测试" }),
+               let reference = descendants(toolbar).compactMap({ $0 as? WorkspaceToolbarButton }).first(where: {
+                   $0.identifier?.rawValue == "Docklark.Toolbar." + WorkspaceMenuCommand.defaultFont.rawValue
+               }) {
+                let enabled = reference.isEnabled
+                reference.isEnabled = true // Show the existing toolbar hover style in the offline fixture.
+                button.mouseEntered(with: NSEvent()); reference.mouseEntered(with: NSEvent())
+                pane.monitorBar.detailsButton.mouseEntered(with: NSEvent())
+                workspace.commandController.scopePicker.mouseEntered(with: NSEvent())
+                try await Task.sleep(for: .milliseconds(160))
+                try captureFixture(workspace, name: "hover-\(theme == .aqua ? "light" : "dark")")
+                button.mouseExited(with: NSEvent()); reference.mouseExited(with: NSEvent())
+                reference.isEnabled = enabled
+                pane.monitorBar.detailsButton.mouseExited(with: NSEvent())
+                workspace.commandController.scopePicker.mouseExited(with: NSEvent())
+            }
+        }
+    }
+
     func testPreferencesRoundTripAndHoverPreserveResponder() throws {
         let name = "Docklark.PreferenceRoundTrip." + UUID().uuidString, defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }

@@ -1313,7 +1313,7 @@ open class Terminal {
         let oldCols = normalBuffer.cols
         let dy = normalBuffer.savedY - normalBuffer.y
         normalBuffer.resize(newCols: cols, newRows: rows)
-        normalBuffer.savedY = normalBuffer.y + dy
+        if oldCols == cols || !normalBuffer.isReflowEnabled { normalBuffer.savedY = normalBuffer.y + dy }
         normalBuffer.setupTabStops(index: oldCols, tabStopWidth: tabStopWidth)
     }
     
@@ -1325,11 +1325,12 @@ open class Terminal {
     
     func resizeBuffers(newColumns: Int, newRows: Int) {
         if buffer !== altBuffer {
-            // Correct the savedY cursor to follow changes to y. When the alternate buffer is
-            // active, defer this potentially large normal-buffer reflow until it is visible.
+            // Width reflow maps the saved cursor independently in Buffer. Row-only
+            // resize retains the relative offset. Defer normal-buffer work in alt screen.
+            let mapsSavedCursor = normalBuffer.isReflowEnabled && normalBuffer.cols != newColumns
             let dy = normalBuffer.savedY - normalBuffer.y
             normalBuffer.resize(newCols: newColumns, newRows: newRows)
-            normalBuffer.savedY = normalBuffer.y + dy
+            if !mapsSavedCursor { normalBuffer.savedY = normalBuffer.y + dy }
         }
         altBuffer.resize (newCols: newColumns, newRows: newRows)
     }

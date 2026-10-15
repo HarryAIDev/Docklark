@@ -8,16 +8,16 @@ final class WorkspaceCommandController: NSObject {
     weak var workspace: SessionWindowController?
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 72))
     let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
-    let scopePicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    let targetButton = NSButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
-    private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
+    let scopePicker = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
+    let targetButton = WorkspaceHoverButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
+    private let groups = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     private let quickBar = HorizontalBar(height: 30, overlayScrolling: true)
     private var toolsRow: NSStackView!
     private var inputRow: NSStackView!
     private var rootStack: NSStackView!
     private var heightConstraint: NSLayoutConstraint!
-    let temporaryScopeButton = NSButton(title: L10n.text("workspace.temporary_target"), target: nil, action: nil)
-    private let sendButton = NSButton(title: L10n.text("common.send"), target: nil, action: nil)
+    let temporaryScopeButton = WorkspaceHoverButton(title: L10n.text("workspace.temporary_target"), target: nil, action: nil)
+    private let sendButton = WorkspaceHoverButton(title: L10n.text("common.send"), target: nil, action: nil)
     private(set) var scope: CommandSendScope = .activeSession
     private(set) var selectedSessionIDs = Set<UUID>()
     private var lastPlan: CommandDeliveryPlan?
@@ -59,6 +59,7 @@ final class WorkspaceCommandController: NSObject {
         groups.target = self; groups.action = #selector(groupChanged)
         groups.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 132 : 112).isActive = true
         let manage = ActionButton(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() }
+        manage.hoverFeedback.enabled = true
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
         quickBar.scrollsVerticallyToHorizontally = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
@@ -218,6 +219,7 @@ final class WorkspaceCommandController: NSObject {
         let commands = (workspace?.store.value.commands ?? []).filter { group == nil || $0.group == group }
         let buttons: [NSView] = commands.map { command in
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
+            button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
             button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
         }

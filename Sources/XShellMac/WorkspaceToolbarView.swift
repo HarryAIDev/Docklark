@@ -30,6 +30,9 @@ final class WorkspaceToolbarView: NSView {
                     button.title = command.title; button.imagePosition = .imageOnly; button.isBordered = false
                     button.image = NSImage(systemSymbolName: definition.symbol, accessibilityDescription: command.title)
                         ?? NSImage(systemSymbolName: "square", accessibilityDescription: command.title)
+                    if [.smallerFont, .largerFont, .defaultFont].contains(command) {
+                        button.image = button.image?.withLocale(Locale(identifier: "en"))
+                    }
                     button.toolTip = command.title + Self.shortcutLabel(command.shortcut)
                     button.identifier = NSUserInterfaceItemIdentifier("Docklark.Toolbar." + command.rawValue)
                     button.setAccessibilityLabel(command.title)
@@ -96,13 +99,8 @@ final class WorkspaceToolbarButton: WorkspaceHoverButton {
 }
 
 @MainActor
-final class WorkspaceMenuButton: NSPopUpButton {
+final class WorkspaceMenuButton: WorkspaceHoverPopUpButton {
     var contextMenuProvider: (() -> NSMenu)?
-    lazy var hoverFeedback = ButtonHoverFeedback(self)
-    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
-    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
-    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

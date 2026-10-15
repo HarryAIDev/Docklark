@@ -74,8 +74,13 @@ private struct SFTPBrowserJob: Sendable {
     let cancellation = SFTPCancellation()
     var state: SFTPBrowserJobState = .waiting
     var progress: SFTPProgress?
-    var started: TimeInterval?
+    var timing = SFTPTransferTiming()
     var detail = ""
+    func averageSpeed(at now: TimeInterval) -> UInt64? {
+        guard state != .waiting, let progress,
+              state == .running || state == .completed || progress.completedBytes > 0 else { return nil }
+        return timing.bytesPerSecond(bytes: progress.completedBytes, at: now)
+    }
 }
 private enum SFTPBrowserMutation: Sendable {
     case create(String), rename(String, String), remove([SFTPEntry])
@@ -175,13 +180,20 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         maxConcurrentFiles = 3; concurrencyButton.selectItem(at: 2)
         for (index, entry) in entries.dropFirst().enumerated() {
             var job = SFTPBrowserJob(request: .download("/srv/releases/" + entry.name, URL(fileURLWithPath: "/Users/demo/Desktop")))
-            job.state = .running; job.started = ProcessInfo.processInfo.systemUptime - 6
+            job.state = .running; job.timing.start(at: ProcessInfo.processInfo.systemUptime - 6)
             job.progress = SFTPProgress(completedBytes: UInt64(30_000_000 + index * 12_000_000), totalBytes: entry.attributes.size!,
                 currentPath: "/srv/releases/" + entry.name, completedFiles: 0, totalFiles: 1)
+            if index == 0 {
+                let destination = "/Users/demo/Desktop/server-logs(1).tar.gz"
+                job.state = .completed; job.timing.finish(at: ProcessInfo.processInfo.systemUptime - 1)
+                job.progress = SFTPProgress(completedBytes: entry.attributes.size!, totalBytes: entry.attributes.size!,
+                    currentPath: destination, completedFiles: 1, totalFiles: 1, destinationPath: destination)
+                job.detail = L10n.text("sftp_browser_window_controller.completed_saved_at", destination)
+            }
             jobs.append(job)
         }
         jobs.append(SFTPBrowserJob(request: .download("/srv/releases/next-package.zip", URL(fileURLWithPath: "/Users/demo/Desktop"))))
-        activity = .init(activeFiles: 3); updateQueue(); showWindow(nil); window?.makeKeyAndOrderFront(nil)
+        activity = .init(activeFiles: 2); updateQueue(); showWindow(nil); window?.makeKeyAndOrderFront(nil)
     }
     #endif
     func present() {
@@ -399,7 +411,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         case .started(let id):
             guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .waiting else { return }
             jobs[index].state = .running
-            if jobs[index].started == nil { jobs[index].started = ProcessInfo.processInfo.systemUptime }
+            jobs[index].timing.start(at: ProcessInfo.processInfo.systemUptime)
             scheduleQueueRefresh()
         case .progress(let id, let progress): receive(progress, for: id)
         case .finished(let id, let result):
@@ -428,8 +440,13 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private func finished(_ id: UUID, result: Result<Void, Error>) {
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         submittedJobs.remove(id)
+        jobs[index].timing.finish(at: ProcessInfo.processInfo.systemUptime)
         switch result {
-        case .success: jobs[index].state = .completed; jobs[index].detail = L10n.text("sftp_browser_window_controller.completed_existing_files_preserved")
+        case .success:
+            jobs[index].state = .completed
+            if let destination = jobs[index].progress?.destinationPath {
+                jobs[index].detail = L10n.text("sftp_browser_window_controller.completed_saved_at", SFTPPath.display(destination))
+            } else { jobs[index].detail = L10n.text("sftp_browser_window_controller.completed_existing_files_preserved") }
         case .failure(let error):
             jobs[index].state = jobs[index].cancellation.isCancelled ? .cancelled : .failed
             jobs[index].detail = SFTPPath.display(error.localizedDescription)
@@ -480,7 +497,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         if hasActiveJobs {
             let now = ProcessInfo.processInfo.systemUptime
             let speed = jobs.filter { $0.state == .running }.reduce(0.0) {
-                $0 + Double($1.progress?.completedBytes ?? 0) / max(0.1, now - ($1.started ?? now))
+                $0 + Double($1.averageSpeed(at: now) ?? 0)
             }
             let speedBytes = UInt64(min(speed, Double(Int64.max)))
             let waiting = jobs.filter { $0.state == .waiting }.count
@@ -512,9 +529,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 field.stringValue = "\(percent)% · \(SFTPFilePane.bytes(progress.completedBytes))/\(SFTPFilePane.bytes(progress.totalBytes))"
             } else { field.stringValue = job.state == .running ? L10n.text("sftp_browser_window_controller.preparing") : (job.state == .completed ? "100%" : "—") }
         case "speed":
-            if job.state == .running, let progress = job.progress, let started = job.started {
-                let elapsed = max(0.1, ProcessInfo.processInfo.systemUptime - started)
-                field.stringValue = SFTPFilePane.bytes(UInt64(Double(progress.completedBytes) / elapsed)) + "/s"
+            if let speed = job.averageSpeed(at: ProcessInfo.processInfo.systemUptime) {
+                field.stringValue = speed == 0 ? "0 B/s" : SFTPFilePane.bytes(speed) + "/s"
             } else { field.stringValue = "—" }
         case "detail": field.stringValue = job.detail.isEmpty ? SFTPPath.display(job.request.description) : job.detail
         default: break

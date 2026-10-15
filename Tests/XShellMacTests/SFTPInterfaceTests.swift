@@ -86,11 +86,37 @@ final class SFTPInterfaceTests: XCTestCase {
         defer { invalid.window?.close() }; XCTAssertEqual(invalid.maxConcurrentFiles, 3)
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    func testCompletedPreviewKeepsAverageSpeedAndResolvedDestination() async throws {
+        _ = NSApplication.shared
+        let session = Session(), browser = SFTPBrowserWindowController(session: session)
+        defer { browser.window?.close() }
+        browser.showOfflinePreview()
+        let root = try XCTUnwrap(browser.window?.contentView)
+        let table = try XCTUnwrap(descendants(root).compactMap { $0 as? NSTableView }.first {
+            $0.tableColumns.contains { $0.identifier.rawValue == "speed" }
+        })
+        let speedColumn = try XCTUnwrap(table.tableColumns.first { $0.identifier.rawValue == "speed" })
+        func speed() -> String? { (browser.tableView(table, viewFor: speedColumn, row: 0) as? NSTextField)?.stringValue }
+        let completedSpeed = try XCTUnwrap(speed())
+        XCTAssertTrue(completedSpeed.hasSuffix("/s")); XCTAssertNotEqual(completedSpeed, "—")
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(speed(), completedSpeed)
+        let detailColumn = try XCTUnwrap(table.tableColumns.first { $0.identifier.rawValue == "detail" })
+        let result = browser.tableView(table, viewFor: detailColumn, row: 0) as? NSTextField
+        XCTAssertTrue(result?.stringValue.contains("server-logs(1).tar.gz") == true)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            browser.window?.appearance = NSAppearance(named: theme)
+            root.layoutSubtreeIfNeeded(); root.displayIfNeeded()
+            try capture(root, name: "sftp-speed-\(theme == .aqua ? "light" : "dark").png")
+        }
+    }
     private func capture(_ view: NSView, name: String) throws {
         guard let directory = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] else { return }
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let window = try XCTUnwrap(view.window)
         let url = URL(fileURLWithPath: directory); try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url.appendingPathComponent(name))
+        // Native controls are compositor-backed and cannot be verified with cacheDisplay.
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-o", "-l", String(window.windowNumber), url.appendingPathComponent(name).path]
+        try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
     }
 }

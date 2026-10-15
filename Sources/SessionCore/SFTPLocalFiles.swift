@@ -57,7 +57,10 @@ final class SFTPLocalDirectory {
     @discardableResult
     func makeDirectory(_ name: String) throws -> SFTPLocalDirectory {
         try requireAbsent(name)
-        guard mkdirat(descriptor, name, 0o700) == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_folder")) }
+        guard mkdirat(descriptor, name, 0o700) == 0 else {
+            if errno == EEXIST { throw SFTPError.collision(SFTPPath.display(name)) }
+            throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_folder"))
+        }
         return try openDirectory(name)
     }
     func entries() throws -> [SFTPEntry] {
@@ -147,8 +150,9 @@ final class SFTPLocalDownload {
     private let temporary = ".docklark-\(UUID().uuidString).part"
     private var handle: FileHandle?
     private var committed = false
-    init(directory: SFTPLocalDirectory, name: String) throws {
-        try SFTPPath.validateName(name); try directory.requireAbsent(name)
+    init(directory: SFTPLocalDirectory, name: String, allowExisting: Bool = false) throws {
+        try SFTPPath.validateName(name)
+        if !allowExisting { try directory.requireAbsent(name) }
         self.directory = directory; self.name = name
         let fd = xs_create_at(directory.descriptor, temporary)
         guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_download_staging_file")) }
@@ -159,8 +163,23 @@ final class SFTPLocalDownload {
         try handle.write(contentsOf: data)
     }
     func finish() throws {
+        try closeStagingFile()
+        try publish(name)
+    }
+    func finishChoosingName(cancellation: SFTPCancellation, reserve: (String) -> Bool) throws -> String {
+        try closeStagingFile()
+        return try SFTPCopyName.available(name, directory: false, cancellation: cancellation) { candidate in
+            let path = directory.url.appendingPathComponent(candidate).path
+            guard reserve(path) else { throw SFTPError.collision(SFTPPath.display(candidate)) }
+            try publish(candidate)
+            return path
+        }
+    }
+    private func closeStagingFile() throws {
         guard let handle else { throw SFTPError.local(L10n.text("sftp_local_files.the_download_file_is_already_closed")) }
         try handle.synchronize(); try handle.close(); self.handle = nil
+    }
+    private func publish(_ name: String) throws {
         guard xs_publish_at(directory.descriptor, temporary, name) == 0 else {
             if errno == EEXIST { throw SFTPError.collision(SFTPPath.display(name)) }
             throw sftpLocalError(L10n.text("sftp_local_files.unable_to_publish_downloaded_file"))

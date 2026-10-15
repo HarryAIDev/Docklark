@@ -12,7 +12,7 @@ final class SessionPaneView: NSView {
 final class SessionPaneController: NSViewController {
     let id: UUID
     weak var workspace: SessionWindowController?
-    let tabBar = HorizontalBar(height: 34, overlayScrolling: true)
+    let tabBar = HorizontalBar(height: 30, overlayScrolling: true)
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
@@ -52,11 +52,14 @@ final class SessionPaneController: NSViewController {
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
+        tabBar.row.alignment = .bottom
+        tabBar.row.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 0, right: 6)
         accentStrip.wantsLayer = true
         accentStrip.identifier = NSUserInterfaceItemIdentifier("Docklark.TabAccent")
         monitorBar.translatesAutoresizingMaskIntoConstraints = false; monitorHost.addSubview(monitorBar)
         let stack = NSStackView(views: [tabBar, accentStrip, terminalContainer, monitorHost])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
+        stack.distribution = .fill
         for child in [tabBar, accentStrip, terminalContainer, monitorHost] {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }

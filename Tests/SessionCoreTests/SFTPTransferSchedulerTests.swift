@@ -91,6 +91,28 @@ final class SFTPTransferSchedulerTests: XCTestCase {
             XCTAssertEqual(nodes["/home/目录/" + (index == 0 ? ".隐藏" : "file\(index)")]?.data, Data(repeating: UInt8(index), count: 1024))
         }
     }
+    func testConcurrentCollidingFilesReserveDistinctDestinations() throws {
+        let sourceRoot = try temporary(), source = sourceRoot.appendingPathComponent("a.zip")
+        let named = sourceRoot.appendingPathComponent("a(1).zip")
+        try Data([1, 2, 3]).write(to: source); try Data([4, 5, 6]).write(to: named)
+        let store = SFTPTestServer.Store(), gate = TransferGate(1), evidence = SchedulerEvidence()
+        store.lock.withLock { store.nodes["/home/a.zip"] = .init(data: Data([9])) }
+        let done = expectation(description: "all copies complete"); done.expectedFulfillmentCount = 3
+        let scheduler = scheduler(store: store, gate: gate, evidence: evidence, limit: 3, completed: done)
+        defer { scheduler.shutdown() }
+        for file in [source, named, source] {
+            scheduler.enqueue(id: UUID(), request: .upload(file, "/home"), cancellation: SFTPCancellation())
+        }
+        wait(for: [done], timeout: 8)
+        try evidence.lock.withLock { for result in evidence.results.values { try result.get() } }
+        let nodes = store.lock.withLock { store.nodes }
+        XCTAssertEqual(nodes["/home/a.zip"]?.data, Data([9]))
+        let copies = (1...3).compactMap { nodes["/home/a(\($0)).zip"]?.data }
+        XCTAssertEqual(copies.count, 3)
+        XCTAssertEqual(copies.filter { $0 == Data([1, 2, 3]) }.count, 2)
+        XCTAssertEqual(copies.filter { $0 == Data([4, 5, 6]) }.count, 1)
+        XCTAssertFalse(nodes.keys.contains { $0.hasSuffix(".part") })
+    }
     func testConfiguredFiveSlotsAreSharedAcrossQueueItemsAndFolders() throws {
         let root = try temporary(), source = try folder(root, name: "tree", count: 8)
         let single = root.appendingPathComponent("single"); try Data([1, 2, 3]).write(to: single)

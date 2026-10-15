@@ -120,9 +120,12 @@ public struct SFTPProgress: Sendable {
     public let currentPath: String
     public let completedFiles: Int
     public let totalFiles: Int
-    public init(completedBytes: UInt64, totalBytes: UInt64, currentPath: String, completedFiles: Int, totalFiles: Int) {
+    public let destinationPath: String?
+    public init(completedBytes: UInt64, totalBytes: UInt64, currentPath: String, completedFiles: Int, totalFiles: Int,
+                destinationPath: String? = nil) {
         self.completedBytes = completedBytes; self.totalBytes = totalBytes; self.currentPath = currentPath
         self.completedFiles = completedFiles; self.totalFiles = totalFiles
+        self.destinationPath = destinationPath
     }
     public var fraction: Double {
         if totalBytes == 0 { return totalFiles == 0 ? 0 : min(1, Double(completedFiles) / Double(totalFiles)) }

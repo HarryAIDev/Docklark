@@ -910,9 +910,60 @@ public final class Buffer {
     public var isReflowEnabled: Bool {
         return hasScrollback
     }
+
+    /// Resize anchors follow the actual destination line objects, including when
+    /// the beginning of a long paragraph is evicted from a bounded scrollback.
+    private final class ReflowPosition {
+        var line: BufferLine
+        var column: Int
+        let wrapPending: Bool
+        init(line: BufferLine, column: Int, cols: Int) {
+            self.line = line; self.column = column; wrapPending = column == cols
+        }
+    }
+    private var reflowPositions: [ReflowPosition] = []
+
+    private func reflowPosition(row: Int, column: Int) -> ReflowPosition? {
+        guard row >= 0, row < lines.count else { return nil }
+        return ReflowPosition(line: lines[row], column: max(0, min(column, cols)), cols: cols)
+    }
+    private func reflowLength(_ line: BufferLine) -> Int {
+        reflowPositions.reduce(line.getTrimmedLength()) { length, position in
+            position.line === line ? max(length, position.column) : length
+        }
+    }
+    private func reflowOffsets(_ paragraph: [BufferLine], cols: Int) -> [(ReflowPosition, Int)] {
+        var offsets: [(ReflowPosition, Int)] = [], offset = 0
+        for (index, line) in paragraph.enumerated() {
+            for position in reflowPositions where position.line === line {
+                offsets.append((position, offset + position.column))
+            }
+            offset += getWrappedLineTrimmedLength(paragraph, index, cols)
+        }
+        return offsets
+    }
+    private func moveReflowPositions(_ offsets: [(ReflowPosition, Int)], into paragraph: [BufferLine],
+                                     lengths: [Int], cols: Int) {
+        guard !lengths.isEmpty else { return }
+        for (position, offset) in offsets {
+            var row = 0, column = offset
+            while row + 1 < lengths.count &&
+                    (column > lengths[row] || (column == lengths[row] && !(position.wrapPending && lengths[row] == cols))) {
+                column -= lengths[row]; row += 1
+            }
+            position.line = paragraph[row]; position.column = min(column, cols)
+        }
+    }
     
     public func resize (newCols : Int, newRows : Int)
     {
+        let tracking = isReflowEnabled && cols != newCols
+        let cursor = tracking ? reflowPosition(row: yBase + y, column: x) : nil
+        let saved = tracking ? reflowPosition(row: yBase + savedY, column: savedX) : nil
+        let followingBottom = yDisp == yBase
+        let viewport = tracking && !followingBottom ? reflowPosition(row: yDisp, column: 0) : nil
+        reflowPositions = [cursor, saved, viewport].compactMap { $0 }
+        defer { reflowPositions.removeAll(keepingCapacity: true) }
         let defaultBlank = PackedCell()
         if marginRight > newCols - 1 {
             marginRight = newCols - 1
@@ -1023,6 +1074,23 @@ public final class Buffer {
                                     fill: defaultBlank)
                 }
             }
+        }
+
+        if tracking {
+            func row(of position: ReflowPosition?) -> Int? {
+                guard let position else { return nil }
+                return (0..<lines.count).first { lines[$0] === position.line }
+            }
+            yBase = min(yBase, max(0, lines.count - newRows))
+            if let cursor, let absolute = row(of: cursor) {
+                if absolute < yBase { yBase = absolute }
+                if absolute >= yBase + newRows { yBase = absolute - newRows + 1 }
+                y = absolute - yBase; x = cursor.column
+            }
+            if let saved, let absolute = row(of: saved) {
+                savedY = min(newRows - 1, max(0, absolute - yBase)); savedX = saved.column
+            }
+            yDisp = followingBottom ? yBase : min(yBase, max(0, row(of: viewport) ?? 0))
         }
         
         // DEBUG: Post-condition
@@ -1233,7 +1301,7 @@ public final class Buffer {
     {
         // If this is the last row in the wrapped line, get the actual trimmed length
         if nextLine == nil {
-            return line.getTrimmedLength ()
+            return reflowLength(line)
         }
 
         // Detect whether the following line starts with a wide character and the end of the current line
@@ -1249,7 +1317,7 @@ public final class Buffer {
         return cols
     }
 
-    func getLinesToRemove (oldCols: Int, newCols: Int, bufferAbsoluteY: Int,
+    func getLinesToRemove (oldCols: Int, newCols: Int,
                            nullCell: PackedCell) -> [Int]
     {
         // Gather all BufferLines that need to be removed from the Buffer here so that they can be
@@ -1276,12 +1344,8 @@ public final class Buffer {
                 nextLine = lines [i]
             }
 
-            // If these lines contain the cursor don't touch them, the program will handle fixing up wrapped
-            // lines with the cursor
-            if bufferAbsoluteY >= y && bufferAbsoluteY < i {
-                y += wrappedLines.count - 1
-                continue
-            }
+            let offsets = reflowOffsets(wrappedLines, cols: oldCols)
+            let destinationLengths = getNewLineLengths(wrappedLines: wrappedLines, oldCols: oldCols, newCols: newCols)
 
             // Copy buffer data to new locations
             var destLineIndex = 0
@@ -1328,17 +1392,8 @@ public final class Buffer {
                 start: destCol, end: newCols, fill: nullCell)
 
             // Work backwards and remove any rows at the end that only contain null cells
-            var countToRemove = 0
-            var ix = wrappedLines.count-1
-            
-            while ix > 0 {
-                defer { ix = ix - 1 }
-                if ix > destLineIndex || wrappedLines [ix].getTrimmedLength () == 0 {
-                    countToRemove += 1
-                } else {
-                    break
-                }
-            }
+            let countToRemove = wrappedLines.count - max(1, destinationLengths.count)
+            moveReflowPositions(offsets, into: wrappedLines, lengths: destinationLengths, cols: newCols)
 
             if countToRemove > 0 {
                 toRemove.append (y + wrappedLines.count - countToRemove) // index
@@ -1354,7 +1409,7 @@ public final class Buffer {
     func reflowWider (_ oldCols: Int, _ oldRows: Int, _ newCols: Int, _ newRows: Int)
     {
         let toRemove = getLinesToRemove(
-            oldCols: oldCols, newCols: newCols, bufferAbsoluteY: yBase + y,
+            oldCols: oldCols, newCols: newCols,
             nullCell: PackedCell())
         
         //print ("Lines to remove: \(toRemove) \(toRemove.count)")
@@ -1455,10 +1510,11 @@ public final class Buffer {
                }
 
                srcCol += newCols
-               let oldTrimmedLength = getWrappedLineTrimmedLength (wrappedLines, srcLine, oldCols)
-               if srcCol > oldTrimmedLength {
+               var oldTrimmedLength = getWrappedLineTrimmedLength (wrappedLines, srcLine, oldCols)
+               while srcCol > oldTrimmedLength && srcLine + 1 < wrappedLines.count {
                        srcCol -= oldTrimmedLength
                        srcLine += 1
+                       oldTrimmedLength = getWrappedLineTrimmedLength(wrappedLines, srcLine, oldCols)
                }
 
                let endsWithWide = srcLine < wrappedLines.count &&
@@ -1488,6 +1544,13 @@ public final class Buffer {
         // batched up and only committed once
         var toInsert : [InsertionSet] = []
         var countToInsert = 0
+        // Only consume genuinely unused viewport rows. The cursor may have moved
+        // above existing output; popping those rows would discard paragraph heads.
+        var unusedRows = 0
+        for index in (0..<lines.count).reversed() {
+            guard index > yBase + self.y, !lines[index].isWrapped, reflowLength(lines[index]) == 0 else { break }
+            unusedRows += 1
+        }
 
         // Go backwards as many lines may be trimmed and this will avoid considering them
         var y = lines.count-1
@@ -1495,7 +1558,7 @@ public final class Buffer {
             defer { y -= 1 }
             // Check whether this line is a problem or not, if not skip it
             var nextLine = lines [y]
-            let lineLength = nextLine.getTrimmedLength ()
+            let lineLength = reflowLength(nextLine)
             if !nextLine.isWrapped && lineLength <= newCols {
                 continue
             }
@@ -1509,15 +1572,8 @@ public final class Buffer {
                 wrappedLines.insert (nextLine, at: 0)
             }
 
-            // If these lines contain the cursor don't touch them, the program will handle fixing up
-            // wrapped lines with the cursor
-            let absoluteY = yBase + self.y
-
-            if absoluteY >= y && absoluteY < y + wrappedLines.count {
-                continue
-            }
-
-            let lastLineLength = wrappedLines [wrappedLines.count - 1].getTrimmedLength ()
+            let offsets = reflowOffsets(wrappedLines, cols: oldCols)
+            let lastLineLength = reflowLength(wrappedLines[wrappedLines.count - 1])
             let destLineLengths = getNewLineLengths (wrappedLines: wrappedLines, oldCols: oldCols, newCols: newCols)
             if destLineLengths.count == 0 {
                 continue
@@ -1592,6 +1648,7 @@ public final class Buffer {
                         at: destLineLengths[i])
                 }
             }
+            moveReflowPositions(offsets, into: wrappedLines, lengths: destLineLengths, cols: newCols)
 
             // Adjust viewport as needed
             var viewportAdjustments = linesToAdd - trimmedLines
@@ -1600,7 +1657,7 @@ public final class Buffer {
                 if yBase == 0 {
                     if self.y < newRows - 1 {
                         self.y += 1
-                        lines.pop ()
+                        if unusedRows > 0 { lines.pop(); unusedRows -= 1 }
                     } else {
                         yBase += 1
                         yDisp += 1

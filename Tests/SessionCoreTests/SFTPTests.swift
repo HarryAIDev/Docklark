@@ -106,14 +106,16 @@ final class SFTPTests: XCTestCase {
     func testUploadCollisionNeverModifiesExistingTarget() throws {
         let root = try temporary(), source = root.appendingPathComponent("a"); try Data([9]).write(to: source)
         let peer = SFTPTestServer(); peer.nodes["/home/a"] = .init(data: Data([1]))
-        let client = try SFTPClient(transport: peer); XCTAssertThrowsError(try client.upload(source, to: "/home"))
-        XCTAssertEqual(peer.nodes["/home/a"]?.data, Data([1])); XCTAssertEqual(peer.writeCount, 0)
+        let client = try SFTPClient(transport: peer); try client.upload(source, to: "/home")
+        XCTAssertEqual(peer.nodes["/home/a"]?.data, Data([1]))
+        XCTAssertEqual(peer.nodes["/home/a(1)"]?.data, Data([9]))
     }
     func testDownloadCollisionNeverOverwritesOrMerges() throws {
         let root = try temporary(), existing = root.appendingPathComponent("a"); try Data([9]).write(to: existing)
         let peer = SFTPTestServer(); peer.nodes["/home/a"] = .init(data: Data([1]))
-        let client = try SFTPClient(transport: peer); XCTAssertThrowsError(try client.download("/home/a", to: root))
-        XCTAssertEqual(try Data(contentsOf: existing), Data([9])); XCTAssertFalse(peer.types.contains(3))
+        let client = try SFTPClient(transport: peer); try client.download("/home/a", to: root)
+        XCTAssertEqual(try Data(contentsOf: existing), Data([9]))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("a(1)")), Data([1]))
     }
     func testLocalSymlinkRejectsWholeFolderBeforeRemoteWrites() throws {
         let root = try temporary(), folder = root.appendingPathComponent("folder")

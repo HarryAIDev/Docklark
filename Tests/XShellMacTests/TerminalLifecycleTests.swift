@@ -207,6 +207,26 @@ final class TerminalLifecycleTests: XCTestCase {
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
     }
+    func testRealZshAndBashKeepPromptAndDraftThroughResize() async throws {
+        for bash in [false, true] {
+            let f = try fixture(); try await f.local()
+            if bash { f.type("/bin/bash --noprofile --norc\r") }
+            let prompt = "Docklark-long-host-Precision-Tower-3620:~# "
+            let ready = f.directory.appendingPathComponent("prompt-ready")
+            f.type("PS1='\(prompt)'; printf READY > \(SessionBridge.shellQuote(ready.path))\r")
+            try await f.wait { (try? String(contentsOf: ready, encoding: .utf8)) == "READY" }
+            let draft = "printf '%s' abcdefghijklmnopqrstuvwxyz > resize-result"
+            f.type(draft)
+            for width in [320.0, 550, 1280] {
+                f.window.setContentSize(NSSize(width: width, height: 500)); f.window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            try await f.wait { f.output.split(separator: "\n").last.map(String.init)?.contains(prompt + draft) == true }
+            f.type("\r")
+            let result = f.directory.appendingPathComponent("resize-result")
+            try await f.wait { (try? String(contentsOf: result, encoding: .utf8)) == "abcdefghijklmnopqrstuvwxyz" }
+        }
+    }
     func testRealPTYResizeAndLessExitRestoreTheShell() async throws {
         let f = try fixture(); try await f.local()
         for (index, size) in [NSSize(width: 620, height: 320), NSSize(width: 980, height: 540)].enumerated() {

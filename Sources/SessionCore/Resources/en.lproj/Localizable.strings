@@ -407,6 +407,7 @@
 "sftp.job.waiting" = "Waiting";
 "sftp_browser_window_controller.add_to_upload_queue" = "Add to Upload Queue";
 "sftp_browser_window_controller.average_speed" = "Average Speed";
+"sftp_browser_window_controller.completed_saved_at" = "Completed · Saved to %1$@";
 "sftp_browser_window_controller.cancel_selected" = "Cancel Selected";
 "sftp_browser_window_controller.cancel_tasks_close" = "Cancel Tasks & Close";
 "sftp_browser_window_controller.choose_files_folders_to_upload" = "Choose Files / Folders to Upload…";
@@ -438,7 +439,7 @@
 "sftp_browser_window_controller.permanently_delete_items.other" = "Permanently Delete %1$@ Items?";
 "sftp_browser_window_controller.preparing" = "Preparing…";
 "sftp_browser_window_controller.progress_size" = "Progress / Size";
-"sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or" = "Ready · Existing files and folders are never overwritten or merged. Folders containing links or special files are rejected as a whole.";
+"sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or" = "Ready · Duplicate file and folder names are saved as numbered copies. Folders containing links or special files are rejected as a whole.";
 "sftp_browser_window_controller.refresh_both_panes" = "Refresh Both Panes";
 "sftp_browser_window_controller.remote" = "Remote";
 "sftp_browser_window_controller.rename_item" = "Rename %1$@ Item";

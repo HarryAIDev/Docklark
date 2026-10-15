@@ -7,7 +7,7 @@ final class ResourceMonitorBar: NSView {
     let metrics = NSStackView()
     let connectionField = label(L10n.text("common.not_connected"), small: true)
     let connectionStateField = label("", small: true)
-    let detailsButton = NSButton(title: L10n.text("resource_monitor_bar.details"), target: nil, action: nil)
+    let detailsButton = WorkspaceHoverButton(title: L10n.text("resource_monitor_bar.details"), target: nil, action: nil)
     let detailsPopover = NSPopover()
     let detailsField = NSTextField(wrappingLabelWithString: "")
     private var connectionStatus = L10n.text("common.not_connected")
@@ -20,7 +20,7 @@ final class ResourceMonitorBar: NSView {
     let loadField = label(L10n.text("resource_monitor_bar.load"), small: true)
     let uptimeField = label(L10n.text("resource_monitor_bar.uptime"), small: true)
     let sourceField = label("", small: true)
-    let settingsButton = NSButton(title: L10n.text("resource_monitor_bar.monitor_5s"), target: nil, action: nil)
+    let settingsButton = WorkspaceHoverButton(title: L10n.text("resource_monitor_bar.monitor_5s"), target: nil, action: nil)
     let preferences: ResourceMonitorPreferences
     var onPreferencesChanged: (() -> Void)?
     var onRefresh: (() -> Void)?

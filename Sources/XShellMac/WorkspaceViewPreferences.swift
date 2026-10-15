@@ -102,6 +102,16 @@ final class ButtonHoverFeedback {
 }
 
 @MainActor
+class WorkspaceHoverPopUpButton: NSPopUpButton {
+    lazy var hoverFeedback = ButtonHoverFeedback(self)
+    override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
+}
+
+@MainActor
 class WorkspaceHoverButton: NSButton {
     var contextMenuProvider: (() -> NSMenu)?
     lazy var hoverFeedback = ButtonHoverFeedback(self)

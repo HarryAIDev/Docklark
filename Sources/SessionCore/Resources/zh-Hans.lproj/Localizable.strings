@@ -407,6 +407,7 @@
 "sftp.job.waiting" = "等待";
 "sftp_browser_window_controller.add_to_upload_queue" = "加入上传队列";
 "sftp_browser_window_controller.average_speed" = "平均速度";
+"sftp_browser_window_controller.completed_saved_at" = "完成 · 已保存到 %1$@";
 "sftp_browser_window_controller.cancel_selected" = "取消所选";
 "sftp_browser_window_controller.cancel_tasks_close" = "取消任务并关闭";
 "sftp_browser_window_controller.choose_files_folders_to_upload" = "选择文件／文件夹上传…";
@@ -438,7 +439,7 @@
 "sftp_browser_window_controller.permanently_delete_items.other" = "永久删除 %1$@ 项？";
 "sftp_browser_window_controller.preparing" = "准备中…";
 "sftp_browser_window_controller.progress_size" = "进度／大小";
-"sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or" = "就绪 · 重名不覆盖、不合并；目录包含链接或特殊文件时拒绝整项传输。";
+"sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or" = "就绪 · 同名文件和文件夹自动编号另存；目录包含链接或特殊文件时拒绝整项传输。";
 "sftp_browser_window_controller.refresh_both_panes" = "刷新两侧";
 "sftp_browser_window_controller.remote" = "远端";
 "sftp_browser_window_controller.rename_item" = "重命名%1$@项目";

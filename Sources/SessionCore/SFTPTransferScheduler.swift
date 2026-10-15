@@ -56,7 +56,7 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
         let request: SFTPTransferRequest
         let userToken: SFTPCancellation
         let stop = SFTPCancellation()
-        let accesses: [SFTPPathAccess]
+        var accesses: [SFTPPathAccess]
         var stage = Stage.waiting
         var plan: SFTPPreparedTransfer?
         var nextFile = 0
@@ -65,6 +65,7 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
         var bytes: UInt64 = 0
         var files = 0
         var path = ""
+        var destinationPath: String?
         var lastProgress: TimeInterval = 0
         var failure: SFTPError?
         init(id: UUID, request: SFTPTransferRequest, cancellation: SFTPCancellation) {
@@ -87,7 +88,7 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
         let file: Int?
         let plan: SFTPPreparedTransfer?
     }
-    private enum Output { case prepared(SFTPPreparedTransfer), transferred }
+    private enum Output { case prepared(SFTPPreparedTransfer), transferred(String) }
     private let lock = NSLock()
     private let eventQueue = DispatchQueue(label: "Docklark.SFTP.Events")
     private let factory: @Sendable (SFTPCancellation) throws -> SFTPClient
@@ -161,7 +162,25 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - group.lastProgress >= 0.1 else { return }; group.lastProgress = now
         publish(.progress(group.id, SFTPProgress(completedBytes: group.bytes, totalBytes: plan.totalBytes,
-            currentPath: group.path, completedFiles: group.files, totalFiles: plan.files.count)))
+            currentPath: group.path, completedFiles: group.files, totalFiles: plan.files.count,
+            destinationPath: group.destinationPath)))
+    }
+    private func reserveDestination(_ path: String, for group: Group) -> Bool {
+        lock.withLock {
+            guard !closed, let index = groups.firstIndex(where: { $0 === group }) else { return false }
+            let remote: Bool
+            switch group.request { case .upload: remote = true; case .download: remote = false }
+            let access = SFTPPathAccess(remote: remote, path: URL(fileURLWithPath: path).standardizedFileURL.path, writes: true)
+            for (otherIndex, other) in groups.enumerated() where other !== group && (otherIndex < index || other.stage != .waiting) {
+                if other.accesses.contains(where: { $0.conflicts(access) }) { return false }
+            }
+            // Reserving a directory already protects every descendant in that plan.
+            if !group.accesses.contains(where: { $0.remote == remote && $0.writes &&
+                ($0.path == access.path || access.path.hasPrefix($0.path + "/")) }) {
+                group.accesses.append(access)
+            }
+            return true
+        }
     }
     private func finishSettledGroups() {
         groups.removeAll { group in
@@ -270,13 +289,19 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
             guard let client = worker.client else { throw SFTPError.invalidTarget }
             if let file = work.file, let plan = work.plan {
                 let item = plan.files[file], path = try plan.path(item)
-                try client.transfer(item, in: plan) { count in
+                let destination = try client.transfer(item, in: plan) { count in
                     self.lock.withLock {
                         work.group.bytes += count; work.group.path = path; self.report(work.group)
                     }
                 }
-                result = .success(.transferred)
-            } else { result = .success(.prepared(try client.prepare(work.group.request))) }
+                result = .success(.transferred(destination))
+            } else {
+                let group = work.group
+                result = .success(.prepared(try client.prepare(group.request) { [weak self, weak group] path in
+                    guard let self, let group else { return false }
+                    return self.reserveDestination(path, for: group)
+                }))
+            }
         } catch {
             let error = (error as? SFTPError) ?? .local(SFTPPath.display(error.localizedDescription))
             result = .failure(error); worker.close()
@@ -293,8 +318,12 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
             } else {
                 switch result {
                 case .success(.prepared(let plan)):
-                    group.plan = plan; group.stage = .ready; group.path = group.request.description; report(group, force: true)
-                case .success(.transferred): group.files += 1; report(group, force: true)
+                    group.plan = plan; group.stage = .ready; group.path = group.request.description
+                    group.destinationPath = plan.destinationPath; report(group, force: true)
+                case .success(.transferred(let path)):
+                    group.files += 1; group.path = path
+                    if group.plan?.isDirectory == false { group.destinationPath = path }
+                    report(group, force: true)
                 case .failure(let error):
                     if group.failure == nil, !group.userToken.isCancelled { group.failure = error }
                     group.stage = .stopping; group.stop.cancel()

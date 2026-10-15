@@ -4,7 +4,7 @@
 
 保留构建所需的上游 Sources、Plugins、Tests、清单和许可证；不打包上游示例应用、网站或 CI 配置。
 
-本地修改限于搜索与搜索着色：
+搜索与搜索着色相关本地修改：
 
 - `SearchHighlights.swift`、`TerminalViewSearchHighlights.swift`：可复制、带所属终端及版本校验的全部匹配快照；独立搜索装饰、颜色、当前命中及定位接口。不修改 SelectionService，也不触发剪贴板或输入。
 - `SearchService.swift`：输出和尺寸改变立即使旧坐标快照失效，但保留实时搜索意图；在渲染快照读取装饰时、持有同一终端锁重新计算并原子替换，不再先清空高亮后等待上层 250 毫秒任务。
@@ -20,3 +20,11 @@
 打包脚本收集本目录 LICENSE；版本脚本将整个 Vendor 目录作为构建输入检查，拒绝未提交的依赖修改。
 
 2026-10-14 的实现边界及验证记录见 `docs/terminal-interrupt-and-live-search.md`。独立缓冲区模型测试不是 macOS 原生渲染验收。
+
+## 2026-10-15：普通缓冲区尺寸重排
+
+- `Buffer.swift`：光标所在软换行段参与缩窄／加宽重排，取消跳过该段后仍裁剪字符的旧路径。当前光标、保存光标及滚动视口通过实际行对象和逻辑单元格偏移映射到新布局，保留行尾待换行状态及光标前的空白列。
+- 缩窄时只回收光标之后真正空闲的尾行，保留光标下方已有输出；宽字符重排支持一次跨过多条旧行的加宽。
+- `Terminal.swift`：宽度重排使用 Buffer 映射后的保存光标；仅行数变化继续保留原相对偏移。备用屏幕继续使用原有网格行为，返回普通屏幕时仍延迟重排。
+- `CursorReflowTests.swift`：长提示符／草稿、行中和保存光标、Unicode、待换行、空白列、历史视口、备用屏幕、光标下方输出及反复宽度变化。
+- 原生 zsh、bash 的 PTY 草稿与 `stty size` 验证位于宿主 `TerminalLifecycleTests`。实现与本轮验收记录见 `docs/workspace-resize-and-sftp-copy.md`。

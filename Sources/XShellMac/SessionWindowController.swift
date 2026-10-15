@@ -133,6 +133,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
         let stack = NSStackView(views: [favoriteBar, toolbar, layoutContainer, composer])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
+        stack.distribution = .fill
         toolbar.heightAnchor.constraint(equalToConstant: 34).isActive = true
         layoutContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
         for child in [favoriteBar, toolbar, layoutContainer, composer] {
