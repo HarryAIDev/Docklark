@@ -163,11 +163,118 @@ final class TransferRecoveryTests: XCTestCase {
     }
     func testRecoveryDiscardAndRetainedBufferAreBounded() throws {
         let directory = try temp(), engine = receiver(directory, size: 2)
-        engine.consume([65, 24, 1]); engine.consume([UInt8](repeating: 65, count: 1024 * 1024 + 1))
+        var diagnostics: [ZTransferDiagnostic] = []
+        engine.onDiagnostic = { diagnostics.append($0) }
+        engine.consume([65, 24, 1]); engine.consume([UInt8](repeating: 65, count: ZModemTransfer.recoveryByteLimit + 1))
         XCTAssertTrue(engine.hasFailed)
+        XCTAssertEqual(diagnostics.last?.firstErrorCode, "invalidEscape")
+        XCTAssertEqual(diagnostics.last?.failureCode, "recovery-byte-limit")
+        XCTAssertGreaterThan(diagnostics.last?.discardedBytes ?? 0, Int64(ZModemTransfer.recoveryByteLimit))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
         let other = receiver(try temp(), size: 2)
         other.consume([UInt8](repeating: 17, count: 140_000))
         XCTAssertTrue(other.hasFailed)
+    }
+    func testRecoveryDrainsMoreThanOneMiBAndPreservesOriginalCauseAfterSuccess() throws {
+        let directory = try temp(), engine = receiver(directory, size: 4)
+        var diagnostics: [ZTransferDiagnostic] = [], terminal: [UInt8] = []
+        engine.onDiagnostic = { diagnostics.append($0) }; engine.onTerminal = { terminal += $0 }
+        engine.consume(ZCodec.packet([65, 66], end: .stream, format: .binary32))
+        var corrupt = ZCodec.packet([67, 68], end: .end, format: .binary32); corrupt[0] ^= 1
+        engine.consume(corrupt)
+        engine.consume([UInt8](repeating: 65, count: 2 * 1024 * 1024))
+        XCTAssertFalse(engine.hasFailed)
+        engine.consume(ZCodec.header(ZHeader(.data, position: 2, format: .binary32)) +
+            ZCodec.packet([67, 68], end: .end, format: .binary32))
+        finish(engine, size: 4)
+        XCTAssertFalse(engine.isBusy); XCTAssertTrue(terminal.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("data.bin")), Data([65, 66, 67, 68]))
+        XCTAssertEqual(diagnostics.last?.firstErrorCode, "crcMismatch")
+        XCTAssertNil(diagnostics.last?.failureCode)
+        XCTAssertGreaterThan(diagnostics.last?.discardedBytes ?? 0, 2 * 1024 * 1024)
+    }
+    func testRecoveryRequestDoesNotResetDiscardBudget() throws {
+        let engine = receiver(try temp(), size: 2), now = Date()
+        var final: ZTransferDiagnostic?
+        engine.onDiagnostic = { final = $0 }
+        engine.consume([65, 24, 1])
+        engine.consume([UInt8](repeating: 65, count: 8 * 1024 * 1024))
+        engine.tick(now: now.addingTimeInterval(6))
+        engine.consume([UInt8](repeating: 65, count: 8 * 1024 * 1024))
+        XCTAssertTrue(engine.hasFailed)
+        XCTAssertEqual(final?.retry, 2); XCTAssertEqual(final?.failureCode, "recovery-byte-limit")
+    }
+    func testReceiverAdvertisesSegmentedStreamingWithCRC32AndControlEscaping() throws {
+        let engine = ZModemTransfer(); var wire: [UInt8] = []
+        engine.onWire = { wire = $0 }; engine.consume(ZCodec.header(ZHeader(.rqinit)))
+        guard case let .value(header, _) = ZCodec.parseHeader(wire) else { return XCTFail("missing invitation") }
+        XCTAssertEqual(header.type, ZFrame.rinit.rawValue)
+        XCTAssertEqual(Int(header.bytes[0]) | Int(header.bytes[1]) << 8, 32 * 1024)
+        XCTAssertEqual(header.bytes[3], 0x63)
+    }
+    func testSynchronizationPacketRequiresAckBeforeEOFIncludingEmptyFile() throws {
+        for size in [0, 1, 1024] {
+            let file = try temp().appendingPathComponent("small.bin")
+            try Data(repeating: 65, count: size).write(to: file)
+            let engine = ZModemTransfer(); var writes: [[UInt8]] = []
+            engine.onWire = { writes.append($0) }
+            try engine.prepareUpload([UploadFile(url: file)])
+            engine.consume(ZCodec.header(ZHeader(.rinit, position: 0x23000000)))
+            writes = []; engine.consume(ZCodec.header(ZHeader(.rpos)))
+            XCTAssertEqual(writes.count, 1)
+            guard case let .value(header, used) = ZCodec.parseHeader(writes[0]),
+                  case let .value(bytes, end, packetUsed) = ZCodec.parsePacketDetailed(Array(writes[0].dropFirst(used)), format: header.format)
+            else { return XCTFail("invalid synchronization segment") }
+            XCTAssertEqual(header.type, ZFrame.data.rawValue); XCTAssertEqual(bytes.count, size)
+            XCTAssertEqual(end, .ackEnd); XCTAssertEqual(used + packetUsed, writes[0].count)
+            engine.consume(ZCodec.header(ZHeader(.ack, position: UInt32(size))))
+            guard case let .value(eof, _) = ZCodec.parseHeader(try XCTUnwrap(writes.last)) else { return XCTFail("missing EOF") }
+            XCTAssertEqual(eof.type, ZFrame.eof.rawValue); XCTAssertEqual(eof.position, UInt32(size))
+            XCTAssertFalse(engine.hasFailed)
+        }
+    }
+    func testDuplicateRewindsAreCoalescedWithoutExtendingSynchronizationDeadline() throws {
+        let file = try temp().appendingPathComponent("rewind.bin")
+        try Data(repeating: 65, count: 200_000).write(to: file)
+        let engine = ZModemTransfer(); var writes: [[UInt8]] = [], retries = 0
+        var final: ZTransferDiagnostic?
+        engine.onWire = { writes.append($0) }; engine.onDiagnostic = { final = $0 }
+        engine.onEvent = { if case .retry = $0 { retries += 1 } }
+        try engine.prepareUpload([UploadFile(url: file)])
+        engine.consume(ZCodec.header(ZHeader(.rinit)))
+        engine.consume(ZCodec.header(ZHeader(.rpos)))
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 1024)))
+        writes = []; engine.consume(ZCodec.header(ZHeader(.rpos, position: 4096)))
+        let now = Date()
+        for _ in 0..<20 { engine.consume(ZCodec.header(ZHeader(.rpos, position: 4096))) }
+        XCTAssertEqual(writes.count, 1); XCTAssertEqual(retries, 1)
+        for seconds in [6, 12, 18] {
+            engine.consume(ZCodec.header(ZHeader(.rpos, position: 4096)))
+            engine.tick(now: now.addingTimeInterval(Double(seconds)))
+        }
+        XCTAssertTrue(engine.hasFailed)
+        XCTAssertEqual(retries, 3); XCTAssertEqual(final?.firstErrorCode, "peer-rpos")
+        XCTAssertEqual(final?.failureCode, "retry-limit")
+    }
+    func testRewindInFinalSegmentWaitsForAckBeforeResendingEOF() throws {
+        let file = try temp().appendingPathComponent("last.bin")
+        try Data(repeating: 65, count: 2500).write(to: file)
+        let engine = ZModemTransfer(); var writes: [[UInt8]] = []
+        engine.onWire = { writes.append($0) }
+        try engine.prepareUpload([UploadFile(url: file)])
+        engine.consume(ZCodec.header(ZHeader(.rinit)))
+        engine.consume(ZCodec.header(ZHeader(.rpos)))
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 1024)))
+        writes = []; engine.consume(ZCodec.header(ZHeader(.rpos, position: 2400)))
+        guard case let .value(header, used) = ZCodec.parseHeader(writes[0]),
+              case let .value(bytes, end, packetUsed) = ZCodec.parsePacketDetailed(Array(writes[0].dropFirst(used)), format: header.format)
+        else { return XCTFail("invalid final synchronization segment") }
+        XCTAssertEqual(header.position, 2400); XCTAssertEqual(bytes.count, 100)
+        XCTAssertEqual(end, .ackEnd); XCTAssertEqual(used + packetUsed, writes[0].count)
+        engine.consume(ZCodec.header(ZHeader(.rpos, position: 2400))); XCTAssertEqual(writes.count, 1)
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 2500)))
+        guard case let .value(eof, _) = ZCodec.parseHeader(try XCTUnwrap(writes.last)) else { return XCTFail("missing EOF") }
+        XCTAssertEqual(eof.type, ZFrame.eof.rawValue); XCTAssertEqual(eof.position, 2500)
     }
     func testCancelDuringRecoveryAndZCommandAreStillRejected() throws {
         for terminalBytes in [[UInt8](repeating: 24, count: 5), ZCodec.header(ZHeader(.command))] {
@@ -191,13 +298,17 @@ final class TransferRecoveryTests: XCTestCase {
         try engine.prepareUpload([UploadFile(url: file)])
         engine.consume(ZCodec.header(ZHeader(.rinit, position: 0x23000000)))
         engine.consume(ZCodec.header(ZHeader(.rpos)))
-        XCTAssertEqual(confirmed, 0); XCTAssertEqual(queued, 65_536)
-        engine.consume(ZCodec.header(ZHeader(.ack, position: 65_536)))
-        XCTAssertEqual(confirmed, 65_536); XCTAssertEqual(queued, 131_072)
+        XCTAssertEqual(confirmed, 0); XCTAssertEqual(queued, 1024)
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 1024)))
+        XCTAssertEqual(confirmed, 1024); XCTAssertEqual(queued, 66_560)
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 66_560)))
+        XCTAssertEqual(confirmed, 66_560); XCTAssertEqual(queued, 132_096)
         engine.consume(ZCodec.header(ZHeader(.rpos, position: 70_000)))
-        XCTAssertFalse(engine.hasFailed); XCTAssertEqual(confirmed, 70_000); XCTAssertEqual(queued, 135_536)
+        XCTAssertFalse(engine.hasFailed); XCTAssertEqual(confirmed, 70_000); XCTAssertEqual(queued, 71_024)
         engine.consume(ZCodec.header(ZHeader(.ack, position: 65_536))) // delayed duplicate
         XCTAssertFalse(engine.hasFailed)
+        engine.consume(ZCodec.header(ZHeader(.ack, position: 71_024)))
+        XCTAssertEqual(confirmed, 71_024); XCTAssertEqual(queued, 136_560)
     }
     func testInitialResumeAndFutureOffsetsAreRejected() throws {
         let file = try temp().appendingPathComponent("data.bin")
@@ -219,7 +330,9 @@ final class TransferRecoveryTests: XCTestCase {
         try engine.prepareUpload([UploadFile(url: file)])
         engine.consume(ZCodec.header(ZHeader(.rinit, position: 0x23000800)))
         writes = []; engine.consume(ZCodec.header(ZHeader(.rpos)))
-        XCTAssertEqual(writes.count, 1); XCTAssertEqual(queued, 2048)
+        XCTAssertEqual(writes.count, 1); XCTAssertEqual(queued, 1024)
+        writes = []; engine.consume(ZCodec.header(ZHeader(.ack, position: 1024)))
+        XCTAssertEqual(writes.count, 1); XCTAssertEqual(queued, 3072)
         XCTAssertLessThan(writes[0].count, 2 * 2048 + 100)
     }
     func testPairRecoversCorruptionAtNonzeroOffsetAndContinuesNextBatch() throws {
@@ -236,14 +349,15 @@ final class TransferRecoveryTests: XCTestCase {
         var queue: [(Bool, [UInt8])] = [], flipped = false, sends = 0, receives = 0, retries = 0
         sender.onWire = { wire in
             var wire = wire
-            if corrupt, !flipped, wire.count > 10_000,
+            if corrupt, !flipped,
                case let .value(header, used) = ZCodec.parseHeader(wire), header.type == ZFrame.data.rawValue {
-                var index = used
+                var index = used, verifiedPackets = 0
                 for _ in 0..<2 {
-                    if case let .value(_, _, size) = ZCodec.parsePacketDetailed(Array(wire[index...]), format: header.format) { index += size }
+                    guard case let .value(_, _, size) = ZCodec.parsePacketDetailed(Array(wire[index...]), format: header.format) else { break }
+                    index += size; verifiedPackets += 1
                 }
                 // Pick a known unescaped printable payload byte after a verified prefix.
-                if let change = (index..<min(index + 500, wire.count)).first(where: { wire[$0] == 65 }) {
+                if verifiedPackets == 2, let change = (index..<min(index + 500, wire.count)).first(where: { wire[$0] == 65 }) {
                     wire[change] = 66; flipped = true
                 }
             }

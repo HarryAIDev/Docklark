@@ -7,8 +7,9 @@ import Glibc
 #endif
 
 public enum TransferLimits {
-    public static let fileBytes: Int64 = 512 * 1024 * 1024
-    public static let batchBytes: Int64 = 2 * 1024 * 1024 * 1024
+    // ZMODEM positions are unsigned 32-bit values, including ZEOF.
+    public static let fileBytes = Int64(UInt32.max)
+    public static let batchBytes: Int64 = 10 * 1024 * 1024 * 1024
     public static let fileCount = 256
     public static let packetBytes = 64 * 1024
 }
@@ -46,7 +47,7 @@ public final class UploadFile {
         let fd = xs_open_read(url.path, &length)
         guard fd >= 0 else { throw fileError(L10n.text("transfer_files.unable_to_open_upload_file_folders_and_symbolic_links")) }
         guard length <= TransferLimits.fileBytes else {
-            close(fd); throw ConfigurationError(L10n.text("transfer_files.the_current_per_file_limit_is_512_mib_split"))
+            close(fd); throw ConfigurationError(L10n.text("transfer_files.zmodem_file_size_limit"))
         }
         size = length; handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
@@ -75,9 +76,10 @@ public final class DownloadFile {
     private var committed = false
     public init(directory: URL, name: String, size: Int64) throws {
         try SafeTransferName.validate(name)
-        guard directory.isFileURL, size >= 0, size <= TransferLimits.fileBytes else {
-            throw ConfigurationError(L10n.text("transfer_files.invalid_download_folder_or_file_size_current_per_file"))
+        guard directory.isFileURL, size >= 0 else {
+            throw ConfigurationError(L10n.text("transfer_files.invalid_download_folder_or_file_size"))
         }
+        guard size <= TransferLimits.fileBytes else { throw ConfigurationError(L10n.text("transfer_files.zmodem_file_size_limit")) }
         self.directory = directory; self.name = name; expectedSize = size
         temporary = ".xshell-\(UUID().uuidString).part"
         directoryFD = xs_open_directory(directory.path)

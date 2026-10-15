@@ -48,7 +48,7 @@ final class InterruptRoutingRegressionTests: XCTestCase {
     private func event(_ type: NSEvent.EventType = .keyDown, flags: NSEvent.ModifierFlags = .control,
                        repeating: Bool = false) -> NSEvent {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
-            context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: repeating, keyCode: 8)!
+            context: nil, characters: flags.contains(.command) ? "c" : "\u{03}", charactersIgnoringModifiers: "c", isARepeat: repeating, keyCode: 8)!
     }
     private func workspace(_ directory: URL) -> SessionWindowController {
         _ = NSApplication.shared
@@ -147,6 +147,100 @@ final class InterruptRoutingRegressionTests: XCTestCase {
         XCTAssertFalse(session.forwardInterrupt(origin: .composer) { emitted = true })
         XCTAssertFalse(session.forwardInterrupt(origin: .terminal) { emitted = true })
         XCTAssertFalse(emitted); XCTAssertFalse(session.isRunning)
+    }
+    func testCommandCCopiesSelectionAndExplicitCopyNeverInterrupts() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = workspace(directory)
+        let clipboard = NSPasteboard.general
+        let saved = (clipboard.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        }
+        defer {
+            clipboard.clearContents()
+            clipboard.writeObjects(saved.map { values in
+                let item = NSPasteboardItem(); for (type, data) in values { item.setData(data, forType: type) }; return item
+            })
+            workspace.window?.close(); try? FileManager.default.removeItem(at: directory)
+        }
+        let terminal = try XCTUnwrap(workspace.selected?.terminal), sink = InterruptSink()
+        terminal.terminalDelegate = sink; terminal.feed(text: "copy-this-selection")
+        let window = try XCTUnwrap(workspace.window as? DocklarkWindow); window.makeFirstResponder(terminal)
+        terminal.selectAll()
+        XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        XCTAssertTrue(clipboard.string(forType: .string)?.contains("copy-this-selection") == true)
+        XCTAssertTrue(sink.bytes.isEmpty)
+        terminal.selectNone(); let count = clipboard.changeCount
+        terminal.copy(terminal) // Edit menu/right-click Copy stays Copy, even without selection.
+        XCTAssertTrue(sink.bytes.isEmpty); XCTAssertEqual(clipboard.changeCount, count)
+    }
+    func testCommandCWithoutSelectionDiscardsPreeditAndDispatchesOncePerPress() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = workspace(directory)
+        defer { workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
+        let terminal = try XCTUnwrap(workspace.selected?.terminal), sink = InterruptSink()
+        terminal.terminalDelegate = sink
+        let window = try XCTUnwrap(workspace.window as? DocklarkWindow); window.makeFirstResponder(terminal)
+        terminal.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let press = event(flags: .command), clipboard = NSPasteboard.general.changeCount
+        XCTAssertTrue(window.routeShortcut(press, isKeyWindow: true))
+        XCTAssertTrue(window.routeShortcut(press, isKeyWindow: true)) // Same event offered by another AppKit route.
+        XCTAssertTrue(window.routeShortcut(event(flags: .command, repeating: true), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, [3]); XCTAssertFalse(terminal.hasMarkedText())
+        XCTAssertEqual(NSPasteboard.general.changeCount, clipboard)
+        XCTAssertTrue(window.routeKeyRelease(event(.keyUp, flags: .command), isKeyWindow: true))
+        XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, [3, 3])
+    }
+    func testCommandCUsesControlModifiersForKittyPressAndReleaseAndRejectsStaleRelease() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = workspace(directory)
+        defer { workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
+        let terminal = try XCTUnwrap(workspace.selected?.terminal), sink = InterruptSink()
+        terminal.terminalDelegate = sink; terminal.feed(text: "\u{1b}[>3u")
+        var generation = UUID(); terminal.inputTargetToken = { generation }
+        let window = try XCTUnwrap(workspace.window as? DocklarkWindow); window.makeFirstResponder(terminal)
+        XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        XCTAssertTrue(window.routeKeyRelease(event(.keyUp, flags: .command), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("\u{1b}[99;5u\u{1b}[99;5:3u".utf8))
+        XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        let before = sink.bytes; generation = UUID()
+        XCTAssertTrue(window.routeKeyRelease(event(.keyUp, flags: .command), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, before)
+        let editor = NSTextView(frame: .zero); terminal.addSubview(editor); window.makeFirstResponder(editor)
+        XCTAssertFalse(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, before)
+    }
+    func testCommandCReleaseDoesNotReachNewlySelectedTerminal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = workspace(directory)
+        defer { workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
+        let terminal = try XCTUnwrap(workspace.selected?.terminal), sink = InterruptSink(), otherSink = InterruptSink()
+        terminal.terminalDelegate = sink; terminal.feed(text: "\u{1b}[>3u")
+        let window = try XCTUnwrap(workspace.window as? DocklarkWindow); window.makeFirstResponder(terminal)
+        XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+        workspace.open(ConnectionProfile(name: "second", host: "example.invalid", username: "offline"), startImmediately: false)
+        let other = try XCTUnwrap(workspace.selected?.terminal); other.terminalDelegate = otherSink
+        window.makeFirstResponder(other)
+        XCTAssertTrue(window.routeKeyRelease(event(.keyUp, flags: .command), isKeyWindow: true))
+        XCTAssertTrue(otherSink.bytes.isEmpty)
+    }
+    func testApplicationDeliversOwnedCommandCReleasesBeforeAppKitAndAllowsNextPress() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = workspace(directory)
+        defer { workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
+        let terminal = try XCTUnwrap(workspace.selected?.terminal), sink = InterruptSink()
+        terminal.terminalDelegate = sink; terminal.feed(text: "\u{1b}[>3u")
+        let window = try XCTUnwrap(workspace.window as? DocklarkWindow); window.makeFirstResponder(terminal)
+        let release = event(.keyUp, flags: .command)
+        XCTAssertFalse(DocklarkApplication.routeTerminalInterruptRelease(release, window: window, isKeyWindow: true))
+        for _ in 0..<2 {
+            XCTAssertTrue(window.routeShortcut(event(flags: .command), isKeyWindow: true))
+            XCTAssertFalse(DocklarkApplication.routeTerminalInterruptRelease(release, window: window, isKeyWindow: false))
+            XCTAssertTrue(DocklarkApplication.routeTerminalInterruptRelease(release, window: window, isKeyWindow: true))
+            XCTAssertFalse(window.hasInterruptPress(8))
+            XCTAssertFalse(window.routeKeyRelease(release, isKeyWindow: true))
+        }
+        XCTAssertEqual(sink.bytes, Array(String(repeating: "\u{1b}[99;5u\u{1b}[99;5:3u", count: 2).utf8))
     }
     func testControlCStopsRealLocalPTYForegroundJobAndShellRemainsUsable() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

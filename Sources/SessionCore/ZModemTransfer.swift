@@ -40,11 +40,16 @@ public final class ZModemTransfer {
     private var offset: Int64 = 0
     private var expectedAck: Int64 = 0
     private var acknowledged: Int64 = 0
+    /// A ZRPOS starts a short acknowledged segment before normal streaming resumes.
+    private var uploadSyncOffset: Int64?
     private var windowBytes = 64 * 1024
     private var recovering = false
     private var recoveryPending = false
     private var recoveryDiscarded = 0
     private var recoveryCANs = 0
+    private var batchDiscarded: Int64 = 0
+    private var firstErrorCode: String?
+    private var failureCode: String?
     private var retries = 0
     private var batchRetries = 0
     private var retryAt = Date.distantPast
@@ -53,7 +58,8 @@ public final class ZModemTransfer {
     private var lastStage: ZTransferStage?
     private static let retryLimit = 3
     private static let batchRetryLimit = 12
-    private static let recoveryByteLimit = 1024 * 1024
+    static let recoveryByteLimit = 16 * 1024 * 1024
+    static let receiveWindowBytes = 32 * 1024
     private static let retryInterval: TimeInterval = 5
     private var sink: DownloadFile?
     private var offered: ZOffer?
@@ -110,10 +116,11 @@ public final class ZModemTransfer {
         send(.skip); processBuffered()
     }
     public func cancel(reason: String = L10n.text("z_modem_transfer.transfer_canceled_by_user_this_session_will_disconnect_other")) {
-        fail(reason)
+        fail(reason, code: "user-cancelled")
     }
     public func connectionClosed() {
         sink?.cancel(); sink = nil; sources = []; buffer = []; payload = nil
+        uploadSyncOffset = nil
         phase = .failed
     }
     public func tick(now: Date = Date()) {
@@ -125,6 +132,14 @@ public final class ZModemTransfer {
             return
         }
         guard phase != .failed else { return }
+        if let start = uploadSyncOffset, phase == .sendAck, now.timeIntervalSince(retryAt) >= Self.retryInterval {
+            let reason = L10n.text("z_modem_transfer.upload_sync_ack_timeout")
+            guard registerRetry(reason, code: "upload-sync-timeout") else { return }
+            retryAt = now; offset = start
+            onEvent?(.retry(reason: reason, offset: start, attempt: retries))
+            sendWindow(synchronizing: true)
+            return
+        }
         if recoveryPending, now.timeIntervalSince(retryAt) >= Self.retryInterval {
             requestRecovery(L10n.text("z_modem_transfer.timed_out_waiting_for_retransmission"), code: "retry-timeout", now: now)
             return
@@ -141,7 +156,7 @@ public final class ZModemTransfer {
         } else if awaitingDecision, now.timeIntervalSince(pendingSince) > 120 {
             fail(L10n.text("z_modem_transfer.file_or_download_folder_selection_timed_out_reconnect_and"))
         } else if !awaitingDecision, now.timeIntervalSince(progressAt) > 45 {
-            fail(L10n.text("z_modem_transfer.zmodem_communication_timed_out_the_transfer_was_stopped_reconnect"))
+            fail(L10n.text("z_modem_transfer.zmodem_communication_timed_out_the_transfer_was_stopped_reconnect"), code: "protocol-timeout")
         }
     }
     public func consume(_ input: [UInt8]) {
@@ -160,9 +175,11 @@ public final class ZModemTransfer {
         }
     }
     private func validateSources(_ files: [UploadFile]) throws {
-        guard !files.isEmpty, files.count <= TransferLimits.fileCount,
-              files.reduce(Int64(0), { $0 + $1.size }) <= TransferLimits.batchBytes else {
-            throw ConfigurationError(L10n.text("z_modem_transfer.each_batch_must_contain_1_256_regular_files_totaling"))
+        guard !files.isEmpty, files.count <= TransferLimits.fileCount else {
+            throw ConfigurationError(L10n.text("z_modem_transfer.batch_file_count_limit"))
+        }
+        guard files.reduce(Int64(0), { $0 + $1.size }) <= TransferLimits.batchBytes else {
+            throw ConfigurationError(L10n.text("z_modem_transfer.batch_size_limit"))
         }
     }
     private func processBuffered() {
@@ -231,10 +248,9 @@ public final class ZModemTransfer {
                 switch ZCodec.parsePacketDetailed(buffer, format: format) {
                 case .incomplete: return
                 case let .invalid(error):
-                    diagnose(error.rawValue)
                     // Size violations and cancellation are not made harmless by retrying.
                     guard packetKind == .data, error != .packetTooLarge, error != .cancelled else {
-                        fail(L10n.text("z_modem_transfer.zmodem_the_transfer_was_stopped", "\(error.message)")); return
+                        fail(L10n.text("z_modem_transfer.zmodem_the_transfer_was_stopped", "\(error.message)"), code: error.rawValue); return
                     }
                     requestRecovery(error.message, code: error.rawValue)
                     continue
@@ -263,7 +279,7 @@ public final class ZModemTransfer {
                     requestRecovery(L10n.text("z_modem_transfer.header_checksum_mismatch"), code: "invalid-header")
                     continue
                 }
-                diagnose("invalid-header"); fail(L10n.text("z_modem_transfer.zmodem_header_checksum_mismatch")); return
+                fail(L10n.text("z_modem_transfer.zmodem_header_checksum_mismatch"), code: "invalid-header"); return
             case let .value(header, used):
                 buffer.removeFirst(used); ignoredBytes = 0; format = header.format
                 handleHeader(header)
@@ -299,7 +315,7 @@ public final class ZModemTransfer {
                     self.sink = nil; offered = nil; completedCount += 1
                     clearRecovery(); progressAt = Date()
                     onEvent?(.saved(saved.lastPathComponent)); sendRInit()
-                } catch { fail(error.localizedDescription) }
+                } catch { fail(error.localizedDescription, code: "download-finalize") }
             case .fin:
                 guard sink == nil, offered == nil else { fail(L10n.text("z_modem_transfer.the_remote_host_ended_the_session_before_the_file")); return }
                 phase = .waitOO; finishStarted = Date(); finishReplies = 0
@@ -333,21 +349,29 @@ public final class ZModemTransfer {
             guard requested <= offset, phase != .sendOffer || requested == 0 else {
                 fail(L10n.text("z_modem_transfer.the_remote_host_requested_a_file_position_that_has")); return
             }
+            // Old ZRPOS replies can still be in flight while our first recovery
+            // segment awaits ACK. Coalesce them without refreshing the deadline.
+            if phase == .sendAck, uploadSyncOffset == requested { return }
             if phase != .sendOffer {
                 guard registerRetry(L10n.text("z_modem_transfer.the_remote_host_requested_retransmission"), code: "peer-rpos") else { return }
                 onEvent?(.retry(reason: L10n.text("z_modem_transfer.the_remote_host_requested_retransmission"), offset: requested, attempt: retries))
             }
-            offset = requested; acknowledged = requested
+            offset = requested; acknowledged = requested; uploadSyncOffset = requested; retryAt = Date()
             progressAt = Date()
             onEvent?(.progress(name: sources[fileIndex].name, bytes: acknowledged, total: sources[fileIndex].size))
-            sendWindow()
+            sendWindow(synchronizing: true)
         case .ack:
+            // Match first, including the ACK at zero for an empty sync segment.
+            if phase == .sendAck, Int64(h.position) == expectedAck {
+                uploadSyncOffset = nil
+                acknowledged = expectedAck; progressAt = Date(); retries = 0
+                onEvent?(.progress(name: sources[fileIndex].name, bytes: acknowledged, total: sources[fileIndex].size))
+                if offset == sources[fileIndex].size { sendEOF() } else { sendWindow() }
+                return
+            }
             // An already acknowledged window can be repeated/delayed by a peer.
             if [.sendAck, .sendEOF].contains(phase), Int64(h.position) <= acknowledged { return }
-            guard phase == .sendAck, Int64(h.position) == expectedAck else { fail(L10n.text("z_modem_transfer.upload_acknowledgment_offset_mismatch")); return }
-            acknowledged = expectedAck; progressAt = Date(); retries = 0
-            onEvent?(.progress(name: sources[fileIndex].name, bytes: acknowledged, total: sources[fileIndex].size))
-            sendWindow()
+            fail(L10n.text("z_modem_transfer.upload_acknowledgment_offset_mismatch"), code: "upload-ack-offset")
         case .skip:
             guard phase == .sendOffer else { fail(L10n.text("z_modem_transfer.the_remote_host_skipped_a_file_during_transfer")); return }
             skippedCount += 1; sendNextFile()
@@ -371,22 +395,28 @@ public final class ZModemTransfer {
             let details = bytes.dropFirst(zero + 1).prefix(while: { $0 != 0 })
             let fields = String(decoding: details, as: UTF8.self).split(separator: " ")
             guard let first = fields.first, first.allSatisfy({ $0 >= "0" && $0 <= "9" }),
-                  let size = Int64(first), size >= 0, size <= TransferLimits.fileBytes else {
-                fail(L10n.text("z_modem_transfer.the_remote_file_size_is_invalid_or_exceeds_512")); return
+                  let size = Int64(first), size >= 0 else {
+                fail(L10n.text("z_modem_transfer.invalid_remote_file_size"), code: "invalid-file-size"); return
+            }
+            guard size <= TransferLimits.fileBytes else {
+                fail(L10n.text("transfer_files.zmodem_file_size_limit"), code: "file-size-limit"); return
             }
             do { try SafeTransferName.validate(name) } catch { fail(error.localizedDescription); return }
             let next = ZOffer(name: name, size: size)
             if offered == next { return } // Retransmitted offer while a chooser is open.
             guard offered == nil else { fail(L10n.text("z_modem_transfer.the_remote_host_changed_file_information_while_awaiting_confirmation")); return }
             offerCount += 1; totalBatchBytes += size
-            guard offerCount <= TransferLimits.fileCount, totalBatchBytes <= TransferLimits.batchBytes else {
-                fail(L10n.text("z_modem_transfer.the_batch_exceeds_the_file_count_or_total_size")); return
+            guard offerCount <= TransferLimits.fileCount else {
+                fail(L10n.text("z_modem_transfer.batch_file_count_limit"), code: "file-count-limit"); return
+            }
+            guard totalBatchBytes <= TransferLimits.batchBytes else {
+                fail(L10n.text("z_modem_transfer.batch_size_limit"), code: "batch-size-limit"); return
             }
             offered = next; awaitingDecision = true; pendingSince = Date()
             onEvent?(.offer(next))
         case .data:
             guard let sink else { fail(L10n.text("z_modem_transfer.file_data_arrived_without_user_approval")); return }
-            do { try sink.write(bytes) } catch { fail(error.localizedDescription); return }
+            do { try sink.write(bytes) } catch { fail(error.localizedDescription, code: "download-write"); return }
             if !bytes.isEmpty || sink.expectedSize == 0 { clearRecovery(); progressAt = Date() }
             if !recoveryPending { stage(.transferring) }
             onEvent?(.progress(name: sink.name, bytes: sink.received, total: sink.expectedSize))
@@ -395,7 +425,7 @@ public final class ZModemTransfer {
     }
     private func sendNextFile() {
         if phase == .sendEOF { completedCount += 1 }
-        fileIndex += 1; headerRetries = 0; retries = 0; progressAt = Date()
+        fileIndex += 1; headerRetries = 0; retries = 0; uploadSyncOffset = nil; progressAt = Date()
         if fileIndex >= sources.count { phase = .sendFinish; stage(.finishing); send(.fin); return }
         offset = 0; acknowledged = 0; expectedAck = 0; phase = .sendOffer
         onEvent?(.fileStarted(name: sources[fileIndex].name, size: sources[fileIndex].size))
@@ -410,13 +440,17 @@ public final class ZModemTransfer {
         let info = "\(file.name)\0\(file.size) 0 100600 0 \(sources.count - fileIndex) \(remaining)\0"
         onWire?(ZCodec.header(h) + ZCodec.packet(Array(info.utf8), end: .ackEnd, format: peerFormat))
     }
-    private func sendWindow() {
+    private func sendEOF() {
+        phase = .sendEOF; stage(.confirmingFile)
+        send(.eof, position: UInt32(offset))
+    }
+    private func sendWindow(synchronizing: Bool = false) {
         guard sources.indices.contains(fileIndex) else { fail(L10n.text("z_modem_transfer.invalid_upload_queue_completion_state")); return }
         let file = sources[fileIndex]
         do {
             // One bounded disk read and one FIFO write per window, rather than 64
             // seek/read/write callbacks. Keep 1 KiB subpackets for legacy lrz peers.
-            let data = try file.read(at: offset, count: windowBytes)
+            let data = try file.read(at: offset, count: synchronizing ? min(1024, windowBytes) : windowBytes)
             var wire = ZCodec.header(ZHeader(.data, position: UInt32(offset), format: peerFormat))
             wire.reserveCapacity(data.count * 2 + 2048)
             for start in stride(from: 0, to: max(1, data.count), by: 1024) {
@@ -424,18 +458,18 @@ public final class ZModemTransfer {
                 let bytes = Array(data[start..<stop])
                 offset += Int64(bytes.count)
                 let last = offset == file.size
-                let end: ZEnd = last ? .end : (stop == data.count ? .ackEnd : .stream)
+                let end: ZEnd = synchronizing ? .ackEnd : (last ? .end : (stop == data.count ? .ackEnd : .stream))
                 wire += ZCodec.packet(bytes, end: end, format: peerFormat)
             }
             expectedAck = offset
-            phase = offset == file.size ? .sendEOF : .sendAck
+            phase = !synchronizing && offset == file.size ? .sendEOF : .sendAck
             if phase == .sendEOF { wire += ZCodec.header(ZHeader(.eof, position: UInt32(offset))) }
             stage(.transferring)
             onWire?(wire)
             guard phase != .failed else { return }
             onEvent?(.sending(name: file.name, bytes: offset, total: file.size))
             if phase == .sendEOF { stage(.confirmingFile) }
-        } catch { fail(error.localizedDescription) }
+        } catch { fail(error.localizedDescription, code: "upload-read") }
     }
     private func configurePeer(_ h: ZHeader) {
         peerFormat = (h.bytes[3] & 0x20 != 0) ? .binary32 : .binary16
@@ -444,6 +478,7 @@ public final class ZModemTransfer {
     }
     private func startBatch(upload: Bool) {
         batchStarted = ProcessInfo.processInfo.systemUptime; batchRetries = 0
+        batchDiscarded = 0; firstErrorCode = nil; failureCode = nil; uploadSyncOffset = nil
         progressAt = Date(); lastStage = nil; clearRecovery()
         onEvent?(.started(upload: upload)); diagnose("started")
     }
@@ -455,16 +490,19 @@ public final class ZModemTransfer {
         onDiagnostic?(ZTransferDiagnostic(code: code, phase: String(describing: phase),
             format: phase == .receiving ? format : peerFormat,
             offset: sink?.received ?? acknowledged, bufferedBytes: buffer.count,
-            retry: batchRetries, elapsed: max(0, ProcessInfo.processInfo.systemUptime - batchStarted)))
+            retry: batchRetries, elapsed: max(0, ProcessInfo.processInfo.systemUptime - batchStarted),
+            firstErrorCode: firstErrorCode, failureCode: failureCode, discardedBytes: batchDiscarded,
+            recoveryDiscardedBytes: recoveryDiscarded))
     }
     private func clearRecovery() {
         recovering = false; recoveryPending = false; recoveryDiscarded = 0; recoveryCANs = 0; retries = 0
     }
     private func registerRetry(_ reason: String, code: String) -> Bool {
         retries += 1; batchRetries += 1
+        if firstErrorCode == nil { firstErrorCode = code }
         diagnose(code)
         guard retries <= Self.retryLimit, batchRetries <= Self.batchRetryLimit else {
-            fail(L10n.text("z_modem_transfer.zmodem_retry_limit_reached_last_valid_position_byte_the", "\(reason)", "\(sink?.received ?? acknowledged)"))
+            fail(L10n.text("z_modem_transfer.zmodem_retry_limit_reached_last_valid_position_byte_the", "\(reason)", "\(sink?.received ?? acknowledged)"), code: "retry-limit")
             return false
         }
         return true
@@ -505,9 +543,9 @@ public final class ZModemTransfer {
                 }
                 // Stale frames are discarded under the same cap, not counted as a
                 // fresh error for each old subpacket still in flight.
-                recoveryDiscarded += used
+                recoveryDiscarded += used; batchDiscarded += Int64(used)
                 if recoveryDiscarded > Self.recoveryByteLimit {
-                    fail(L10n.text("z_modem_transfer.zmodem_resynchronization_discarded_more_than_1_mib_of_data")); return false
+                    fail(L10n.text("z_modem_transfer.recovery_discard_limit"), code: "recovery-byte-limit"); return false
                 }
             }
         }
@@ -518,14 +556,17 @@ public final class ZModemTransfer {
             recoveryCANs = byte == 24 ? recoveryCANs + 1 : 0
             if recoveryCANs >= 5 { fail(L10n.text("z_modem_transfer.the_remote_host_canceled_the_zmodem_transfer")); return }
         }
-        recoveryDiscarded += count
+        recoveryDiscarded += count; batchDiscarded += Int64(count)
         if recoveryDiscarded > Self.recoveryByteLimit {
-            fail(L10n.text("z_modem_transfer.zmodem_resynchronization_discarded_more_than_1_mib_of_data")); return
+            fail(L10n.text("z_modem_transfer.recovery_discard_limit"), code: "recovery-byte-limit"); return
         }
         buffer.removeFirst(count)
     }
     private func send(_ type: ZFrame, position: UInt32 = 0) { onWire?(ZCodec.header(ZHeader(type, position: position))) }
-    private func sendRInit() { send(.rinit, position: 0x63000000) } // CANFDX|CANOVIO|CANFC32|ESCCTL
+    private func sendRInit() {
+        // CANFDX|CANOVIO|CANFC32|ESCCTL, with a nonzero 16-bit segment length.
+        send(.rinit, position: 0x63000000 | UInt32(Self.receiveWindowBytes))
+    }
     private func completeDownloadWithoutOO() {
         guard phase == .waitOO, sink == nil, offered == nil else { return }
         complete()
@@ -535,15 +576,17 @@ public final class ZModemTransfer {
         let files = completedCount, skipped = skippedCount
         phase = .idle; payload = nil; sink = nil; offered = nil; sources = []
         fileIndex = -1; offerCount = 0; totalBatchBytes = 0; completedCount = 0; skippedCount = 0
-        awaitingDecision = false; ignoredBytes = 0; clearRecovery(); lastStage = nil
+        awaitingDecision = false; ignoredBytes = 0; uploadSyncOffset = nil; clearRecovery(); lastStage = nil
         diagnose("completed")
         onEvent?(.completed(files: files, skipped: skipped))
     }
-    private func fail(_ message: String) {
+    private func fail(_ message: String, code: String = "protocol-error") {
         guard phase != .failed else { return }
+        if firstErrorCode == nil { firstErrorCode = code }
+        failureCode = code
         diagnose("failed")
         phase = .failed; payload = nil; buffer = []; sink?.cancel(); sink = nil; sources = []
-        clearRecovery()
+        clearRecovery(); uploadSyncOffset = nil
         onWire?(ZCodec.cancel)
         onEvent?(.failed(message))
     }

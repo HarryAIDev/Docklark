@@ -43,6 +43,10 @@ private final class TerminalFixture {
             windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
             isARepeat: false, keyCode: code)!
         if !window.routeShortcut(event, isKeyWindow: true) { session.terminal.keyDown(with: event) }
+        let release = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+            isARepeat: false, keyCode: code)!
+        _ = window.routeKeyRelease(release, isKeyWindow: true)
     }
     func local() async throws {
         session.startLocalShell(); try await wait { output.contains("DOCKLARK_READY>") }
@@ -142,17 +146,39 @@ final class TerminalLifecycleTests: XCTestCase {
         XCTAssertEqual(URL(fileURLWithPath: actual).resolvingSymlinksInPath(), subdirectory.resolvingSymlinksInPath())
         XCTAssertEqual(f.session.state, .local)
     }
-    func testRealLocalShellControlCCancelsInputAndRunningJob() async throws {
-        let f = try fixture(); try await f.local()
-        f.type("printf BAD > cancelled-command")
-        f.key("\u{03}", code: 8, flags: .control)
-        f.type("printf GOOD > first-result\r")
-        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("first-result").path) }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("cancelled-command").path))
-        f.type("sleep 30\r"); try await Task.sleep(for: .milliseconds(100))
-        f.key("\u{03}", code: 8, flags: .control); f.type("printf OK > after-interrupt\r")
-        try await f.wait { FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("after-interrupt").path) }
-        XCTAssertEqual(f.session.state, .local); XCTAssertTrue(f.session.canSendCommands); XCTAssertFalse(f.session.canUpload)
+    func testInterruptKeysCancelDraftAndForegroundJobsInLocalAndLoopbackSSH() async throws {
+        for remote in [false, true] {
+            let f = try fixture(); try await f.local()
+            if remote {
+                let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+                f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
+            }
+            for (name, flags) in [("control", NSEvent.ModifierFlags.control), ("command", .command)] {
+                let canceled = f.directory.appendingPathComponent("cancelled-\(name)")
+                let result = f.directory.appendingPathComponent("result-\(name)")
+                f.type("printf BAD > \(SessionBridge.shellQuote(canceled.path))")
+                f.key("c", code: 8, flags: flags)
+                f.type("printf GOOD > \(SessionBridge.shellQuote(result.path))\r")
+                try await f.wait { FileManager.default.fileExists(atPath: result.path) }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: canceled.path))
+                let log = f.directory.appendingPathComponent("stream.log")
+                let marker = "OBSERVED_STREAM_DATA_\(name)_\(remote)"
+                try "\(marker)\n".write(to: log, atomically: true, encoding: .utf8)
+                for (jobID, job) in ["sleep 30", "tail -f \(SessionBridge.shellQuote(log.path))"].enumerated() {
+                    let ready = f.directory.appendingPathComponent("ready-\(name)-\(jobID)")
+                    let resumed = f.directory.appendingPathComponent("resumed-\(name)-\(jobID)")
+                    f.type("printf READY > \(SessionBridge.shellQuote(ready.path)); \(job)\r")
+                    try await f.wait { FileManager.default.fileExists(atPath: ready.path) }
+                    if jobID == 1 { try await f.wait { f.output.contains(marker) } }
+                    else { try await Task.sleep(for: .milliseconds(100)) }
+                    f.key("c", code: 8, flags: flags)
+                    f.type("printf OK > \(SessionBridge.shellQuote(resumed.path))\r")
+                    try await f.wait { FileManager.default.fileExists(atPath: resumed.path) }
+                    XCTAssertEqual(f.session.state, remote ? .connected : .local)
+                    XCTAssertTrue(f.session.canSendCommands)
+                }
+            }
+        }
     }
     func testRealVimHomeEndInNormalAndInsertMode() async throws {
         for remote in [false, true] {
@@ -371,6 +397,7 @@ final class TerminalLifecycleTests: XCTestCase {
         f.session.approveTransferCancellation = { cancellationRequests += 1; return allowCancellation }
         let header = ZCodec.header(ZHeader(.rqinit)).map { String(format: "\\%03o", $0) }.joined()
         for attempt in 0..<2 {
+            let flags: NSEvent.ModifierFlags = attempt == 0 ? .control : .command
             f.type("stty raw -echo; printf '\(header)'; sleep 10\r")
             try await f.wait { f.session.isTransferring }
             XCTAssertFalse(f.session.canAcceptInput); XCTAssertFalse(f.session.canSendCommands)
@@ -378,7 +405,7 @@ final class TerminalLifecycleTests: XCTestCase {
             // Ctrl-C now uses the same confirmation as the transfer window. A
             // refusal must keep the batch and generation, with ordinary input blocked.
             allowCancellation = false
-            f.key("\u{03}", code: 8, flags: .control)
+            f.key("c", code: 8, flags: flags)
             XCTAssertEqual(cancellationRequests, attempt * 2 + 1)
             XCTAssertTrue(f.session.isTransferring)
             XCTAssertEqual(f.session.state, .connected)
@@ -387,7 +414,7 @@ final class TerminalLifecycleTests: XCTestCase {
             // Approval cancels through the key route itself; do not cancel twice
             // or expect the transfer to remain active after the accepted key.
             allowCancellation = true
-            f.key("\u{03}", code: 8, flags: .control)
+            f.key("c", code: 8, flags: flags)
             XCTAssertEqual(cancellationRequests, attempt * 2 + 2)
             try await f.wait { f.session.state == .local }
             XCTAssertFalse(f.session.isTransferring)

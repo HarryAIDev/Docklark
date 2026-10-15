@@ -44,6 +44,9 @@ final class TerminalInputTests: XCTestCase {
         XCTAssertTrue(window.routeShortcut(event, isKeyWindow: true))
         XCTAssertFalse(terminal.hasMarkedText())
         XCTAssertEqual(sink.bytes, [3])
+        let release = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: .control, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8)!
+        XCTAssertTrue(window.routeKeyRelease(release, isKeyWindow: true))
         XCTAssertFalse(window.routeShortcut(event, isKeyWindow: false)); XCTAssertEqual(sink.bytes, [3])
         let editor = NSTextView(frame: .zero); terminal.addSubview(editor); window.makeFirstResponder(editor)
         XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true)); XCTAssertEqual(sink.bytes, [3])

@@ -99,9 +99,8 @@ final class RuntimeDiagnostics: NSObject {
                 transferStates[session.id] = diagnostic
                 // ZTransferDiagnostic is a bounded metadata DTO; never inspect file contents or PTY bytes.
                 RuntimeLog.shared.record(diagnostic.retry > 0 ? .warning : .info, "zmodem", "protocol_state",
-                    fields: ["tab": session.id.uuidString, "generation": session.inputGeneration.uuidString,
-                        "code": diagnostic.code, "phase": diagnostic.phase, "offset": String(diagnostic.offset),
-                        "buffered_bytes": String(diagnostic.bufferedBytes), "retry": String(diagnostic.retry)],
+                    fields: diagnostic.fields.merging(["tab": session.id.uuidString,
+                        "generation": session.inputGeneration.uuidString]) { _, new in new },
                     throttleKey: diagnostic.retry > 0 || force ? nil : "zmodem." + session.id.uuidString + diagnostic.code + diagnostic.phase)
             }
             let state = String(describing: session.state)

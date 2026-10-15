@@ -62,7 +62,7 @@ Linux 工作流使用 Swift 6.2.1 容器、Ubuntu 的独立 lrzsz 工具和本�
 - 拖入文件、弹出文件/目录选择、进度显示、取消、错误后的重连；不能把协议核心测试当成这些真实交互已通过。
 - 多个真实 SSH 连接下的焦点切换、关闭互不影响、传输时输入隔离、网络波动和睡眠唤醒。
 - 用户实际的中文输入法、Karabiner 键位、vim/tmux 等工作场景和长时间资源占用。
-- 客户端 512 MiB 单文件/2 GiB 批次的完整边界负载，服务端可能有更严格限制。已执行独立大文件测试为 100 MiB，不以配置上限冒充已实测最大值。
+- 当时客户端 512 MiB 单文件/2 GiB 批次的完整边界负载尚未实测，服务端可能有更严格限制。当时已执行独立大文件测试为 100 MiB，不以配置上限冒充已实测最大值。2026-10-15 的新边界及后续结果见本文对应记录。
 - Developer ID 正式签名、公证、公开发布与跨 macOS 版本支持不在本次已通过范围。
 
 0.0.1 基础直连和 JumpServer-to-asset 的用户确认保留在 PROTOTYPE.md；不把历史确认套用于尚未在用户服务器验证的新传输模块。统一操作清单见 V1_ACCEPTANCE.md。
@@ -150,3 +150,24 @@ Linux 工作流使用 Swift 6.2.1 容器、Ubuntu 的独立 lrzsz 工具和本�
 测试和构建日志保存在 `test-artifacts/appearance/swift-test.log`、`swift-build.log`；同目录其他图片为 AppKit 测试缓存，不能替代原生窗口或桌面合成截图。原生预览使用临时 catalog，不启动 SSH，不操作正式连接资料或钥匙串，验证完成后退出。
 
 待用户环境人工验收：真实 SSH / JumpServer 中的 `ls`、Vim 等应用配色，以及透明窗口叠放于其他应用时的桌面穿透合成。窗口捕获工具只能显示单个窗口，60% 设置和整窗变淡的检查不能代替桌面透视验收。本轮未执行 Release / DMG 打包或安装，构建输入提交后再按现有打包流程验证。
+
+## 2026-10-15：终端中断与 ZMODEM 恢复修复
+
+实现与人工验收步骤见 [ZMODEM 与终端中断修复](transfer-and-interrupt-fixes.md)。本轮仅修改中断事件路由、传输协议/大小边界、诊断和对应文档测试；未修改 SwiftTerm 缩放实现，也未提交、打包或替换安装版。
+
+| 检查 | 结果 |
+| --- | --- |
+| 当前功能针对性测试 | 102 项通过，零失败：AppKit 26 项、SessionCore 76 项；包含最终的应用入口 Command+C 释放事件处理 |
+| SessionCore 全量 | 418 项，5 项按环境条件跳过，零失败 |
+| AppKit 全量末次运行 | 194 项中，193 项通过；已有 `testFilledColoredPromptHistorySurvivesInteractiveResizeAndInput` 间歇超时，一个用例产生两条失败记录 |
+| 本地终端与临时回环 SSH | Ctrl+C / Command+C 丢弃未提交命令、中断 sleep / tail -f、继续执行命令，以及两种按键的传输取消确认均通过 |
+| 独立 lrzsz 0.13.1 | 双向五文件批次及双向 513 MiB（537,919,488 字节）文件，SHA-256 一致；双向故障恢复、CRC16/CRC32 下载、8 MiB 文件损坏后延迟请求 1.2 秒、两端同名保护均通过 |
+| 稀疏文件与协议边界 | 超过 512 MiB、跨越 2 GiB、4 GiB − 1 字节接受、4 GiB 拒绝、整批 10 GiB 接受及超限拒绝、256 文件边界通过；不等于实传完整 4 GiB 或 10 GiB 文件 |
+| 中英文资源与静态检查 | 两个 strings 文件格式正确，932 个完整静态文案键在两种语言中均存在；Python 语法及 `git diff --check` 通过 |
+| Karabiner 本机配置 | 备份后只为三条映射添加 Docklark 例外，持久化内容与备份的结构差异检查通过；配置不进入 Git |
+
+**保留的测试波动：**曾完成一轮 611 项全量测试（5 项跳过、零失败）；补上应用入口释放事件后的 AppKit 末次重跑再次遇到上述缩放用例超时。该超时在补丁前后均出现，修改前 HEAD `d42b0186f342cc48798c4e154f10f712b1b1c701` 的临时副本和当前代码单独运行此用例又均通过，暂未确定时序原因。没有删除用例、放宽断言或将其跳过，不将最后一轮 AppKit 全量结果描述为全部通过。
+
+本地检查记录保存在忽略目录 `.build/`：`transfer-interrupt-final-tests.log`、`transfer-interrupt-appkit-final.log`、`transfer-interrupt-targeted-final.log`、`transfer-interrupt-baseline.log` 和 `transfer-interrupt-resize-isolated.log`。临时基线副本已清理。
+
+待人工验收：安装新版后的实体键盘与 Karabiner、真实 SSH / 堡垒机原 47 MB 文件、超过 512 MiB 下载，以及对应资产 SFTP 的 10 GiB 文件。原始 CRC 错误来自哪一层仍需真实链路对照；本地恢复测试通过不等于原堡垒机已修复。安装版尚未更新，仓库打包脚本要求构建输入先提交。

@@ -214,6 +214,7 @@ final class DocklarkTerminalView: TerminalView {
 final class DocklarkWindow: NSWindow {
     private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
     private var navigationPresses: [UInt16: TerminalInterruptPress] = [:]
+    func hasInterruptPress(_ keyCode: UInt16) -> Bool { interruptPresses[keyCode] != nil }
     func hasNavigationPress(_ keyCode: UInt16) -> Bool { navigationPresses[keyCode] != nil }
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -260,11 +261,12 @@ final class DocklarkWindow: NSWindow {
             return true
         }
         if let press = interruptPresses.removeValue(forKey: event.keyCode) {
-            if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+            if press.interruptWasForwarded, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
                let terminal = press.terminal, terminal.window === self,
-               terminal.inputTargetToken() == press.generation {
+               terminal.inputTargetToken() == press.generation,
+               let release = TerminalInterruptRouting.controlCEvent(from: event) {
                 // Kitty release belongs to the original press, never a newly selected tab.
-                terminal.keyUp(with: event)
+                terminal.keyUp(with: release)
             }
             return true
         }
@@ -276,21 +278,31 @@ final class DocklarkWindow: NSWindow {
     /// routing branches testable without requesting focus from a headless CI WindowServer.
     func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil else { return false }
-        if TerminalInterruptRouting.isControlC(event) {
+        let controlC = TerminalInterruptRouting.isControlC(event)
+        let commandC = TerminalInterruptRouting.isCommandC(event)
+        if controlC || commandC {
             let target: DocklarkTerminalView?
             let origin: TerminalInterruptOrigin
             if let terminal = firstResponder as? DocklarkTerminalView {
+                // Decide before AppKit's Copy menu and before clearing selection.
+                if commandC, !(terminal.getSelection() ?? "").isEmpty {
+                    if !event.isARepeat { terminal.copy(terminal) }
+                    return true
+                }
                 target = terminal; origin = .terminal
-            } else if let composer = firstResponder as? CommandComposerView, composer.canForwardInterrupt,
+            } else if controlC, let composer = firstResponder as? CommandComposerView, composer.canForwardInterrupt,
                       let workspace = windowController as? SessionWindowController {
                 // Deliberately ignore the command broadcast scope.
                 target = workspace.selected?.terminal; origin = .composer
             } else { return false }
             guard let target, target.window === self else { return false }
-            let generation = target.inputTargetToken()
-            if target.forwardInterruptKeyDown(event, origin: origin) {
-                interruptPresses[event.keyCode] = TerminalInterruptPress(terminal: target, generation: generation)
-            }
+            guard !event.isARepeat, interruptPresses[event.keyCode] == nil,
+                  let interrupt = TerminalInterruptRouting.controlCEvent(from: event) else { return true }
+            // Record before dispatch: cancellation may open a modal dialog and
+            // reenter event handling. One physical press must not dispatch twice.
+            let press = TerminalInterruptPress(terminal: target, generation: target.inputTargetToken())
+            interruptPresses[event.keyCode] = press
+            press.interruptWasForwarded = target.forwardInterruptKeyDown(interrupt, origin: origin)
             return true
         }
         guard let terminal = firstResponder as? DocklarkTerminalView else { return false }

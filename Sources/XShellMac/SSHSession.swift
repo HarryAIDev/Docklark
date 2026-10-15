@@ -180,6 +180,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             if self.transferDiagnostics.count > 64 { self.transferDiagnostics.removeFirst() }
             // Structured metadata only. Never enable LocalProcess's raw byte logging.
             Self.transferLogger.notice("\(diagnostic.summary, privacy: .public)")
+            // Record at the source: a CRC error, recovery and failure can all
+            // happen between presentation snapshots in the same PTY callback.
+            RuntimeLog.shared.record(diagnostic.failureCode != nil ? .error : (diagnostic.retry > 0 ? .warning : .info),
+                "zmodem", "protocol_diagnostic", fields: diagnostic.fields.merging([
+                    "tab": self.id.uuidString, "generation": ticket.uuidString
+                ]) { _, new in new })
         }
     }
     private func feed(_ bytes: [UInt8]) {

@@ -13,7 +13,7 @@
 "app_main.quit_and_disconnect_all_workspaces" = "退出并断开全部工作窗口？";
 "app_main.quit_the_other_copy_then_open_docklark_from_applications" = "请先退出旧副本，再从应用程序打开 Docklark。原配置未被覆盖，也不需要删除 catalog.json。";
 "app_main.runtime_logging_unavailable" = "运行日志暂不可用";
-"app_main.the_file_edit_view_tools_tabs_window_and_help" = "程序内顶部与 macOS 系统菜单共用“文件、编辑、查看、工具、选项卡、窗口、帮助”。终端操作只作用于激活的工作窗口；复制粘贴跟随当前输入控件。顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“查看 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序，Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。连接管理中使用“新建 ▾”创建连接或目录，支持批量收藏、移动、导入导出及密钥管理；属性中可设置保活、压缩和端口转发。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n选项卡菜单支持同组选项卡分屏（至少两个标签且空间足够）、移到新窗口、重命名和颜色；移动不会重连 SSH。查看菜单可调整当前终端字号、切换全屏或窗口置顶；工具菜单可设置监控间隔（默认 5 秒）和暂停。\n\n文件 → 文件传输（SFTP）可浏览当前 SSH 入口的目录；SFTP 与监控复用已认证连接，不跟随终端内 cd / ssh / sudo 或堡垒机资产切换。帮助菜单可打开日志目录或导出诊断日志；日志只记录运行元数据，不记录终端内容、密码或私钥。\n\n不支持云同步、断点续传或终端目录拖拽。配置：%1$@\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。";
+"app_main.the_file_edit_view_tools_tabs_window_and_help" = "程序内顶部与 macOS 系统菜单共用“文件、编辑、查看、工具、选项卡、窗口、帮助”。终端操作只作用于激活的工作窗口；复制粘贴跟随当前输入控件。顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“查看 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序；Command+C 有选中文字时复制，无选区时中断。Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。ZMODEM 单文件须小于 4 GiB（最多 4,294,967,295 字节），每批≤256文件/10 GiB。10 GiB 单文件请使用 SFTP。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。连接管理中使用“新建 ▾”创建连接或目录，支持批量收藏、移动、导入导出及密钥管理；属性中可设置保活、压缩和端口转发。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n选项卡菜单支持同组选项卡分屏（至少两个标签且空间足够）、移到新窗口、重命名和颜色；移动不会重连 SSH。查看菜单可调整当前终端字号、切换全屏或窗口置顶；工具菜单可设置监控间隔（默认 5 秒）和暂停。\n\n文件 → 文件传输（SFTP）可浏览当前 SSH 入口的目录；SFTP 与监控复用已认证连接，不跟随终端内 cd / ssh / sudo 或堡垒机资产切换。帮助菜单可打开日志目录或导出诊断日志；日志只记录运行元数据，不记录终端内容、密码或私钥。\n\n不支持云同步、断点续传或终端目录拖拽。配置：%1$@\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。";
 "app_main.this_app_s_ssh_sessions_and_file_transfers_will" = "本应用的 SSH 和文件传输会结束。不会终止其他终端的 SSH。";
 "app_main.visit_docklark_com" = "访问 docklark.com";
 "application_startup.another_copy_of_docklark_xshellmac_is_running" = "另一份 Docklark / XShellMac 仍在运行";
@@ -725,10 +725,10 @@
 "terminal_search_controller.the_terminal_layout_changed_search_again" = "终端布局已变化，请再次查找。";
 "terminal_search_controller.wrap_around" = "循环查找";
 "transfer_files.download_data_exceeds_the_declared_size_or_the_file" = "下载数据超出声明大小，或文件已关闭。";
-"transfer_files.invalid_download_folder_or_file_size_current_per_file" = "下载目录或文件大小无效（单文件暂限 512 MiB）。";
+"transfer_files.invalid_download_folder_or_file_size" = "下载目录或文件大小无效。";
 "transfer_files.invalid_upload_read_range" = "上传读取范围无效。";
 "transfer_files.only_regular_local_files_can_be_uploaded" = "只能上传本机普通文件。";
-"transfer_files.the_current_per_file_limit_is_512_mib_split" = "单文件暂限 512 MiB，请拆分文件或使用其他经授权的传输方式。";
+"transfer_files.zmodem_file_size_limit" = "ZMODEM 单文件必须小于 4 GiB（最多 4,294,967,295 字节）。大文件请使用“文件 → 文件传输（SFTP）”；若会话已断开，请先重新连接。";
 "transfer_files.the_downloaded_file_size_does_not_match_the_final" = "下载文件长度不一致，未保存为最终文件。";
 "transfer_files.the_upload_file_became_shorter_or_unreadable_during_transfer" = "上传文件在传输期间缩短或无法读取，请重新选择稳定的文件。";
 "transfer_files.too_many_files_with_the_same_name_in_the" = "目标目录重名文件过多，未覆盖任何文件。";
@@ -892,7 +892,7 @@
 "z_modem_transfer.a_data_frame_arrived_before_the_download_was_accepted" = "未确认下载文件就收到数据帧。";
 "z_modem_transfer.a_new_file_arrived_before_the_previous_file_finished" = "上一文件尚未结束就收到新文件。";
 "z_modem_transfer.data_offset_mismatch" = "数据偏移不一致";
-"z_modem_transfer.each_batch_must_contain_1_256_regular_files_totaling" = "每批限 1～256 个普通文件、合计不超过 2 GiB。";
+"z_modem_transfer.batch_file_count_limit" = "每批限 1～256 个普通文件。";
 "z_modem_transfer.end_of_file_offset_mismatch" = "文件结束位置不一致";
 "z_modem_transfer.file_data_arrived_without_user_approval" = "未获用户同意就收到文件数据。";
 "z_modem_transfer.file_or_download_folder_selection_timed_out_reconnect_and" = "选择文件或下载目录超时，请重新连接后重试。";
@@ -904,10 +904,10 @@
 "z_modem_transfer.invalid_upload_queue_completion_state" = "上传队列结束状态无效。";
 "z_modem_transfer.no_download_file_is_awaiting_completion" = "没有待结束的下载文件。";
 "z_modem_transfer.no_valid_rz_e_handshake_received_check_that_you" = "未等到 rz -E 的有效握手：请检查是否已进入目标主机 shell、远端命令和上传权限。";
-"z_modem_transfer.the_batch_exceeds_the_file_count_or_total_size" = "批次超过文件数量或总大小上限。";
+"z_modem_transfer.batch_size_limit" = "ZMODEM 每批文件合计不能超过 10 GiB。";
 "z_modem_transfer.the_file_was_saved_in_full_the_remote_completion" = "文件已完整保存；远端结束确认不完整，已恢复终端。必要时手动按回车，不需重连。";
 "z_modem_transfer.the_remote_download_request_has_expired" = "远端下载请求已失效。";
-"z_modem_transfer.the_remote_file_size_is_invalid_or_exceeds_512" = "远端文件大小无效或超过 512 MiB。";
+"z_modem_transfer.invalid_remote_file_size" = "远端提供的文件大小无效。";
 "z_modem_transfer.the_remote_host_canceled_the_zmodem_transfer" = "远端取消了 ZMODEM 传输。";
 "z_modem_transfer.the_remote_host_changed_file_information_while_awaiting_confirmation" = "等待确认时远端改变了文件信息。";
 "z_modem_transfer.the_remote_host_did_not_accept_the_upload_file" = "远端未接受上传文件信息。";
@@ -932,7 +932,7 @@
 "z_modem_transfer.zmodem_header_checksum_mismatch" = "ZMODEM 帧头校验失败。";
 "z_modem_transfer.zmodem_receive_buffer_exceeded_the_limit_the_connection_was" = "ZMODEM 接收缓冲超限，连接已停止。";
 "z_modem_transfer.zmodem_remote_command_execution_request_rejected" = "拒绝 ZMODEM 远程命令执行请求。";
-"z_modem_transfer.zmodem_resynchronization_discarded_more_than_1_mib_of_data" = "ZMODEM 重同步丢弃数据超过 1 MiB 上限，已停止连接。";
+"z_modem_transfer.recovery_discard_limit" = "ZMODEM 重同步累计丢弃数据超过 16 MiB，仍未恢复有效数据，已停止连接。";
 "z_modem_transfer.zmodem_retransmission_is_unsafe_at_this_stage" = "ZMODEM %1$@，当前阶段不能安全重传。";
 "z_modem_transfer.zmodem_retry_limit_reached_last_valid_position_byte_the" = "ZMODEM 重试达到上限：%1$@；最后有效位置 %2$@ 字节，已安全停止连接。";
 "z_modem_transfer.zmodem_the_transfer_was_stopped" = "ZMODEM %1$@，已停止传输。";
@@ -987,3 +987,4 @@
 "workspace.delete_command" = "删除此快捷命令？";
 "workspace.select_window_targets" = "全选／取消选择";
 "workspace.select_command_targets" = "选择此次命令的目标";
+"z_modem_transfer.upload_sync_ack_timeout" = "等待远端确认重同步数据包超时";
