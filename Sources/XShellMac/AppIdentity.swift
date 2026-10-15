@@ -33,8 +33,9 @@ final class AppearanceSettings: NSObject {
         mode = Mode(rawValue: defaults.string(forKey: "Docklark.Appearance") ?? "") ?? .system
         super.init()
     }
-    func apply(_ mode: Mode) {
-        self.mode = mode; defaults.set(mode.rawValue, forKey: "Docklark.Appearance")
+    func apply(_ mode: Mode, persist: Bool = true) {
+        self.mode = mode
+        if persist { defaults.set(mode.rawValue, forKey: "Docklark.Appearance") }
         switch mode {
         case .system: NSApp.appearance = nil
         case .light: NSApp.appearance = NSAppearance(named: .aqua)

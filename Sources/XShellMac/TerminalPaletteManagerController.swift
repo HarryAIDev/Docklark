@@ -4,6 +4,19 @@ import SwiftTerm
 
 @MainActor
 final class PalettePreviewTerminal: TerminalView {
+    static func onboardingSample(using localizer: Localizer, palette: TerminalPalette) -> String {
+        func rgb(_ value: UInt32) -> String { "\((value >> 16) & 255);\((value >> 8) & 255);\(value & 255)" }
+        var text = "\u{1b}[32mdemo@docklark\u{1b}[0m:~ $ echo Docklark\r\n"
+        text += localizer.text("onboarding.text_normal") + "  \u{1b}[1m" + localizer.text("onboarding.text_bold") + "\u{1b}[0m  \u{1b}[4m" + localizer.text("onboarding.text_underline") + "\u{1b}[0m\r\n"
+        text += "\u{1b}[32m" + localizer.text("onboarding.preview_ready") + "\u{1b}[0m  \u{1b}[33m" + localizer.text("onboarding.warning") + "\u{1b}[0m  \u{1b}[31m" + localizer.text("onboarding.error") + "\u{1b}[0m\r\n"
+        for base in [30, 90] {
+            for index in 0..<8 { text += "\u{1b}[\(base + index)m ▰ \(index) " }
+            text += "\u{1b}[0m\r\n"
+        }
+        text += "\u{1b}[38;2;\(rgb(palette.selectionForeground))m\u{1b}[48;2;\(rgb(palette.selectionBackground))m "
+            + localizer.text("onboarding.preview_selection") + " \u{1b}[0m\r\n$ "
+        return text
+    }
     // No process or terminal delegate is attached: input is never sent anywhere.
     static let sample: String = {
         var text = "Normal  \u{1b}[1mBold\u{1b}[0m  \u{1b}[4mUnderline\u{1b}[0m  \u{1b}[7mReversed\u{1b}[0m\r\n"

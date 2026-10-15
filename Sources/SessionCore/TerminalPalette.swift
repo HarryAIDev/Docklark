@@ -46,6 +46,9 @@ public struct TerminalPalette: Codable, Equatable, Identifiable, Sendable {
     public var isBuiltIn: Bool { Self.builtIns.contains { $0.id == id } }
     /// Preserve serialized names while localizing built-in display names.
     public var displayName: String {
+        displayName(using: L10n.current)
+    }
+    public func displayName(using localizer: Localizer) -> String {
         let key: String? = switch id {
         case Self.darkID: "palette.classic_dark"
         case Self.lightID: "palette.classic_light"
@@ -55,18 +58,18 @@ public struct TerminalPalette: Codable, Equatable, Identifiable, Sendable {
         case "builtin.soft-light": "palette.soft_light"
         default: nil
         }
-        return key.map { L10n.text($0) } ?? name
+        return key.map { localizer.text($0) } ?? name
     }
-    public func validate() throws {
+    public func validate(using localizer: Localizer = L10n.current) throws {
         guard !id.isEmpty, id.utf8.count <= 128,
               !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 256,
               !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw ConfigurationError(L10n.text("terminal_palette.invalid_color_scheme_name_or_id"))
+            throw ConfigurationError(localizer.text("terminal_palette.invalid_color_scheme_name_or_id"))
         }
         guard ansi.count == 16,
               (ansi + [foreground, background, cursor, cursorText, selectionForeground, selectionBackground]).allSatisfy({ $0 <= 0xFFFFFF }) else {
-            throw ConfigurationError(L10n.text("terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values"))
+            throw ConfigurationError(localizer.text("terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values"))
         }
     }
     public func copied(name: String) -> Self {

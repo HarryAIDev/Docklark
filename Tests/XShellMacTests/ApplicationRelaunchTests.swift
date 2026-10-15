@@ -4,6 +4,16 @@ import XCTest
 
 @MainActor
 final class ApplicationRelaunchTests: XCTestCase {
+    func testSetupRequestOwnsFailurePresentationAndNormalRequestsKeepDefaultReporter() {
+        var normalErrors = 0, setupErrors = 0
+        let relaunch = ApplicationRelaunch(terminate: {}, schedule: { throw NSError(domain: "test", code: 1) },
+            reportError: { _ in normalErrors += 1 })
+        relaunch.request(onFailure: { _ in setupErrors += 1 })
+        XCTAssertFalse(relaunch.prepareForTermination())
+        XCTAssertEqual(setupErrors, 1); XCTAssertEqual(normalErrors, 0); XCTAssertFalse(relaunch.isRequested)
+        relaunch.request(); XCTAssertFalse(relaunch.prepareForTermination())
+        XCTAssertEqual(setupErrors, 1); XCTAssertEqual(normalErrors, 1)
+    }
     func testRelaunchRequiresAnApplicationThatSurvivesProcessExit() {
         XCTAssertTrue(ApplicationRelaunch.canRelaunch(URL(fileURLWithPath: "/Applications/Docklark.app")))
         XCTAssertTrue(ApplicationRelaunch.canRelaunch(URL(fileURLWithPath: "/tmp/repo with spaces/build/preview.noindex/Docklark Preview.app")))

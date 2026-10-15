@@ -6,6 +6,14 @@ import SessionCore
 /// Never opens a real catalog or starts SSH; the release executable has no preview entry point.
 @MainActor
 enum WorkspacePreview {
+    /// Stable, separate application identity and catalog allow real relaunch acceptance.
+    static func runOnboarding(_ application: NSApplication) {
+        let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("onboarding-data")
+        let delegate = ApplicationDelegate(store: CatalogStore(url: directory.appendingPathComponent("catalog.json")),
+            recents: RecentConnectionsStore(persists: false), allowsConnections: false)
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
     static func run(_ application: NSApplication) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("DocklarkPreview-\(UUID())")
         let delegate = PreviewDelegate(store: CatalogStore(url: directory.appendingPathComponent("catalog.json")))

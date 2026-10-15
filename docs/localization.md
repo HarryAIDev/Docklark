@@ -4,6 +4,8 @@ Docklark 首次启动使用美式英文。通过 macOS 菜单栏的 Docklark →
 
 ## 实现约定
 
+- 全新用户先进入三步初始化引导，首次默认英文。引导独立持有 `Localizer`，选择中文后即时刷新引导、菜单及颜色编辑；不修改全局 `L10n` 启动快照。完成时保存偏好，语言变化则自动重启一次。已有配置或已知应用偏好的升级用户保持原启动路径。草稿恢复、失败处理和隔离预览见 [首次启动引导](onboarding.md)。
+
 - `AppLanguage` 与 `Localizer` 位于 SessionCore，仅依赖 Foundation。`L10n` 是不可变的启动快照，不在运行中替换全局语言。
 - 双语资源位于 SessionCore 的 `Resources/en.lproj` 和 `Resources/zh-Hans.lproj`，使用稳定的语义键、位置参数和显式单复数条目。查询缺少译文时回退英文。
 - 偏好键为 `Docklark.Language`，不写入 catalog.json。`DOCKLARK_UI_LANGUAGE` 只携带语言代码，供 SSH 认证、会话桥接子进程继承当前语言，也供隔离测试使用；不改变终端的 LANG 或 LC_*。

@@ -13,6 +13,9 @@ struct AppMain {
         let application = DocklarkApplication.shared
         application.setActivationPolicy(.regular)
         #if DEBUG
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkOnboardingPreview") as? Bool == true {
+            WorkspacePreview.runOnboarding(application); return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkOfflinePreview") as? Bool == true {
             WorkspacePreview.run(application); return
         }
@@ -28,7 +31,13 @@ struct AppMain {
 }
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
-    private let appearanceSettings = AppearanceSettings()
+    private let appearanceSettings: AppearanceSettings
+    private let onboardingState: OnboardingStateStore
+    private let colors: TerminalColorSettings
+    private let allowsConnections: Bool
+    private(set) var onboarding: OnboardingWindowController?
+    private var didChooseStartupRoute = false
+    private var workspaceReady = false
     private let store: CatalogStore
     private let recents: RecentConnectionsStore
     private var controllers: [SessionWindowController] = []
@@ -45,8 +54,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         showHelp: { [weak self] in self?.help(nil) },
         showAbout: { [weak self] in self?.about(nil) },
         isQuitting: { [weak self] in self?.quitPending ?? true })
-    init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared) {
+    init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared,
+         onboardingState: OnboardingStateStore = OnboardingStateStore(), colors: TerminalColorSettings = .shared,
+         allowsConnections: Bool = true) {
         self.store = store; self.recents = recents
+        self.onboardingState = onboardingState; self.colors = colors
+        self.allowsConnections = allowsConnections
+        appearanceSettings = AppearanceSettings(defaults: onboardingState.defaults)
         super.init()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,8 +69,39 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             message(L10n.text("app_main.another_copy_of_docklark_is_running"), L10n.text("app_main.quit_the_other_copy_then_open_docklark_from_applications"))
             NSApp.terminate(nil); return
         }
-        appearanceSettings.apply(appearanceSettings.mode)
-        TerminalColorSettings.shared.configure(store: store)
+        chooseStartupRoute()
+    }
+    private func chooseStartupRoute() {
+        guard !didChooseStartupRoute else { return }
+        didChooseStartupRoute = true
+        // Decide before apply() or workspace construction can write a default preference.
+        switch onboardingState.route(catalogURL: store.file.url) {
+        case .workspace: enterWorkspace()
+        case .onboarding(let draft):
+            appearanceSettings.apply(AppearanceSettings.Mode(rawValue: draft.appearanceMode) ?? .system, persist: false)
+            let coordinator = OnboardingCoordinator(draft: draft, state: onboardingState,
+                savePalette: { [weak self] palette, _ in
+                    guard let self else { return false }
+                    let report = self.store.reportError
+                    self.store.reportError = { _, _ in } // The wizard presents its own localized error inline.
+                    defer { self.store.reportError = report }
+                    return self.store.modify { catalog in
+                        if let index = catalog.terminalPalettes.firstIndex(where: { $0.id == palette.id }) { catalog.terminalPalettes[index] = palette }
+                        else { catalog.terminalPalettes.append(palette) }
+                    }
+                }, applyAppearance: { [weak self] in self?.appearanceSettings.apply($0, persist: false) },
+                enterWorkspace: { [weak self] in self?.enterWorkspace() })
+            let controller = OnboardingWindowController(coordinator: coordinator)
+            onboarding = controller; controller.present()
+        }
+    }
+    private func enterWorkspace() {
+        guard !workspaceReady else { return }
+        onboarding?.dismissAfterCompletion(); onboarding = nil; workspaceReady = true
+        let mode = AppearanceSettings.Mode(rawValue: onboardingState.defaults.string(forKey: "Docklark.Appearance") ?? "") ?? .system
+        appearanceSettings.apply(mode)
+        colors.configure(store: store)
+        if let id = onboardingState.defaults.string(forKey: "Docklark.TerminalPaletteID") { colors.apply(id: id) }
         buildMenu()
         store.onChange = { [weak self] in
             guard let self else { return }
@@ -72,8 +117,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private func workspace() -> SessionWindowController? { focused ?? controllers.first }
     @objc private func newWindow(_ sender: Any?) { _ = makeWindow() }
     private func makeWindow(showsStartPage: Bool = true) -> SessionWindowController? {
-        guard !quitPending else { return nil }
-        let controller = SessionWindowController(store: store, recents: recents, showsStartPage: showsStartPage)
+        guard !quitPending, workspaceReady else { onboarding?.present(); return nil }
+        let controller = SessionWindowController(store: store, allowsConnections: allowsConnections, recents: recents, showsStartPage: showsStartPage, colors: colors)
         controller.onClosed = { [weak self, weak controller] in
             guard let self else { return }
             self.controllers.removeAll { $0 === controller }
@@ -91,6 +136,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         return controller
     }
     @objc private func manageConnections(_ sender: Any?) {
+        guard workspaceReady else { onboarding?.present(); return }
         if connections == nil {
             let controller = CatalogManagerController(kind: .connections, store: store)
             controller.onConnect = { [weak self] profile in
@@ -103,6 +149,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         connections?.reload(); connections?.showWindow(nil); connections?.window?.makeKeyAndOrderFront(nil)
     }
     @objc private func manageCommands(_ sender: Any?) {
+        guard workspaceReady else { onboarding?.present(); return }
         if commands == nil { commands = CatalogManagerController(kind: .commands, store: store) }
         commands?.reload(); commands?.showWindow(nil); commands?.window?.makeKeyAndOrderFront(nil)
     }
@@ -119,6 +166,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !quitPending else { return false }
+        chooseStartupRoute()
+        if let onboarding { onboarding.present(); return false }
         if controllers.isEmpty { newWindow(nil) }
         if let window = workspace()?.window {
             if window.isMiniaturized { window.deminiaturize(nil) }

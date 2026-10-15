@@ -10,6 +10,7 @@ final class ApplicationRelaunch {
     private let terminate: () -> Void
     private let schedule: () throws -> (() -> Void)
     private let reportError: (Error) -> Void
+    private var requestFailure: ((Error) -> Void)?
 
     init(terminate: @escaping () -> Void = { NSApp.terminate(nil) },
          schedule: @escaping () throws -> (() -> Void) = { try ApplicationRelaunch.scheduleHelper() },
@@ -19,20 +20,23 @@ final class ApplicationRelaunch {
         self.terminate = terminate; self.schedule = schedule; self.reportError = reportError
     }
 
-    func request() {
+    func request(onFailure: ((Error) -> Void)? = nil) {
         guard !isRequested else { return }
-        isRequested = true; terminate()
+        requestFailure = onFailure; isRequested = true; terminate()
     }
 
     /// Called by the app delegate after approval, before terminating sessions.
     func prepareForTermination() -> Bool {
         guard isRequested, cancelHelper == nil else { return true }
         do { cancelHelper = try schedule(); return true }
-        catch { cancel(); reportError(error); return false }
+        catch {
+            let report = requestFailure ?? reportError
+            cancel(); report(error); return false
+        }
     }
 
     func cancel() {
-        cancelHelper?(); cancelHelper = nil; isRequested = false
+        cancelHelper?(); cancelHelper = nil; isRequested = false; requestFailure = nil
     }
 
     private static func scheduleHelper() throws -> (() -> Void) {
