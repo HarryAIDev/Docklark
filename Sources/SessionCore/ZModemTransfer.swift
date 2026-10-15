@@ -80,7 +80,7 @@ public final class ZModemTransfer {
 
     /// Arm a user-confirmed drag upload before the host sends the literal `rz -E\r`.
     public func prepareUpload(_ files: [UploadFile]) throws {
-        guard phase == .idle else { throw ConfigurationError("本会话已有传输任务。") }
+        guard phase == .idle else { throw ConfigurationError(L10n.text("z_modem_transfer.this_session_already_has_an_active_transfer")) }
         try validateSources(files)
         sources = files; phase = .waitInit; pendingSince = Date(); lastActivity = pendingSince
         startBatch(upload: true)
@@ -88,14 +88,14 @@ public final class ZModemTransfer {
         stage(.waitingForPeer)
     }
     public func selectUpload(_ files: [UploadFile]) throws {
-        guard phase == .chooseUpload else { throw ConfigurationError("远端上传请求已失效。") }
+        guard phase == .chooseUpload else { throw ConfigurationError(L10n.text("z_modem_transfer.the_remote_upload_request_has_expired")) }
         try validateSources(files)
         sources = files; awaitingDecision = false; fileIndex = -1
         sendNextFile()
     }
     public func acceptDownload(in directory: URL) throws {
         guard phase == .receiving, let offered, sink == nil, awaitingDecision else {
-            throw ConfigurationError("远端下载请求已失效。")
+            throw ConfigurationError(L10n.text("z_modem_transfer.the_remote_download_request_has_expired"))
         }
         sink = try DownloadFile(directory: directory, name: offered.name, size: offered.size)
         awaitingDecision = false
@@ -109,7 +109,7 @@ public final class ZModemTransfer {
         offered = nil; awaitingDecision = false; skippedCount += 1
         send(.skip); processBuffered()
     }
-    public func cancel(reason: String = "用户取消了传输；该会话将断开，其他会话不受影响。") {
+    public func cancel(reason: String = L10n.text("z_modem_transfer.transfer_canceled_by_user_this_session_will_disconnect_other")) {
         fail(reason)
     }
     public func connectionClosed() {
@@ -126,7 +126,7 @@ public final class ZModemTransfer {
         }
         guard phase != .failed else { return }
         if recoveryPending, now.timeIntervalSince(retryAt) >= Self.retryInterval {
-            requestRecovery("等待重传超时", code: "retry-timeout", now: now)
+            requestRecovery(L10n.text("z_modem_transfer.timed_out_waiting_for_retransmission"), code: "retry-timeout", now: now)
             return
         }
         // Payload completion and shell restoration are different phases. Once every
@@ -137,11 +137,11 @@ public final class ZModemTransfer {
             return
         }
         if phase == .waitInit, now.timeIntervalSince(pendingSince) > 20 {
-            fail("未等到 rz -E 的有效握手：请检查是否已进入目标主机 shell、远端命令和上传权限。")
+            fail(L10n.text("z_modem_transfer.no_valid_rz_e_handshake_received_check_that_you"))
         } else if awaitingDecision, now.timeIntervalSince(pendingSince) > 120 {
-            fail("选择文件或下载目录超时，请重新连接后重试。")
+            fail(L10n.text("z_modem_transfer.file_or_download_folder_selection_timed_out_reconnect_and"))
         } else if !awaitingDecision, now.timeIntervalSince(progressAt) > 45 {
-            fail("ZMODEM 通信超时；已停止传输，请重连后重试。")
+            fail(L10n.text("z_modem_transfer.zmodem_communication_timed_out_the_transfer_was_stopped_reconnect"))
         }
     }
     public func consume(_ input: [UInt8]) {
@@ -155,14 +155,14 @@ public final class ZModemTransfer {
             // may arrive in the same callback as the next packet/header.
             processBuffered()
             if buffer.count > TransferLimits.packetBytes * 2 + 128 {
-                fail("ZMODEM 接收缓冲超限，连接已停止。"); return
+                fail(L10n.text("z_modem_transfer.zmodem_receive_buffer_exceeded_the_limit_the_connection_was")); return
             }
         }
     }
     private func validateSources(_ files: [UploadFile]) throws {
         guard !files.isEmpty, files.count <= TransferLimits.fileCount,
               files.reduce(Int64(0), { $0 + $1.size }) <= TransferLimits.batchBytes else {
-            throw ConfigurationError("每批限 1～256 个普通文件、合计不超过 2 GiB。")
+            throw ConfigurationError(L10n.text("z_modem_transfer.each_batch_must_contain_1_256_regular_files_totaling"))
         }
     }
     private func processBuffered() {
@@ -187,7 +187,7 @@ public final class ZModemTransfer {
                                 startBatch(upload: true); onEvent?(.chooseUpload)
                             } else { sendNextFile() }
                         } else {
-                            if phase == .waitInit { fail("远端传输方向与拖拽上传不一致。"); return }
+                            if phase == .waitInit { fail(L10n.text("z_modem_transfer.the_remote_transfer_direction_does_not_match_the_drag")); return }
                             phase = .receiving; startBatch(upload: false); sendRInit()
                         }
                         continue
@@ -221,7 +221,7 @@ public final class ZModemTransfer {
             }
             // Eight CAN bytes are standard; five consecutive CAN bytes are sufficient.
             if buffer.count >= 5, buffer.prefix(5).allSatisfy({ $0 == 24 }) {
-                fail("远端取消了 ZMODEM 传输。"); return
+                fail(L10n.text("z_modem_transfer.the_remote_host_canceled_the_zmodem_transfer")); return
             }
             if recovering {
                 guard scanRecoveryHeader() else { return }
@@ -234,7 +234,7 @@ public final class ZModemTransfer {
                     diagnose(error.rawValue)
                     // Size violations and cancellation are not made harmless by retrying.
                     guard packetKind == .data, error != .packetTooLarge, error != .cancelled else {
-                        fail("ZMODEM \(error.message)，已停止传输。"); return
+                        fail(L10n.text("z_modem_transfer.zmodem_the_transfer_was_stopped", "\(error.message)")); return
                     }
                     requestRecovery(error.message, code: error.rawValue)
                     continue
@@ -251,19 +251,19 @@ public final class ZModemTransfer {
                 let remove = buffer.count - tail
                 ignoredBytes += remove
                 if remove > 0 { buffer.removeFirst(remove) }
-                if ignoredBytes > 8192 { fail("传输期间收到过多非协议输出。"); return }
+                if ignoredBytes > 8192 { fail(L10n.text("z_modem_transfer.too_much_non_protocol_output_received_during_transfer")); return }
                 return
             }
             if star > 0 { ignoredBytes += star; buffer.removeFirst(star) }
-            if ignoredBytes > 8192 { fail("无法同步 ZMODEM 数据流。"); return }
+            if ignoredBytes > 8192 { fail(L10n.text("z_modem_transfer.unable_to_synchronize_the_zmodem_data_stream")); return }
             switch ZCodec.parseHeader(buffer) {
             case .incomplete: return
             case .invalid:
                 if phase == .receiving, sink != nil {
-                    requestRecovery("帧头校验失败", code: "invalid-header")
+                    requestRecovery(L10n.text("z_modem_transfer.header_checksum_mismatch"), code: "invalid-header")
                     continue
                 }
-                diagnose("invalid-header"); fail("ZMODEM 帧头校验失败。"); return
+                diagnose("invalid-header"); fail(L10n.text("z_modem_transfer.zmodem_header_checksum_mismatch")); return
             case let .value(header, used):
                 buffer.removeFirst(used); ignoredBytes = 0; format = header.format
                 handleHeader(header)
@@ -271,27 +271,27 @@ public final class ZModemTransfer {
         }
     }
     private func handleHeader(_ h: ZHeader) {
-        guard let type = ZFrame(rawValue: h.type) else { fail("收到不支持的 ZMODEM 帧。"); return }
-        if type == .command { fail("拒绝 ZMODEM 远程命令执行请求。"); return }
-        if [.abort, .can, .ferr].contains(type) { fail("远端拒绝、取消或无法写入文件。"); return }
+        guard let type = ZFrame(rawValue: h.type) else { fail(L10n.text("z_modem_transfer.unsupported_zmodem_frame_received")); return }
+        if type == .command { fail(L10n.text("z_modem_transfer.zmodem_remote_command_execution_request_rejected")); return }
+        if [.abort, .can, .ferr].contains(type) { fail(L10n.text("z_modem_transfer.the_remote_host_rejected_canceled_or_could_not_write")); return }
         if type == .challenge { send(.ack, position: h.position); return }
         if phase == .receiving {
             switch type {
             case .rqinit: sendRInit()
             case .sinit: payload = .attention
             case .file:
-                guard sink == nil else { fail("上一文件尚未结束就收到新文件。"); return }
+                guard sink == nil else { fail(L10n.text("z_modem_transfer.a_new_file_arrived_before_the_previous_file_finished")); return }
                 payload = .info
             case .data:
-                guard let sink else { fail("未确认下载文件就收到数据帧。"); return }
+                guard let sink else { fail(L10n.text("z_modem_transfer.a_data_frame_arrived_before_the_download_was_accepted")); return }
                 guard Int64(h.position) == sink.received else {
-                    requestRecovery("数据偏移不一致", code: "data-offset"); return
+                    requestRecovery(L10n.text("z_modem_transfer.data_offset_mismatch"), code: "data-offset"); return
                 }
                 payload = .data
             case .eof:
-                guard let sink else { fail("没有待结束的下载文件。"); return }
+                guard let sink else { fail(L10n.text("z_modem_transfer.no_download_file_is_awaiting_completion")); return }
                 guard Int64(h.position) == sink.received else {
-                    requestRecovery("文件结束位置不一致", code: "eof-offset"); return
+                    requestRecovery(L10n.text("z_modem_transfer.end_of_file_offset_mismatch"), code: "eof-offset"); return
                 }
                 stage(.confirmingFile)
                 do {
@@ -301,11 +301,11 @@ public final class ZModemTransfer {
                     onEvent?(.saved(saved.lastPathComponent)); sendRInit()
                 } catch { fail(error.localizedDescription) }
             case .fin:
-                guard sink == nil, offered == nil else { fail("文件尚未完成，远端提前结束会话。"); return }
+                guard sink == nil, offered == nil else { fail(L10n.text("z_modem_transfer.the_remote_host_ended_the_session_before_the_file")); return }
                 phase = .waitOO; finishStarted = Date(); finishReplies = 0
                 stage(.finishing); send(.fin)
             case .freecnt: send(.ack, position: UInt32.max)
-            default: fail("当前下载状态不支持帧 \(h.type)。")
+            default: fail(L10n.text("z_modem_transfer.frame_is_not_supported_in_the_current_download_state", "\(h.type)"))
             }
             return
         }
@@ -320,22 +320,22 @@ public final class ZModemTransfer {
             }
             else if phase == .sendOffer {
                 headerRetries += 1
-                if headerRetries <= 3 { sendOffer() } else { fail("远端未接受上传文件信息。") }
+                if headerRetries <= 3 { sendOffer() } else { fail(L10n.text("z_modem_transfer.the_remote_host_did_not_accept_the_upload_file")) }
             }
             // Repeated invitations while the user selects files do not reset the UI deadline.
         case .rpos:
             guard [.sendOffer, .sendAck, .sendEOF].contains(phase), sources.indices.contains(fileIndex) else {
-                fail("收到意外的文件位置请求。"); return
+                fail(L10n.text("z_modem_transfer.unexpected_file_position_request_received")); return
             }
             let requested = Int64(h.position)
             // A new file always starts at zero. Rewinds within THIS active transfer
             // are error correction, not permission to skip an existing file prefix.
             guard requested <= offset, phase != .sendOffer || requested == 0 else {
-                fail("远端请求了尚未发送的文件位置，不支持跨连接断点续传。"); return
+                fail(L10n.text("z_modem_transfer.the_remote_host_requested_a_file_position_that_has")); return
             }
             if phase != .sendOffer {
-                guard registerRetry("远端请求重传", code: "peer-rpos") else { return }
-                onEvent?(.retry(reason: "远端请求重传", offset: requested, attempt: retries))
+                guard registerRetry(L10n.text("z_modem_transfer.the_remote_host_requested_retransmission"), code: "peer-rpos") else { return }
+                onEvent?(.retry(reason: L10n.text("z_modem_transfer.the_remote_host_requested_retransmission"), offset: requested, attempt: retries))
             }
             offset = requested; acknowledged = requested
             progressAt = Date()
@@ -344,48 +344,48 @@ public final class ZModemTransfer {
         case .ack:
             // An already acknowledged window can be repeated/delayed by a peer.
             if [.sendAck, .sendEOF].contains(phase), Int64(h.position) <= acknowledged { return }
-            guard phase == .sendAck, Int64(h.position) == expectedAck else { fail("上传确认位置不一致。"); return }
+            guard phase == .sendAck, Int64(h.position) == expectedAck else { fail(L10n.text("z_modem_transfer.upload_acknowledgment_offset_mismatch")); return }
             acknowledged = expectedAck; progressAt = Date(); retries = 0
             onEvent?(.progress(name: sources[fileIndex].name, bytes: acknowledged, total: sources[fileIndex].size))
             sendWindow()
         case .skip:
-            guard phase == .sendOffer else { fail("传输期间远端跳过文件。"); return }
+            guard phase == .sendOffer else { fail(L10n.text("z_modem_transfer.the_remote_host_skipped_a_file_during_transfer")); return }
             skippedCount += 1; sendNextFile()
         case .fin:
-            guard phase == .sendFinish else { fail("远端提前结束上传。"); return }
+            guard phase == .sendFinish else { fail(L10n.text("z_modem_transfer.the_remote_host_ended_the_upload_early")); return }
             onWire?([79, 79]); complete()
-        default: fail("当前上传状态不支持帧 \(h.type)。")
+        default: fail(L10n.text("z_modem_transfer.frame_is_not_supported_in_the_current_upload_state", "\(h.type)"))
         }
     }
     private func handlePacket(_ bytes: [UInt8], end: ZEnd, kind: Payload) {
         switch kind {
         case .attention:
-            guard end.endsFrame, bytes.count <= 8192 else { fail("不支持的注意力序列。"); return }
+            guard end.endsFrame, bytes.count <= 8192 else { fail(L10n.text("z_modem_transfer.unsupported_attention_sequence")); return }
             // Never execute a peer's Attn string. Only acknowledge the protocol frame.
             send(.ack, position: 0)
         case .info:
             guard end.endsFrame, let zero = bytes.firstIndex(of: 0), zero > 0,
                   let name = String(bytes: bytes[..<zero], encoding: .utf8) else {
-                fail("无效或非 UTF-8 的文件名。"); return
+                fail(L10n.text("z_modem_transfer.invalid_or_non_utf_8_file_name")); return
             }
             let details = bytes.dropFirst(zero + 1).prefix(while: { $0 != 0 })
             let fields = String(decoding: details, as: UTF8.self).split(separator: " ")
             guard let first = fields.first, first.allSatisfy({ $0 >= "0" && $0 <= "9" }),
                   let size = Int64(first), size >= 0, size <= TransferLimits.fileBytes else {
-                fail("远端文件大小无效或超过 512 MiB。"); return
+                fail(L10n.text("z_modem_transfer.the_remote_file_size_is_invalid_or_exceeds_512")); return
             }
             do { try SafeTransferName.validate(name) } catch { fail(error.localizedDescription); return }
             let next = ZOffer(name: name, size: size)
             if offered == next { return } // Retransmitted offer while a chooser is open.
-            guard offered == nil else { fail("等待确认时远端改变了文件信息。"); return }
+            guard offered == nil else { fail(L10n.text("z_modem_transfer.the_remote_host_changed_file_information_while_awaiting_confirmation")); return }
             offerCount += 1; totalBatchBytes += size
             guard offerCount <= TransferLimits.fileCount, totalBatchBytes <= TransferLimits.batchBytes else {
-                fail("批次超过文件数量或总大小上限。"); return
+                fail(L10n.text("z_modem_transfer.the_batch_exceeds_the_file_count_or_total_size")); return
             }
             offered = next; awaitingDecision = true; pendingSince = Date()
             onEvent?(.offer(next))
         case .data:
-            guard let sink else { fail("未获用户同意就收到文件数据。"); return }
+            guard let sink else { fail(L10n.text("z_modem_transfer.file_data_arrived_without_user_approval")); return }
             do { try sink.write(bytes) } catch { fail(error.localizedDescription); return }
             if !bytes.isEmpty || sink.expectedSize == 0 { clearRecovery(); progressAt = Date() }
             if !recoveryPending { stage(.transferring) }
@@ -402,7 +402,7 @@ public final class ZModemTransfer {
         stage(.offeringFile); sendOffer()
     }
     private func sendOffer() {
-        guard sources.indices.contains(fileIndex) else { fail("上传文件队列无效。"); return }
+        guard sources.indices.contains(fileIndex) else { fail(L10n.text("z_modem_transfer.invalid_upload_file_queue")); return }
         let file = sources[fileIndex]
         let remaining = sources[fileIndex...].reduce(Int64(0)) { $0 + $1.size }
         // ZCBIN, management left at default: the peer's `rz -E` rename policy wins.
@@ -411,7 +411,7 @@ public final class ZModemTransfer {
         onWire?(ZCodec.header(h) + ZCodec.packet(Array(info.utf8), end: .ackEnd, format: peerFormat))
     }
     private func sendWindow() {
-        guard sources.indices.contains(fileIndex) else { fail("上传队列结束状态无效。"); return }
+        guard sources.indices.contains(fileIndex) else { fail(L10n.text("z_modem_transfer.invalid_upload_queue_completion_state")); return }
         let file = sources[fileIndex]
         do {
             // One bounded disk read and one FIFO write per window, rather than 64
@@ -464,14 +464,14 @@ public final class ZModemTransfer {
         retries += 1; batchRetries += 1
         diagnose(code)
         guard retries <= Self.retryLimit, batchRetries <= Self.batchRetryLimit else {
-            fail("ZMODEM 重试达到上限：\(reason)；最后有效位置 \(sink?.received ?? acknowledged) 字节，已安全停止连接。")
+            fail(L10n.text("z_modem_transfer.zmodem_retry_limit_reached_last_valid_position_byte_the", "\(reason)", "\(sink?.received ?? acknowledged)"))
             return false
         }
         return true
     }
     private func requestRecovery(_ reason: String, code: String, now: Date = Date()) {
         guard phase == .receiving, let sink else {
-            fail("ZMODEM \(reason)，当前阶段不能安全重传。"); return
+            fail(L10n.text("z_modem_transfer.zmodem_retransmission_is_unsafe_at_this_stage", "\(reason)")); return
         }
         guard registerRetry(reason, code: code) else { return }
         recovering = true; recoveryPending = true; payload = nil; retryAt = now
@@ -507,7 +507,7 @@ public final class ZModemTransfer {
                 // fresh error for each old subpacket still in flight.
                 recoveryDiscarded += used
                 if recoveryDiscarded > Self.recoveryByteLimit {
-                    fail("ZMODEM 重同步丢弃数据超过 1 MiB 上限，已停止连接。"); return false
+                    fail(L10n.text("z_modem_transfer.zmodem_resynchronization_discarded_more_than_1_mib_of_data")); return false
                 }
             }
         }
@@ -516,11 +516,11 @@ public final class ZModemTransfer {
     private func discardRecovery(_ count: Int) {
         for byte in buffer.prefix(count) {
             recoveryCANs = byte == 24 ? recoveryCANs + 1 : 0
-            if recoveryCANs >= 5 { fail("远端取消了 ZMODEM 传输。"); return }
+            if recoveryCANs >= 5 { fail(L10n.text("z_modem_transfer.the_remote_host_canceled_the_zmodem_transfer")); return }
         }
         recoveryDiscarded += count
         if recoveryDiscarded > Self.recoveryByteLimit {
-            fail("ZMODEM 重同步丢弃数据超过 1 MiB 上限，已停止连接。"); return
+            fail(L10n.text("z_modem_transfer.zmodem_resynchronization_discarded_more_than_1_mib_of_data")); return
         }
         buffer.removeFirst(count)
     }
@@ -529,7 +529,7 @@ public final class ZModemTransfer {
     private func completeDownloadWithoutOO() {
         guard phase == .waitOO, sink == nil, offered == nil else { return }
         complete()
-        onEvent?(.completionNotice("文件已完整保存；远端结束确认不完整，已恢复终端。必要时手动按回车，不需重连。"))
+        onEvent?(.completionNotice(L10n.text("z_modem_transfer.the_file_was_saved_in_full_the_remote_completion")))
     }
     private func complete() {
         let files = completedCount, skipped = skippedCount

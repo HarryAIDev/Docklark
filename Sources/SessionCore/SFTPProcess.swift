@@ -72,7 +72,7 @@ final class SFTPProcessTransport: SFTPTransport {
         #else
         let socketType = Int32(SOCK_STREAM.rawValue)
         #endif
-        guard socketpair(AF_UNIX, socketType, 0, &sockets) == 0 else { throw SFTPError.local("无法创建传输通道") }
+        guard socketpair(AF_UNIX, socketType, 0, &sockets) == 0 else { throw SFTPError.local(L10n.text("sftp_process.unable_to_create_transfer_channel")) }
         inputFD = sockets[0]
         let childInput = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
         defer { try? childInput.close() }
@@ -80,7 +80,7 @@ final class SFTPProcessTransport: SFTPTransport {
         #if canImport(Darwin)
         var enabled: Int32 = 1
         guard setsockopt(inputFD, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-            sftpCloseDescriptor(inputFD); inputFD = -1; throw SFTPError.local("无法保护传输通道")
+            sftpCloseDescriptor(inputFD); inputFD = -1; throw SFTPError.local(L10n.text("sftp_process.unable_to_secure_transfer_channel"))
         }
         #endif
         process.executableURL = executable; process.arguments = arguments
@@ -97,7 +97,7 @@ final class SFTPProcessTransport: SFTPTransport {
             try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
             for fd in [inputFD, output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor] {
                 let flags = fcntl(fd, F_GETFL)
-                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw SFTPError.local("无法设置传输通道") }
+                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw SFTPError.local(L10n.text("sftp_process.unable_to_configure_transfer_channel")) }
             }
         } catch {
             recordFailure(error, stage: "launch")
@@ -113,7 +113,7 @@ final class SFTPProcessTransport: SFTPTransport {
     }
     private func failure() -> SFTPError {
         let text = SFTPPath.display(String(decoding: errorBytes, as: UTF8.self))
-        return .unavailable(text.isEmpty ? "服务器关闭了独立文件通道；请确认已启用 SFTP 和 SSH 连接复用。" : text)
+        return .unavailable(text.isEmpty ? L10n.text("sftp_process.the_server_closed_the_dedicated_file_transfer_channel_check") : text)
     }
     private func drainErrors() {
         guard !errorEOF else { return }

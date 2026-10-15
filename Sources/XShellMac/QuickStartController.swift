@@ -21,9 +21,9 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     let addressField = NSComboBox(frame: .zero)
     private let scroll = NSScrollView()
     private let document = QuickStartDocument()
-    private let titleLabel = label("⚡ Quick Start")
-    private let subtitle = label("快速连接", small: true)
-    private let emptyLabel = label("从右侧连接管理添加连接，或输入 SSH 地址开始使用")
+    private let titleLabel = label(L10n.text("quick_start.title"))
+    private let subtitle = label(L10n.text("common.quick_connect"), small: true)
+    private let emptyLabel = label(L10n.text("quick_start_controller.add_a_connection_in_connection_manager_or_enter_an"))
     private var manageButton: NSButton!
     private var tiles: [NSButton] = []
     private var suggestions: [ConnectionProfile] = []
@@ -40,14 +40,14 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         titleLabel.font = .systemFont(ofSize: 23, weight: .semibold); titleLabel.textColor = .secondaryLabelColor
         subtitle.textColor = .secondaryLabelColor
         emptyLabel.textColor = .secondaryLabelColor; emptyLabel.alignment = .center
-        addressField.placeholderString = "搜索连接，或输入 user@host:22"
+        addressField.placeholderString = L10n.text("quick_start_controller.search_connections_or_enter_user_host_22")
         addressField.font = .systemFont(ofSize: 14); addressField.numberOfVisibleItems = 8
         addressField.completes = false; addressField.delegate = self
         addressField.target = self; addressField.action = #selector(connectInput)
-        addressField.setAccessibilityLabel("快速连接地址或已保存连接")
+        addressField.setAccessibilityLabel(L10n.text("quick_start_controller.quick_connect_address_or_saved_connection"))
         manageButton = ActionButton("") { [weak self] in self?.workspace?.onManageConnections?() }
-        manageButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "连接管理")
-        manageButton.toolTip = "连接管理"
+        manageButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: L10n.text("common.connection_manager"))
+        manageButton.toolTip = L10n.text("common.connection_manager")
         for child in [titleLabel, subtitle, addressField, manageButton!, emptyLabel] { document.addSubview(child) }
         NotificationCenter.default.addObserver(self, selector: #selector(recentChanged(_:)), name: RecentConnectionsStore.changed, object: nil)
         reload()
@@ -135,15 +135,15 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
                 if let requestUsername { username = requestUsername(target) }
                 else {
                     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
-                    let alert = NSAlert(); alert.messageText = "SSH 用户名"; alert.informativeText = target.address
-                    alert.accessoryView = field; alert.addButton(withTitle: "连接"); alert.addButton(withTitle: "取消")
+                    let alert = NSAlert(); alert.messageText = L10n.text("quick_start_controller.ssh_username"); alert.informativeText = target.address
+                    alert.accessoryView = field; alert.addButton(withTitle: L10n.text("common.connect")); alert.addButton(withTitle: L10n.text("common.cancel"))
                     alert.window.initialFirstResponder = field
                     guard alert.runModal() == .alertFirstButtonReturn else { return }; username = field.stringValue
                 }
                 guard username != nil else { return }
             }
             connect(try target.profile(username: username))
-        } catch { message("不能快速连接", error.localizedDescription) }
+        } catch { message(L10n.text("quick_start_controller.unable_to_connect"), error.localizedDescription) }
     }
     @objc private func chooseConnection(_ item: NSMenuItem) {
         if let profile = item.representedObject as? ConnectionProfile { connect(profile) }

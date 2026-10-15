@@ -13,7 +13,7 @@ public final class RuntimeLog: @unchecked Sendable {
     public enum Level: String, Sendable { case debug, info, warning, error }
     public enum Verbosity: String, CaseIterable, Sendable {
         case info, debug
-        public var title: String { self == .info ? "INFO · 常规日志" : "DEBUG · 详细诊断" }
+        public var title: String { self == .info ? L10n.text("runtime_log.info_standard_logging") : L10n.text("runtime_log.debug_detailed_diagnostics") }
     }
     private var configuredVerbosity: Verbosity = .info
     private var sequence: UInt64 = 0

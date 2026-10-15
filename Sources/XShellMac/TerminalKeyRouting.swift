@@ -1,3 +1,4 @@
+import SessionCore
 import AppKit
 import SwiftTerm
 
@@ -10,9 +11,9 @@ extension DocklarkTerminalView {
         set { keyboardDefaults.set(newValue.rawValue, forKey: "Docklark.Keyboard.KeypadMode") }
     }
     func makeKeyboardMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: "小键盘模式", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L10n.text("terminal_key_routing.keypad_mode"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: item.title); menu.autoenablesItems = false
-        for (title, mode) in [("数字优先（推荐）", DocklarkKeypadMode.numeric), ("跟随远端应用模式", .application)] {
+        for (title, mode) in [(L10n.text("terminal_key_routing.numeric_recommended"), DocklarkKeypadMode.numeric), (L10n.text("terminal_key_routing.follow_remote_application_mode"), .application)] {
             let entry = menu.addItem(withTitle: title, action: #selector(changeKeypadMode(_:)), keyEquivalent: "")
             entry.target = self; entry.representedObject = mode.rawValue
             entry.state = keypadMode == mode ? .on : .off

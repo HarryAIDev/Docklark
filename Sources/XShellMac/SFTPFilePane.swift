@@ -45,18 +45,18 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     init(remote: Bool, path: String, dragIdentity: UUID) {
         self.remote = remote; directory = path; self.dragIdentity = dragIdentity
         super.init(frame: .zero)
-        let title = label(remote ? "远端 · SFTP" : "本地 · Mac")
+        let title = label(remote ? L10n.text("sftp_file_pane.remote_sftp") : L10n.text("sftp_file_pane.local_mac"))
         title.font = .systemFont(ofSize: 13, weight: .semibold)
-        pathField.stringValue = path; pathField.placeholderString = remote ? "远端绝对路径" : "本地目录"
+        pathField.stringValue = path; pathField.placeholderString = remote ? L10n.text("sftp_file_pane.remote_absolute_path") : L10n.text("sftp_file_pane.local_folder")
         pathField.target = self; pathField.action = #selector(go)
-        pathField.setAccessibilityLabel(remote ? "远端目录路径" : "本地目录路径")
-        let up = ActionButton("上级") { [weak self] in
+        pathField.setAccessibilityLabel(remote ? L10n.text("sftp_file_pane.remote_folder_path") : L10n.text("sftp_file_pane.local_folder_path"))
+        let up = ActionButton(L10n.text("sftp_file_pane.parent")) { [weak self] in
             guard let self else { return }; self.navigate(SFTPPath.parent(self.directory))
         }
-        let home = ActionButton("主目录") { [weak self] in
+        let home = ActionButton(L10n.text("sftp_file_pane.home")) { [weak self] in
             guard let self else { return }; self.navigate(self.remote ? "." : NSHomeDirectory())
         }
-        let refresh = ActionButton("刷新") { [weak self] in
+        let refresh = ActionButton(L10n.text("sftp_file_pane.refresh")) { [weak self] in
             guard let self else { return }; self.navigate(self.directory)
         }
         navigationButtons = [up, home, refresh]
@@ -66,25 +66,25 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.autohidesScrollers = true; scroll.borderType = .bezelBorder; scroll.documentView = table
         table.delegate = self; table.dataSource = self; table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true; table.rowHeight = 25; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, name, width) in [("name", "名称", 230.0), ("size", "大小", 80.0), ("kind", "类型", 70.0), ("date", "修改时间", 140.0)] {
+        for (id, name, width) in [("name", L10n.text("common.name"), 230.0), ("size", L10n.text("sftp_file_pane.size"), 80.0), ("kind", L10n.text("common.type"), 70.0), ("date", L10n.text("common.modified"), 140.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = name; column.width = width
             column.minWidth = id == "name" ? 130 : 60; table.addTableColumn(column)
         }
         table.target = self; table.doubleAction = #selector(openSelection)
         table.contextMenu = { [weak self] row in self?.makeContextMenu(row: row) ?? NSMenu() }
-        table.setAccessibilityLabel(remote ? "远端文件列表" : "本地文件列表")
+        table.setAccessibilityLabel(remote ? L10n.text("sftp_file_pane.remote_file_list") : L10n.text("sftp_file_pane.local_file_list"))
         table.registerForDraggedTypes(remote ? [.fileURL] : [Self.remoteDrag])
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.setDraggingSourceOperationMask(remote ? [] : .copy, forLocal: false)
-        let transfer = ActionButton(remote ? "下载所选 ←" : "上传所选 →") { [weak self] in
+        let transfer = ActionButton(remote ? L10n.text("sftp_file_pane.download_selected") : L10n.text("sftp_file_pane.upload_selected")) { [weak self] in
             guard let self, self.available, !self.busy else { return }; self.onTransfer?(self.selectedEntries)
         }
-        let create = ActionButton("新建文件夹") { [weak self] in self?.onCreateDirectory?() }
-        let rename = ActionButton("重命名") { [weak self] in
+        let create = ActionButton(L10n.text("sftp_file_pane.new_folder")) { [weak self] in self?.onCreateDirectory?() }
+        let rename = ActionButton(L10n.text("sftp_file_pane.rename")) { [weak self] in
             guard let self, self.selectedEntries.count == 1, let item = self.selectedEntries.first else { return }
             self.onRename?(item)
         }
-        let delete = ActionButton("删除…") { [weak self] in
+        let delete = ActionButton(L10n.text("common.delete_2")) { [weak self] in
             guard let self, !self.selectedEntries.isEmpty else { return }; self.onDelete?(self.selectedEntries)
         }
         mutationButtons = [create, rename, delete]
@@ -117,13 +117,13 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         table.deselectAll(nil); table.reloadData()
-        status.stringValue = "\(visible.count) 项" + (showsHidden ? " · 包含隐藏文件" : "")
+        status.stringValue = L10n.plural("sftp_file_pane.items", count: visible.count) + (showsHidden ? L10n.text("sftp_file_pane.including_hidden_files") : "")
     }
     private func updateControls() {
         pathField.isEnabled = available && !busy
         navigationButtons.forEach { $0.isEnabled = available && !busy }
         mutationButtons.forEach { $0.isEnabled = available && !busy && mayMutate }
-        if busy { status.stringValue = "正在读取目录…" }
+        if busy { status.stringValue = L10n.text("sftp_file_pane.loading_folder") }
     }
     private func navigate(_ path: String) { guard available, !busy else { return }; onNavigate?(path) }
     func makeContextMenu(row: Int) -> NSMenu {
@@ -142,22 +142,22 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
             menu.addItem(entry)
         }
         let transferable = !selected.isEmpty && selected.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
-        item(remote ? "下载所选" : "上传所选", enabled: transferable) { $0.onTransfer?(selected) }
-        item("进入文件夹", enabled: selected.count == 1 && selected.first?.attributes.kind == .directory) { pane in
+        item(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), enabled: transferable) { $0.onTransfer?(selected) }
+        item(L10n.text("sftp_file_pane.open_folder"), enabled: selected.count == 1 && selected.first?.attributes.kind == .directory) { pane in
             guard let entry = selected.first, let path = try? SFTPPath.join(directory, entry.name) else { return }
             pane.navigate(path)
         }
-        item("复制完整路径", enabled: !selected.isEmpty) { _ in
+        item(L10n.text("sftp_file_pane.copy_full_path"), enabled: !selected.isEmpty) { _ in
             let paths = selected.compactMap { try? SFTPPath.join(directory, $0.name) }
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
         }
         menu.addItem(.separator())
-        item("刷新", enabled: true) { $0.navigate(directory) }
-        item("新建文件夹", enabled: true, mutation: true) { $0.onCreateDirectory?() }
-        item("重命名", enabled: selected.count == 1, mutation: true) { pane in
+        item(L10n.text("sftp_file_pane.refresh"), enabled: true) { $0.navigate(directory) }
+        item(L10n.text("sftp_file_pane.new_folder"), enabled: true, mutation: true) { $0.onCreateDirectory?() }
+        item(L10n.text("sftp_file_pane.rename"), enabled: selected.count == 1, mutation: true) { pane in
             if let entry = selected.first { pane.onRename?(entry) }
         }
-        item("删除…", enabled: !selected.isEmpty, mutation: true) { $0.onDelete?(selected) }
+        item(L10n.text("common.delete_2"), enabled: !selected.isEmpty, mutation: true) { $0.onDelete?(selected) }
         return menu
     }
     @objc private func go() { navigate(pathField.stringValue) }
@@ -166,7 +166,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let entry = visible[table.clickedRow]
         if entry.attributes.kind == .directory, let path = try? SFTPPath.join(directory, entry.name) { navigate(path) }
         else if entry.attributes.kind == .file { onTransfer?([entry]) }
-        else { message("不支持此文件类型", "不跟随符号链接，不打开设备文件。") }
+        else { message(L10n.text("sftp_file_pane.unsupported_file_type"), L10n.text("sftp_file_pane.symbolic_links_are_not_followed_and_device_files_are")) }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -195,7 +195,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
     static func bytes(_ count: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .file) }
     private static func kind(_ kind: SFTPFileKind) -> String {
-        switch kind { case .file: "文件"; case .directory: "文件夹"; case .symbolicLink: "符号链接"; case .other: "其他" }
+        switch kind { case .file: L10n.text("common.file"); case .directory: L10n.text("sftp_file_pane.folder"); case .symbolicLink: L10n.text("sftp_file_pane.symbolic_link"); case .other: L10n.text("sftp_file_pane.other") }
     }
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard available, !busy, visible.indices.contains(row) else { return nil }

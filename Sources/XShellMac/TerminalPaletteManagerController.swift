@@ -12,8 +12,8 @@ final class PalettePreviewTerminal: TerminalView {
             for (index, name) in names.enumerated() { text += "\u{1b}[\(base + index)m\(name.padding(toLength: 9, withPad: " ", startingAt: 0))" }
             text += "\u{1b}[0m\r\n"
         }
-        text += "\r\n\u{1b}[36mserver-01\u{1b}[0m  \u{1b}[32m服务运行正常\u{1b}[0m  \u{1b}[33mWARNING\u{1b}[0m  \u{1b}[31mERROR\u{1b}[0m\r\n"
-        text += "\u{1b}[38;5;208m256 色\u{1b}[0m  \u{1b}[38;2;90;180;240m真彩色\u{1b}[0m  拖选文字可预览选中颜色\r\n$ "
+        text += L10n.text("palette.preview_status")
+        text += L10n.text("palette.preview_colors")
         return text
     }()
 }
@@ -34,8 +34,8 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
     private var roleEditors: [ColorValueEditor] = []
     private var ansiEditors: [ColorValueEditor] = []
     private static let roles: [(String, WritableKeyPath<TerminalPalette, UInt32>)] = [
-        ("默认文字", \.foreground), ("终端背景", \.background), ("光标", \.cursor),
-        ("光标文字", \.cursorText), ("选中文字", \.selectionForeground), ("选中背景", \.selectionBackground)
+        (L10n.text("terminal_palette_manager_controller.default_text"), \.foreground), (L10n.text("terminal_palette_manager_controller.terminal_background"), \.background), (L10n.text("terminal_palette_manager_controller.cursor"), \.cursor),
+        (L10n.text("terminal_palette_manager_controller.cursor_text"), \.cursorText), (L10n.text("terminal_palette_manager_controller.selected_text"), \.selectionForeground), (L10n.text("terminal_palette_manager_controller.selection_background"), \.selectionBackground)
     ]
     var hasUnsavedChanges: Bool {
         !draft.isBuiltIn && (draft != original || roleEditors.contains { !$0.isValid } || ansiEditors.contains { !$0.isValid })
@@ -45,7 +45,7 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 720),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "管理终端配色方案"; window.isReleasedWhenClosed = false; window.delegate = self
+        window.title = L10n.text("terminal_palette_manager_controller.manage_terminal_color_schemes"); window.isReleasedWhenClosed = false; window.delegate = self
         buildInterface(); load(draft); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(settings:)") }
@@ -54,19 +54,19 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
         preview.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         preview.feed(text: PalettePreviewTerminal.sample)
         preview.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(preview)
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("scheme")); column.title = "配色方案"; column.width = 180
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("scheme")); column.title = L10n.text("terminal_palette_manager_controller.color_schemes"); column.width = 180
         table.addTableColumn(column); table.headerView = nil; table.rowHeight = 28
         table.dataSource = self; table.delegate = self; table.allowsEmptySelection = false
         let list = NSScrollView(); list.documentView = table; list.hasVerticalScroller = true; list.borderType = .bezelBorder
-        let create = ActionButton("新建") { [weak self] in self?.createPalette(copySelected: false) }
-        let copy = ActionButton("复制") { [weak self] in self?.createPalette(copySelected: true) }
-        deleteButton = ActionButton("删除") { [weak self] in self?.deleteSelected() }
+        let create = ActionButton(L10n.text("terminal_palette_manager_controller.new")) { [weak self] in self?.createPalette(copySelected: false) }
+        let copy = ActionButton(L10n.text("common.duplicate")) { [weak self] in self?.createPalette(copySelected: true) }
+        deleteButton = ActionButton(L10n.text("common.delete")) { [weak self] in self?.deleteSelected() }
         let listButtons = NSStackView(views: [create, copy, deleteButton]); listButtons.spacing = 6
         let left = NSStackView(views: [list, listButtons]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 10
         list.widthAnchor.constraint(equalToConstant: 204).isActive = true
         list.heightAnchor.constraint(equalToConstant: 383).isActive = true
         nameField.delegate = self
-        let nameRow = NSStackView(views: [label("方案名称"), nameField]); nameRow.spacing = 10
+        let nameRow = NSStackView(views: [label(L10n.text("terminal_palette_manager_controller.scheme_name")), nameField]); nameRow.spacing = 10
         nameField.widthAnchor.constraint(equalToConstant: 470).isActive = true
         var roleRows: [[NSView]] = []
         for index in stride(from: 0, to: Self.roles.count, by: 2) {
@@ -82,8 +82,8 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
         }
         let roles = NSGridView(views: roleRows); roles.columnSpacing = 14; roles.rowSpacing = 8
         roles.rowAlignment = .none; roles.xPlacement = .leading; roles.yPlacement = .center
-        let ansiHeading = label("ANSI 16 色 · 普通色 / 亮色", small: true)
-        let colorNames = ["黑色", "红色", "绿色", "黄色", "蓝色", "洋红", "青色", "白色"]
+        let ansiHeading = label(L10n.text("terminal_palette_manager_controller.ansi_16_colors_normal_bright"), small: true)
+        let colorNames = [L10n.text("terminal_palette_manager_controller.black"), L10n.text("common.red"), L10n.text("common.green"), L10n.text("common.yellow"), L10n.text("common.blue"), L10n.text("terminal_palette_manager_controller.magenta"), L10n.text("common.cyan"), L10n.text("terminal_palette_manager_controller.white")]
         ansiEditors = (0..<16).map { index in
             let editor = ColorValueEditor(draft.ansi[index])
             editor.onChange = { [weak self] value in
@@ -91,7 +91,7 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
             }
             return editor
         }
-        let ansi = NSGridView(views: (0..<8).map { [label(colorNames[$0]), ansiEditors[$0], label("亮" + colorNames[$0]), ansiEditors[$0 + 8]] })
+        let ansi = NSGridView(views: (0..<8).map { [label(colorNames[$0]), ansiEditors[$0], label(L10n.text("terminal_palette_manager_controller.bright") + colorNames[$0]), ansiEditors[$0 + 8]] })
         ansi.columnSpacing = 14; ansi.rowSpacing = 6
         ansi.rowAlignment = .none; ansi.xPlacement = .leading; ansi.yPlacement = .center
         // Grid cells only impose containment inequalities. Explicit dimensions
@@ -106,10 +106,10 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
         right.orientation = .vertical; right.alignment = .leading; right.spacing = 12
         let body = NSStackView(views: [left, right]); body.spacing = 22; body.alignment = .top
         body.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(body)
-        let cancel = ActionButton("取消更改") { [weak self] in self?.cancelChanges() }
-        saveButton = ActionButton("保存方案") { [weak self] in _ = self?.saveDraft() }
-        let use = ActionButton("设为全局默认") { [weak self] in self?.applySelected() }
-        let close = ActionButton("关闭") { [weak self] in self?.window?.performClose(nil) }; close.keyEquivalent = "\u{1b}"
+        let cancel = ActionButton(L10n.text("terminal_palette_manager_controller.revert_changes")) { [weak self] in self?.cancelChanges() }
+        saveButton = ActionButton(L10n.text("terminal_palette_manager_controller.save_scheme")) { [weak self] in _ = self?.saveDraft() }
+        let use = ActionButton(L10n.text("terminal_palette_manager_controller.set_as_global_default")) { [weak self] in self?.applySelected() }
+        let close = ActionButton(L10n.text("common.close")) { [weak self] in self?.window?.performClose(nil) }; close.keyEquivalent = "\u{1b}"
         let actions = NSStackView(views: [cancel, saveButton, use, close]); actions.spacing = 10
         actions.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(actions)
         NSLayoutConstraint.activate([
@@ -133,10 +133,10 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
         if !entries.contains(where: { $0.id == palette.id }) { entries.append(palette) }
         table.reloadData()
         if let index = entries.firstIndex(where: { $0.id == palette.id }) { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
-        nameField.stringValue = palette.name; nameField.isEditable = !palette.isBuiltIn
+        nameField.stringValue = palette.displayName; nameField.isEditable = !palette.isBuiltIn
         for (index, editor) in roleEditors.enumerated() { editor.display(palette[keyPath: Self.roles[index].1]); editor.isEnabled = !palette.isBuiltIn }
         for (index, editor) in ansiEditors.enumerated() { editor.display(palette.ansi[index]); editor.isEnabled = !palette.isBuiltIn }
-        hint.stringValue = palette.isBuiltIn ? "内置方案：点击“复制”后编辑。选择方案只影响上方预览。" : "修改仅用于预览，保存后更新使用此方案的终端。"
+        hint.stringValue = palette.isBuiltIn ? L10n.text("terminal_palette_manager_controller.built_in_scheme_click_duplicate_to_edit_a_copy") : L10n.text("terminal_palette_manager_controller.changes_apply_to_the_preview_saving_updates_terminals_that")
         saveButton.isEnabled = !palette.isBuiltIn; deleteButton.isEnabled = !palette.isBuiltIn && !isNew
         loading = false; updatePreview()
     }
@@ -144,7 +144,7 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard entries.indices.contains(row) else { return nil }
-        return label(entries[row].name)
+        return label(entries[row].displayName)
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !loading, entries.indices.contains(table.selectedRow) else { return }
@@ -161,7 +161,7 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
     func createPalette(copySelected: Bool) {
         guard discardAllowed() else { return }
         let source = copySelected ? draft : TerminalPalette.builtIns[0]
-        load(source.copied(name: copySelected ? source.name + " 副本" : "自定义配色"), isNew: true)
+        load(source.copied(name: copySelected ? source.displayName + L10n.text("common.copy_2") : L10n.text("terminal_palette_manager_controller.custom_color_scheme")), isNew: true)
         window?.makeFirstResponder(nameField); nameField.selectText(nil)
     }
     func cancelChanges() { load(original ?? settings.resolved()) }
@@ -169,11 +169,11 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
     func saveDraft() -> Bool {
         guard !draft.isBuiltIn else { return true }
         guard roleEditors.allSatisfy(\.isValid), ansiEditors.allSatisfy(\.isValid) else {
-            message("颜色格式不正确", "请输入六位十六进制颜色，例如 #D9D9D9。"); return false
+            message(L10n.text("common.invalid_color_format"), L10n.text("session_window_controller.enter_a_six_digit_hexadecimal_color_such_as_d9d9d9")); return false
         }
         draft.name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         do { try draft.validate() }
-        catch { message("配色方案未保存", error.localizedDescription); return false }
+        catch { message(L10n.text("terminal_palette_manager_controller.color_scheme_not_saved"), error.localizedDescription); return false }
         guard settings.save(draft) else { return false }
         load(draft); return true
     }
@@ -184,13 +184,13 @@ final class TerminalPaletteManagerController: NSWindowController, NSWindowDelega
     private func deleteSelected() {
         guard !draft.isBuiltIn else { return }
         guard !settings.isInUse(draft.id) else {
-            message("配色方案正在使用", "请先切换全局默认、连接配置及打开终端中的配色，再删除此方案。"); return
+            message(L10n.text("terminal_palette_manager_controller.color_scheme_is_in_use"), L10n.text("terminal_palette_manager_controller.change_the_global_default_saved_connections_and_open_terminals")); return
         }
-        guard confirm("删除“\(draft.name)”？", "此操作将删除保存的自定义配色方案。", accept: "删除"), settings.delete(draft.id) else { return }
+        guard confirm(L10n.text("terminal_palette_manager_controller.delete", "\(draft.name)"), L10n.text("terminal_palette_manager_controller.this_deletes_the_saved_custom_color_scheme"), accept: L10n.text("common.delete")), settings.delete(draft.id) else { return }
         load(settings.resolved())
     }
     private func discardAllowed() -> Bool {
-        !hasUnsavedChanges || confirm("舍弃未保存的配色修改？", "已保存的方案和终端不会改变。", accept: "舍弃修改")
+        !hasUnsavedChanges || confirm(L10n.text("terminal_palette_manager_controller.discard_unsaved_color_changes"), L10n.text("terminal_palette_manager_controller.saved_schemes_and_terminals_will_remain_unchanged"), accept: L10n.text("terminal_palette_manager_controller.discard_changes"))
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { discardAllowed() }
 }

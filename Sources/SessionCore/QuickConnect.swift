@@ -13,27 +13,27 @@ public struct QuickConnectTarget: Codable, Equatable, Sendable {
         guard !address.isEmpty, address.utf8.count <= 1024,
               !address.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
               !address.contains(where: { "/?#\\".contains($0) }) else {
-            throw ConfigurationError("请输入 SSH 地址，例如 user@host:22 或 ssh://user@[IPv6]:22，不要输入命令或路径。")
+            throw ConfigurationError(L10n.text("quick_connect.enter_an_ssh_address_such_as_user_host_22"))
         }
         let parts = address.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { throw ConfigurationError("SSH 地址只能包含一个 @。") }
+        guard parts.count <= 2 else { throw ConfigurationError(L10n.text("quick_connect.an_ssh_address_can_contain_only_one")) }
         var user: String?
         if parts.count == 2 {
             let raw = String(parts[0])
             user = uri ? raw.removingPercentEncoding : raw
             guard let user, !user.isEmpty, !user.contains(where: { ":@/\\?#".contains($0) }),
                   !user.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
-                throw ConfigurationError("请填写用户名；不要在地址中嵌入密码。")
+                throw ConfigurationError(L10n.text("quick_connect.enter_a_username_do_not_include_a_password_in"))
             }
         }
         let endpoint = String(parts.last!)
         let host: String
         var port = "22"
         if endpoint.hasPrefix("[") {
-            guard let end = endpoint.firstIndex(of: "]") else { throw ConfigurationError("IPv6 地址缺少右方括号。") }
+            guard let end = endpoint.firstIndex(of: "]") else { throw ConfigurationError(L10n.text("quick_connect.the_ipv6_address_is_missing_a_closing_bracket")) }
             host = String(endpoint[endpoint.index(after: endpoint.startIndex)..<end])
             let suffix = String(endpoint[endpoint.index(after: end)...])
-            guard host.contains(":"), suffix.isEmpty || suffix.hasPrefix(":") else { throw ConfigurationError("请使用 [IPv6]:端口 格式。") }
+            guard host.contains(":"), suffix.isEmpty || suffix.hasPrefix(":") else { throw ConfigurationError(L10n.text("quick_connect.use_the_ipv6_port_format")) }
             if !suffix.isEmpty { port = String(suffix.dropFirst()) }
         } else {
             let colonCount = endpoint.filter { $0 == ":" }.count

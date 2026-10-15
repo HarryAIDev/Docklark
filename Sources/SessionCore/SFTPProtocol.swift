@@ -5,19 +5,19 @@ public enum SFTPError: Error, LocalizedError, Equatable, Sendable {
     case unavailable(String), remote(UInt32, String), local(String), collision(String), unsupportedFile(String), changedFile(String)
     public var errorDescription: String? {
         switch self {
-        case .invalidTarget: "文件传输目标无效；请从已连接的 Docklark SSH 标签打开。"
-        case .invalidPath: "文件名或路径无效。名称不能是 .、..，也不能包含路径分隔符或 NUL。"
-        case .invalidPacket: "SFTP 响应格式异常，已停止操作。"
-        case .unsupportedVersion: "服务器未提供受支持的 SFTP v3 子系统。"
-        case .limit: "目录条目、路径深度或协议响应超出安全上限。"
-        case .timeout: "SFTP 响应超时；终端不受影响，可检查网络后重试。"
-        case .cancelled: "操作已取消。"
-        case .unavailable(let text): "无法使用当前 SSH 连接的 SFTP 子系统。\(text)"
-        case .remote(let code, let text): "SFTP 错误 \(code)：\(text)"
-        case .local(let text): "本地文件操作失败：\(text)"
-        case .collision(let path): "目标已存在，未覆盖：\(path)。请重命名后重试。"
-        case .unsupportedFile(let path): "仅支持普通文件和目录，不跟随符号链接或设备文件：\(path)"
-        case .changedFile(let path): "文件在传输期间发生变化，未发布最终文件：\(path)"
+        case .invalidTarget: L10n.text("sftp_protocol.invalid_file_transfer_target_open_file_transfer_from_a")
+        case .invalidPath: L10n.text("sftp_protocol.invalid_file_name_or_path_names_cannot_be_or")
+        case .invalidPacket: L10n.text("sftp_protocol.invalid_sftp_response_the_operation_was_stopped")
+        case .unsupportedVersion: L10n.text("sftp_protocol.the_server_does_not_provide_a_supported_sftp_v3")
+        case .limit: L10n.text("sftp_protocol.folder_entries_path_depth_or_protocol_response_exceeded_the")
+        case .timeout: L10n.text("sftp_protocol.sftp_timed_out_the_terminal_is_unaffected_check_the")
+        case .cancelled: L10n.text("sftp_protocol.operation_canceled")
+        case .unavailable(let text): L10n.text("sftp_protocol.the_sftp_subsystem_is_unavailable_for_this_ssh_connection", "\(text)")
+        case .remote(let code, let text): L10n.text("sftp_protocol.sftp_error", "\(code)", "\(text)")
+        case .local(let text): L10n.text("sftp_protocol.local_file_operation_failed", "\(text)")
+        case .collision(let path): L10n.text("sftp_protocol.the_destination_already_exists_and_was_not_overwritten_rename", "\(path)")
+        case .unsupportedFile(let path): L10n.text("sftp_protocol.only_regular_files_and_folders_are_supported_symbolic_links", "\(path)")
+        case .changedFile(let path): L10n.text("sftp_protocol.the_file_changed_during_transfer_the_final_file_was", "\(path)")
         }
     }
     public var isMissing: Bool { if case .remote(2, _) = self { return true }; return false }

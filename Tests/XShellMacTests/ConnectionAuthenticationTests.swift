@@ -43,7 +43,7 @@ final class ConnectionAuthenticationTests: XCTestCase {
             }
             XCTAssertTrue(editor.passwordField.isEnabled)
             XCTAssertFalse(editor.keyField.isEnabled)
-            XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
+            XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
             for method in ConnectionEditorController.authenticationMethods.indices {
                 editor.authenticationPicker.selectItem(at: method)
                 editor.authenticationChanged(); root.layoutSubtreeIfNeeded()
@@ -75,11 +75,11 @@ final class ConnectionAuthenticationTests: XCTestCase {
         XCTAssertEqual(decoded.authenticationMethod, .interactive)
         let editor = ConnectionEditorController(existing: decoded)
         defer { editor.window?.close() }
-        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
-        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "密码")
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.password"))
         XCTAssertTrue(editor.passwordField.isEnabled)
         XCTAssertFalse(editor.keyField.isEnabled)
-        XCTAssertEqual(editor.passwordField.placeholderString, "输入 SSH 登录密码")
+        XCTAssertEqual(editor.passwordField.placeholderString, L10n.text("connection_editor_controller.enter_ssh_login_password"))
         XCTAssertNil(editor.result)
         XCTAssertEqual(decoded.authentication, .interactive)
     }
@@ -89,8 +89,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
                                         identityFile: "/tmp/test-key", authentication: .interactive)
         let editor = ConnectionEditorController(existing: profile)
         defer { editor.window?.close() }
-        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
-        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "私钥")
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.private_key"))
         XCTAssertTrue(editor.keyField.isEnabled)
         XCTAssertFalse(editor.passwordField.isEnabled)
         XCTAssertEqual(editor.keyField.stringValue, profile.identityFile)
@@ -103,8 +103,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
         XCTAssertEqual(decoded.authenticationMethod, .interactive)
         let editor = ConnectionEditorController(existing: decoded)
         defer { editor.window?.close() }
-        XCTAssertEqual(editor.authenticationPicker.itemTitles, ["密码", "私钥"])
-        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, "密码")
+        XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
+        XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.password"))
         XCTAssertTrue(editor.passwordField.stringValue.isEmpty)
         XCTAssertNil(editor.result)
     }

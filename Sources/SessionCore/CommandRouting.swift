@@ -4,10 +4,10 @@ public enum CommandSendScope: Int, CaseIterable, Sendable {
     case activeSession, currentWindow, allWindows, selectedSessions
     public var title: String {
         switch self {
-        case .activeSession: "当前激活会话"
-        case .currentWindow: "本窗口全部 SSH"
-        case .allWindows: "全部窗口的 SSH"
-        case .selectedSessions: "指定窗口 / 会话"
+        case .activeSession: L10n.text("command_routing.active_session")
+        case .currentWindow: L10n.text("command_routing.all_ssh_sessions_in_this_window")
+        case .allWindows: L10n.text("command_routing.all_ssh_sessions_in_all_windows")
+        case .selectedSessions: L10n.text("command_routing.selected_windows_sessions")
         }
     }
 }

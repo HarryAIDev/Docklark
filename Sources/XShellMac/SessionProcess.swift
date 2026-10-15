@@ -44,7 +44,7 @@ final class SessionProcess: LocalProcessDelegate {
         MainActor.assumeIsolated {
             RuntimeLog.shared.record(.error, "pty", "launch_failed",
                 fields: ["process": id.uuidString, "error_type": String(reflecting: type(of: error))])
-            onExit?(id, nil, "启动失败：\(error)")
+            onExit?(id, nil, L10n.text("session_process.unable_to_start_process", "\(error)"))
         }
     }
     nonisolated func getWindowSize() -> winsize { MainActor.assumeIsolated { windowSize() } }

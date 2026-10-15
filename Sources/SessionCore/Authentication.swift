@@ -6,9 +6,9 @@ public enum SSHAuthenticationMethod: String, Codable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .password: "密码"
-        case .privateKey: "私钥"
-        case .interactive: "终端交互（兼容旧配置）"
+        case .password: L10n.text("common.password")
+        case .privateKey: L10n.text("common.private_key")
+        case .interactive: L10n.text("authentication.terminal_prompts_legacy")
         }
     }
 }
@@ -18,7 +18,7 @@ public enum SSHPasswordPolicy {
     public static func validate(_ password: String) throws {
         guard !password.isEmpty, password.utf8.count <= 1022,
               !password.contains("\0"), !password.contains("\r"), !password.contains("\n") else {
-            throw ConfigurationError("密码须为 1～1022 字节，不能包含换行或 NUL；首尾空格会原样保留。")
+            throw ConfigurationError(L10n.text("authentication.passwords_must_be_1_1022_bytes_and_cannot_contain"))
         }
     }
 

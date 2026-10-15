@@ -6,13 +6,13 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
     case file, edit, view, tools, tabs, window, help
     public var title: String {
         switch self {
-        case .file: "文件"
-        case .edit: "编辑"
-        case .view: "查看"
-        case .tools: "工具"
-        case .tabs: "选项卡"
-        case .window: "窗口"
-        case .help: "帮助"
+        case .file: L10n.text("common.file")
+        case .edit: L10n.text("common.edit")
+        case .view: L10n.text("workspace_menu_definition.view")
+        case .tools: L10n.text("workspace_menu_definition.tools")
+        case .tabs: L10n.text("workspace_menu_definition.tabs")
+        case .window: L10n.text("workspace_menu_definition.window")
+        case .help: L10n.text("workspace_menu_definition.help")
         }
     }
     public var entries: [WorkspaceMenuEntry] {
@@ -52,15 +52,15 @@ public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
     case recents, appearance, terminalColors, keyboard, monitor, tabColor, openTabs, workspaces, logLevel
     public var title: String {
         switch self {
-        case .recents: "最近的连接"
-        case .appearance: "界面主题"
-        case .terminalColors: "终端配色"
-        case .keyboard: "终端键盘"
-        case .monitor: "资源监控"
-        case .tabColor: "选项卡颜色"
-        case .openTabs: "切换到标签"
-        case .workspaces: "工作窗口"
-        case .logLevel: "日志等级"
+        case .recents: L10n.text("workspace_menu_definition.recent_connections")
+        case .appearance: L10n.text("workspace_menu_definition.appearance")
+        case .terminalColors: L10n.text("common.terminal_color_scheme")
+        case .keyboard: L10n.text("workspace_menu_definition.terminal_keyboard")
+        case .monitor: L10n.text("workspace_menu_definition.resource_monitor")
+        case .tabColor: L10n.text("common.tab_color")
+        case .openTabs: L10n.text("workspace_menu_definition.switch_to_tab")
+        case .workspaces: L10n.text("common.workspace_windows")
+        case .logLevel: L10n.text("common.log_level")
         }
     }
 }
@@ -85,49 +85,49 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .newConnection: "新建连接…"
-        case .connections: "连接管理…"
-        case .disconnect: "断开当前连接…"
-        case .reconnect: "重新连接…"
-        case .upload: "上传文件到当前目录（ZMODEM）…"
-        case .fileTransfer: "文件传输（SFTP）…"
-        case .undo: "撤销"
-        case .redo: "重做"
-        case .cut: "剪切"
-        case .copy: "复制"
-        case .paste: "粘贴"
-        case .selectAll: "全选"
-        case .clearSelection: "取消终端选择"
-        case .find: "查找…"
-        case .opacity: "窗口透明度…"
-        case .largerFont: "放大终端字体"
-        case .smallerFont: "缩小终端字体"
-        case .defaultFont: "恢复默认字号（14）"
-        case .focusTerminal: "聚焦当前终端"
-        case .focusComposer: "聚焦命令撰写框"
-        case .alwaysOnTop: "窗口置顶"
-        case .fullScreen: "进入 / 退出全屏"
-        case .commands: "快捷命令管理…"
-        case .configurationFolder: "在 Finder 中显示配置文件"
-        case .newTab: "新标签 / 快速连接"
-        case .closeTab: "关闭当前标签"
-        case .renameTab: "重命名当前标签…"
-        case .previousTab: "上一个标签"
-        case .nextTab: "下一个标签"
-        case .splitRight: "垂直分割（左右）"
-        case .splitBottom: "水平分割（上下）"
-        case .detachTab: "将当前标签移到新窗口"
-        case .newWindow: "新建独立窗口"
-        case .closeWindow: "关闭当前窗口"
-        case .minimize: "最小化"
-        case .zoom: "缩放窗口"
-        case .bringAllToFront: "前置全部窗口"
-        case .help: "功能范围与操作说明"
-        case .website: "访问 Docklark 官网"
-        case .reportIssue: "反馈问题（GitHub）"
-        case .openLogs: "打开日志目录"
-        case .exportLogs: "导出诊断日志…"
-        case .about: "关于 Docklark"
+        case .newConnection: L10n.text("common.new_connection")
+        case .connections: L10n.text("workspace_menu_definition.connection_manager")
+        case .disconnect: L10n.text("workspace_menu_definition.disconnect")
+        case .reconnect: L10n.text("workspace_menu_definition.reconnect")
+        case .upload: L10n.text("workspace_menu_definition.upload_files_to_current_directory_zmodem")
+        case .fileTransfer: L10n.text("workspace_menu_definition.sftp_file_transfer")
+        case .undo: L10n.text("workspace_menu_definition.undo")
+        case .redo: L10n.text("workspace_menu_definition.redo")
+        case .cut: L10n.text("workspace_menu_definition.cut")
+        case .copy: L10n.text("common.copy")
+        case .paste: L10n.text("common.paste")
+        case .selectAll: L10n.text("common.select_all")
+        case .clearSelection: L10n.text("workspace_menu_definition.clear_terminal_selection")
+        case .find: L10n.text("common.find")
+        case .opacity: L10n.text("common.window_opacity")
+        case .largerFont: L10n.text("workspace_menu_definition.increase_terminal_font_size")
+        case .smallerFont: L10n.text("workspace_menu_definition.decrease_terminal_font_size")
+        case .defaultFont: L10n.text("workspace_menu_definition.reset_font_size_14")
+        case .focusTerminal: L10n.text("workspace_menu_definition.focus_terminal")
+        case .focusComposer: L10n.text("workspace_menu_definition.focus_command_composer")
+        case .alwaysOnTop: L10n.text("workspace_menu_definition.keep_window_on_top")
+        case .fullScreen: L10n.text("workspace_menu_definition.toggle_full_screen")
+        case .commands: L10n.text("workspace_menu_definition.quick_commands")
+        case .configurationFolder: L10n.text("workspace_menu_definition.show_configuration_file_in_finder")
+        case .newTab: L10n.text("workspace_menu_definition.new_tab_quick_connect")
+        case .closeTab: L10n.text("workspace_menu_definition.close_tab")
+        case .renameTab: L10n.text("workspace_menu_definition.rename_tab")
+        case .previousTab: L10n.text("workspace_menu_definition.previous_tab")
+        case .nextTab: L10n.text("workspace_menu_definition.next_tab")
+        case .splitRight: L10n.text("workspace_menu_definition.split_vertically")
+        case .splitBottom: L10n.text("workspace_menu_definition.split_horizontally")
+        case .detachTab: L10n.text("workspace_menu_definition.move_tab_to_new_window")
+        case .newWindow: L10n.text("workspace_menu_definition.new_window")
+        case .closeWindow: L10n.text("common.close_window")
+        case .minimize: L10n.text("workspace_menu_definition.minimize")
+        case .zoom: L10n.text("workspace_menu_definition.zoom")
+        case .bringAllToFront: L10n.text("workspace_menu_definition.bring_all_to_front")
+        case .help: L10n.text("workspace_menu_definition.docklark_help")
+        case .website: L10n.text("workspace_menu_definition.visit_docklark_website")
+        case .reportIssue: L10n.text("workspace_menu_definition.report_an_issue_on_github")
+        case .openLogs: L10n.text("workspace_menu_definition.open_logs_folder")
+        case .exportLogs: L10n.text("workspace_menu_definition.export_diagnostic_logs")
+        case .about: L10n.text("workspace_menu_definition.about_docklark")
         }
     }
     public var shortcut: WorkspaceMenuShortcut? {
@@ -183,6 +183,6 @@ public enum WorkspaceMenuRules {
         let clean = String(String.UnicodeScalarView(text.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0)
         })).trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty ? "未命名" : String(clean.prefix(80))
+        return clean.isEmpty ? L10n.text("workspace_menu_definition.untitled") : String(clean.prefix(80))
     }
 }

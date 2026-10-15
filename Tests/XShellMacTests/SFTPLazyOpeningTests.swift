@@ -45,7 +45,7 @@ final class SFTPLazyOpeningTests: XCTestCase {
         controller.present(); await settle()
         let root = try XCTUnwrap(controller.window?.contentView)
         let remote = try XCTUnwrap(descendants(root).compactMap { $0 as? SFTPFilePane }.first { $0.remote })
-        let refresh = try XCTUnwrap(descendants(remote).compactMap { $0 as? ActionButton }.first { $0.title == "刷新" })
+        let refresh = try XCTUnwrap(descendants(remote).compactMap { $0 as? ActionButton }.first { $0.title == L10n.text("sftp_file_pane.refresh") })
         XCTAssertTrue(refresh.isEnabled); refresh.handler?()
         XCTAssertEqual(session.requests, 2)
         XCTAssertTrue(controller.window?.isVisible == true)

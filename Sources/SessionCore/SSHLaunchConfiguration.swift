@@ -26,31 +26,31 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
         guard !host.isEmpty, host.utf8.count <= 253, !host.hasPrefix("-"),
               (!host.contains(":") || host.filter({ $0 == ":" }).count >= 2),
               host.unicodeScalars.allSatisfy({ hostChars.contains($0) }) else {
-            throw ConfigurationError("主机请填写 IP 或 ASCII 域名，不要包含 ssh://、端口、空格或命令。IPv6 不加方括号。")
+            throw ConfigurationError(L10n.text("ssh_launch_configuration.enter_an_ip_address_or_ascii_hostname_without_ssh"))
         }
         guard !username.isEmpty, username.utf8.count <= 256, !username.hasPrefix("-"),
               username.unicodeScalars.allSatisfy({
                   !CharacterSet.controlCharacters.contains($0) &&
                   !CharacterSet.whitespacesAndNewlines.contains($0)
               }) else {
-            throw ConfigurationError("请填写有效的 SSH 用户名，不能包含空格、控制字符或以 - 开头。")
+            throw ConfigurationError(L10n.text("ssh_launch_configuration.enter_a_valid_ssh_username_without_spaces_or_control"))
         }
         guard !portText.isEmpty, portText.allSatisfy({ $0 >= "0" && $0 <= "9" }),
               let portValue = Int(portText), (1...65535).contains(portValue) else {
-            throw ConfigurationError("SSH 端口必须是 1～65535 之间的整数。")
+            throw ConfigurationError(L10n.text("ssh_launch_configuration.the_ssh_port_must_be_an_integer_between_1"))
         }
         if !identityFile.isEmpty {
             guard identityFile.hasPrefix("/"), identityFile.utf8.count <= 4096,
                   !identityFile.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-                throw ConfigurationError("私钥必须是本机绝对路径，请通过“选择私钥”指定；不要填入私钥内容。")
+                throw ConfigurationError(L10n.text("ssh_launch_configuration.the_private_key_must_be_an_absolute_local_path"))
             }
         }
         let method = authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
         if method == .privateKey && identityFile.isEmpty {
-            throw ConfigurationError("私钥认证需要选择本机私钥文件。")
+            throw ConfigurationError(L10n.text("ssh_launch_configuration.select_a_local_private_key_file_for_private_key"))
         }
         if method == .password && !identityFile.isEmpty {
-            throw ConfigurationError("密码认证不能同时指定私钥。")
+            throw ConfigurationError(L10n.text("ssh_launch_configuration.password_authentication_cannot_also_specify_a_private_key"))
         }
         try options.validate()
         self.options = options

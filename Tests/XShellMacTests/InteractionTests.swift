@@ -81,12 +81,12 @@ final class InteractionTests: XCTestCase {
         first.onReconnect = { calls.append("first") }; second.onReconnect = { calls.append("second") }
         first.canUpload = { false }; first.canPaste = { false }
         let menu = first.makeContextMenu()
-        for title in ["重新连接", "复制", "粘贴", "全选", "查找…", "上传文件到当前目录…"] {
+        for title in [L10n.text("common.reconnect"), L10n.text("common.copy"), L10n.text("common.paste"), L10n.text("common.select_all"), L10n.text("common.find"), L10n.text("docklark_terminal_view.upload_files_to_current_directory")] {
             XCTAssertNotNil(menu.items.first { $0.title == title })
         }
-        XCTAssertFalse(menu.items.first { $0.title == "上传文件到当前目录…" }!.isEnabled)
-        XCTAssertFalse(menu.items.first { $0.title == "粘贴" }!.isEnabled)
-        let reconnect = menu.items.first { $0.title == "重新连接" }!
+        XCTAssertFalse(menu.items.first { $0.title == L10n.text("docklark_terminal_view.upload_files_to_current_directory") }!.isEnabled)
+        XCTAssertFalse(menu.items.first { $0.title == L10n.text("common.paste") }!.isEnabled)
+        let reconnect = menu.items.first { $0.title == L10n.text("common.reconnect") }!
         XCTAssertTrue(reconnect.target as AnyObject === first)
         NSApp.sendAction(reconnect.action!, to: reconnect.target, from: reconnect)
         XCTAssertEqual(calls, ["first"])

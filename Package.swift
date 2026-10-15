@@ -6,7 +6,7 @@ var products: [Product] = [.library(name: "SessionCore", targets: ["SessionCore"
     .executable(name: "ZModemProbe", targets: ["ZModemProbe"])]
 var targets: [Target] = [
     .target(name: "CSafeFiles", publicHeadersPath: "include"),
-    .target(name: "SessionCore", dependencies: ["CSafeFiles"]),
+    .target(name: "SessionCore", dependencies: ["CSafeFiles"], resources: [.process("Resources")]),
     .executableTarget(name: "ZModemProbe", dependencies: ["SessionCore"]),
     .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore"])
 ]
@@ -25,6 +25,7 @@ targets.append(.testTarget(name: "XShellMacTests", dependencies: ["XShellMac", "
 
 let package = Package(
     name: "XShellMac",
+    defaultLocalization: "en",
     platforms: [.macOS("27.0")], // Initial validation target, not a claim of older OS support.
     products: products,
     dependencies: dependencies,

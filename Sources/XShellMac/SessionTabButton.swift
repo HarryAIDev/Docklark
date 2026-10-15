@@ -23,7 +23,7 @@ final class SessionTabButton: NSView {
     private let fullTitle: String
     init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
         sessionID = tab.id; self.pane = pane; self.selected = selected; colorRGB = tab.appearance.color
-        fullTitle = "\(tab.session?.state.indicator ?? "○") \(index + 1) \(tab.session?.displayName ?? "新标签")"
+        fullTitle = "\(tab.session?.state.indicator ?? "○") \(index + 1) \(tab.session?.displayName ?? L10n.text("common.new_tab"))"
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -32,7 +32,7 @@ final class SessionTabButton: NSView {
         selectButton.setAccessibilityLabel(fullTitle)
         selectButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(selectButton)
         closeButton.isBordered = false; closeButton.font = .systemFont(ofSize: 18)
-        closeButton.toolTip = "关闭此标签"; closeButton.setAccessibilityLabel("关闭 \(tab.session?.displayName ?? "新标签")")
+        closeButton.toolTip = L10n.text("session_tab_button.close_this_tab"); closeButton.setAccessibilityLabel(L10n.text("session_tab_button.close", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))"))
         closeButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(closeButton)
         let measured = (fullTitle as NSString).size(withAttributes: [.font: font]).width
         NSLayoutConstraint.activate([
@@ -44,7 +44,7 @@ final class SessionTabButton: NSView {
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 22), closeButton.heightAnchor.constraint(equalToConstant: 22)
         ])
-        toolTip = "\(tab.session?.displayName ?? "新标签")\n\(tab.session?.endpointLabel ?? "快速连接")\n拖动标签可排序、分屏或移到独立窗口；右键设置颜色。"
+        toolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))", "\(tab.session?.endpointLabel ?? L10n.text("common.quick_connect"))")
         selectButton.toolTip = toolTip; updateColors()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
@@ -72,9 +72,9 @@ final class SessionTabButton: NSView {
     override func rightMouseDown(with event: NSEvent) { showColorMenu(event) }
     private func showColorMenu(_ event: NSEvent) { NSMenu.popUpContextMenu(makeColorMenu(), with: event, for: self) }
     func makeColorMenu() -> NSMenu {
-        let menu = NSMenu(title: "选项卡颜色"); menu.autoenablesItems = false
-        let presets: [(String, UInt32)] = [("浅灰", 0xD9D9D9), ("红色", 0xE57373), ("橙色", 0xFFB74D), ("黄色", 0xFFF176),
-                                           ("绿色", 0x81C784), ("青色", 0x4DD0E1), ("蓝色", 0x64B5F6), ("紫色", 0xBA68C8)]
+        let menu = NSMenu(title: L10n.text("common.tab_color")); menu.autoenablesItems = false
+        let presets: [(String, UInt32)] = [(L10n.text("session_tab_button.light_gray"), 0xD9D9D9), (L10n.text("common.red"), 0xE57373), (L10n.text("session_tab_button.orange"), 0xFFB74D), (L10n.text("common.yellow"), 0xFFF176),
+                                           (L10n.text("common.green"), 0x81C784), (L10n.text("common.cyan"), 0x4DD0E1), (L10n.text("common.blue"), 0x64B5F6), (L10n.text("session_tab_button.purple"), 0xBA68C8)]
         let workspace = pane?.workspace, id = sessionID
         for (name, rgb) in presets {
             let item = ActionMenuItem(name) { [weak workspace] in workspace?.setTabColor(rgb, for: id) }
@@ -84,10 +84,10 @@ final class SessionTabButton: NSView {
             }
             menu.addItem(item)
         }
-        menu.addItem(ActionMenuItem("自定义颜色…") { [weak workspace] in workspace?.chooseTabColor(id) })
+        menu.addItem(ActionMenuItem(L10n.text("common.custom_color")) { [weak workspace] in workspace?.chooseTabColor(id) })
         menu.addItem(.separator())
-        menu.addItem(ActionMenuItem("恢复连接默认颜色") { [weak workspace] in workspace?.setTabColor(nil, for: id) })
-        let save = ActionMenuItem("保存为此连接默认颜色") { [weak workspace] in _ = workspace?.saveTabColorAsDefault(id) }
+        menu.addItem(ActionMenuItem(L10n.text("session_tab_button.reset_to_connection_color")) { [weak workspace] in workspace?.setTabColor(nil, for: id) })
+        let save = ActionMenuItem(L10n.text("session_tab_button.save_as_connection_color")) { [weak workspace] in _ = workspace?.saveTabColorAsDefault(id) }
         save.isEnabled = workspace?.savedProfile(for: id) != nil; menu.addItem(save)
         return menu
     }

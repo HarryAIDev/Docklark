@@ -28,11 +28,11 @@ public enum ZPacketError: String, Equatable, Sendable {
     case crcMismatch, invalidEscape, invalidChecksumEncoding, packetTooLarge, cancelled
     public var message: String {
         switch self {
-        case .crcMismatch: return "数据包 CRC 校验不一致"
-        case .invalidEscape: return "数据包转义序列无效"
-        case .invalidChecksumEncoding: return "数据包 CRC 字段编码无效"
-        case .packetTooLarge: return "数据包超过 64 KiB 上限"
-        case .cancelled: return "远端取消了 ZMODEM 传输"
+        case .crcMismatch: return L10n.text("z_modem_codec.packet_crc_mismatch")
+        case .invalidEscape: return L10n.text("z_modem_codec.invalid_packet_escape_sequence")
+        case .invalidChecksumEncoding: return L10n.text("z_modem_codec.invalid_packet_crc_encoding")
+        case .packetTooLarge: return L10n.text("z_modem_codec.packet_exceeds_the_64_kib_limit")
+        case .cancelled: return L10n.text("z_modem_codec.the_remote_host_canceled_the_zmodem_transfer")
         }
     }
 }

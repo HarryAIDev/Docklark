@@ -36,10 +36,10 @@ public struct TransferPresentation: Equatable, Sendable {
     public var statusText: String {
         var text = message
         if [.preparing, .recovering, .confirming].contains(phase), stageElapsed >= 1 {
-            text += "（已等待 \(Int(min(stageElapsed, 86_400))) 秒）"
+            text += L10n.text("transfer_presentation.waiting_s", "\(Int(min(stageElapsed, 86_400)))")
         }
         if upload, isActive, sentBytes > bytes {
-            text += "\n已交给发送队列：\(ByteCountFormatter.string(fromByteCount: sentBytes, countStyle: .file))；进度以远端确认为准。"
+            text += L10n.text("transfer_presentation.nqueued_for_sending_progress_reflects_acknowledgment_from_the_remote", "\(ByteCountFormatter.string(fromByteCount: sentBytes, countStyle: .file))")
         }
         if let notice { text += "\n" + notice }
         return text
@@ -61,30 +61,30 @@ public struct TransferPresentation: Equatable, Sendable {
         switch event {
         case .started(let upload):
             self = Self(); self.upload = upload; sampleTime = time; byteChangeTime = time
-            enter(.preparing, message: upload ? "等待远端 rz 握手" : "等待远端文件信息", at: time)
+            enter(.preparing, message: upload ? L10n.text("transfer_presentation.waiting_for_remote_rz_handshake") : L10n.text("transfer_presentation.waiting_for_remote_file_information"), at: time)
         case .chooseUpload:
-            enter(.preparing, message: "请选择上传文件", at: time)
+            enter(.preparing, message: L10n.text("transfer_presentation.choose_files_to_upload"), at: time)
         case .fileStarted(let name, let size):
             beginFile(name: name, size: size, at: time)
-            enter(.preparing, message: "等待远端确认文件信息", at: time)
+            enter(.preparing, message: L10n.text("transfer_presentation.waiting_for_the_remote_host_to_accept_file_information"), at: time)
         case .offer(let offer):
             beginFile(name: offer.name, size: offer.size, at: time)
-            enter(.preparing, message: "等待选择保存目录", at: time)
+            enter(.preparing, message: L10n.text("transfer_presentation.waiting_for_a_download_folder"), at: time)
         case .sending(let name, let bytes, let total):
             if filename != name || self.total != total { beginFile(name: name, size: total, at: time) }
             sentBytes = bytes
         case .stage(let stage):
             switch stage {
-            case .waitingForPeer: enter(.preparing, message: upload ? "等待远端 rz 握手" : "等待远端文件信息", at: time)
-            case .offeringFile: enter(.preparing, message: "等待远端确认文件信息", at: time)
-            case .transferring: enter(.transferring, message: upload ? "正在上传" : "正在下载", at: time)
-            case .recovering: enter(.recovering, message: "正在重新同步数据流", at: time)
-            case .confirmingFile: enter(.confirming, message: upload ? "等待远端保存确认" : "正在安全保存文件", at: time)
-            case .finishing: enter(.confirming, message: "等待批次结束确认", at: time)
+            case .waitingForPeer: enter(.preparing, message: upload ? L10n.text("transfer_presentation.waiting_for_remote_rz_handshake") : L10n.text("transfer_presentation.waiting_for_remote_file_information"), at: time)
+            case .offeringFile: enter(.preparing, message: L10n.text("transfer_presentation.waiting_for_the_remote_host_to_accept_file_information"), at: time)
+            case .transferring: enter(.transferring, message: upload ? L10n.text("transfer_presentation.uploading") : L10n.text("transfer_presentation.downloading"), at: time)
+            case .recovering: enter(.recovering, message: L10n.text("transfer_presentation.resynchronizing_data_stream"), at: time)
+            case .confirmingFile: enter(.confirming, message: upload ? L10n.text("transfer_presentation.waiting_for_the_remote_host_to_confirm_the_save") : L10n.text("transfer_presentation.saving_file_securely"), at: time)
+            case .finishing: enter(.confirming, message: L10n.text("transfer_presentation.waiting_for_batch_completion_acknowledgment"), at: time)
             }
         case .retry(let reason, let offset, let attempt):
             retryCount += 1; bytesPerSecond = 0; sampleTime = time; sampleBytes = bytes
-            enter(.recovering, message: "\(reason)；从 \(offset) 字节重传（第 \(attempt) 次，最多 3 次）", at: time)
+            enter(.recovering, message: L10n.text("transfer_presentation.retransmitting_from_byte_attempt_of_3", "\(reason)", "\(offset)", "\(attempt)"), at: time)
         case .progress(let name, let bytes, let total):
             if filename != name || self.total != total || (fileFinished && bytes < self.bytes) {
                 beginFile(name: name, size: total, at: time)
@@ -95,16 +95,16 @@ public struct TransferPresentation: Equatable, Sendable {
             }
             if bytes != self.bytes { byteChangeTime = time }
             self.bytes = bytes
-            enter(.transferring, message: upload ? "正在上传" : "正在下载", at: time)
+            enter(.transferring, message: upload ? L10n.text("transfer_presentation.uploading") : L10n.text("transfer_presentation.downloading"), at: time)
             let elapsed = time - sampleTime
             if elapsed >= 0.25 || (bytes == total && elapsed > 0) {
                 bytesPerSecond = Double(max(0, bytes - sampleBytes)) / elapsed
                 sampleTime = time; sampleBytes = bytes
             }
             fileFinished = bytes == total
-        case .saved(let name): filename = name; enter(.confirming, message: "已保存：\(name)，等待批次结束", at: time)
+        case .saved(let name): filename = name; enter(.confirming, message: L10n.text("transfer_presentation.saved_waiting_for_batch_completion", "\(name)"), at: time)
         case .completed(let files, let skipped):
-            enter(.completed, message: "传输完成：\(files) 个文件；跳过 \(skipped) 个", at: time)
+            enter(.completed, message: L10n.plural("transfer_presentation.transfer_complete_files_skipped", count: files, "\(skipped)"), at: time)
             bytesPerSecond = 0
         case .completionNotice(let text): notice = text
         case .failed(let text):
@@ -115,6 +115,6 @@ public struct TransferPresentation: Equatable, Sendable {
         guard isActive else { return }; phase = .interrupted; message = reason; bytesPerSecond = 0
     }
     public mutating func cancel() {
-        guard isActive else { return }; phase = .cancelled; message = "用户取消了传输；该会话将断开。"; bytesPerSecond = 0
+        guard isActive else { return }; phase = .cancelled; message = L10n.text("transfer_presentation.transfer_canceled_by_user_this_session_will_disconnect"); bytesPerSecond = 0
     }
 }

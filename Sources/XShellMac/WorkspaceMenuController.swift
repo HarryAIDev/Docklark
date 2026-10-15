@@ -41,6 +41,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     private let showHelp: () -> Void
     private let showAbout: () -> Void
     private let isQuitting: () -> Bool
+    private let languageSettings = LanguageSettings()
     // Injectable without asking a headless test runner to own the macOS key window.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
 
@@ -60,17 +61,18 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let scope = WorkspaceMenuScope(system: true)
         let app = NSMenu(title: AppIdentity.name)
         app.addItem(commandItem(.about, scope: scope))
+        app.addItem(languageSettings.makeMenuItem())
         app.addItem(.separator())
-        let services = NSMenu(title: "服务")
-        let servicesItem = NSMenuItem(title: "服务", action: nil, keyEquivalent: "")
+        let services = NSMenu(title: L10n.text("workspace_menu_controller.services"))
+        let servicesItem = NSMenuItem(title: L10n.text("workspace_menu_controller.services"), action: nil, keyEquivalent: "")
         servicesItem.submenu = services; app.addItem(servicesItem); NSApp.servicesMenu = services
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 Docklark", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = app.addItem(withTitle: "隐藏其他应用", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: L10n.text("workspace_menu_controller.hide_docklark"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: L10n.text("workspace_menu_controller.hide_others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
-        app.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(withTitle: L10n.text("workspace_menu_controller.show_all"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "退出 Docklark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: L10n.text("workspace_menu_controller.quit_docklark"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appItem = NSMenuItem(title: AppIdentity.name, action: nil, keyEquivalent: "")
         appItem.submenu = app; root.addItem(appItem)
         for section in WorkspaceMenuSection.allCases {
@@ -179,7 +181,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             item.isEnabled = validateMenuItem(item)
         }
         if command == .splitRight || command == .splitBottom {
-            item.toolTip = "将当前标签移入新分屏，不重连 SSH。同组至少两个标签，且窗口须有足够空间。"
+            item.toolTip = L10n.text("workspace_menu_controller.move_this_tab_into_a_new_split_pane_without")
         }
         return item
     }
@@ -198,7 +200,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .openLogs, .exportLogs, .about, .opacity, .bringAllToFront:
             return true
         case .closeTab:
-            item.title = workspace == nil ? "关闭当前窗口" : binding.command.title
+            item.title = workspace == nil ? L10n.text("common.close_window") : binding.command.title
             return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
         case .closeWindow:
             return actionWindow(for: binding.scope)?.styleMask.contains(.closable) == true
@@ -212,7 +214,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .reconnect: return session != nil && session?.isClosing == false
         case .upload: return session?.canUpload == true
         case .fileTransfer:
-            item.toolTip = session?.auxiliaryUnavailableReason ?? "打开当前 SSH 入口的 SFTP；与资源监控设置无关。"
+            item.toolTip = session?.auxiliaryUnavailableReason ?? L10n.text("workspace_menu_controller.open_sftp_for_the_current_ssh_endpoint_independently_of")
             return session?.canOpenSFTP == true
         case .find: return workspace?.sessions.isEmpty == false
         case .clearSelection: return session?.terminal.selectionActive == true
@@ -225,7 +227,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             return workspace != nil && workspace?.window?.styleMask.contains(.fullScreen) == false
         case .fullScreen:
             let fullScreen = workspace?.window?.styleMask.contains(.fullScreen) == true
-            item.state = fullScreen ? .on : .off; item.title = fullScreen ? "退出全屏" : "进入全屏"
+            item.state = fullScreen ? .on : .off; item.title = fullScreen ? L10n.text("workspace_menu_controller.exit_full_screen") : L10n.text("workspace_menu_controller.enter_full_screen")
             return workspace != nil
         case .previousTab, .nextTab:
             return workspace.flatMap { $0.layout.pane($0.layout.activePane)?.tabs.count }.map { $0 > 1 } ?? false
@@ -338,9 +340,9 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .terminalColors: moveItems(from: TerminalColorSettings.shared.makeMenu(), to: menu)
         case .keyboard:
             if let submenu = workspace?.selected?.terminal.makeKeyboardMenu().submenu { moveItems(from: submenu, to: menu) }
-            else { placeholder("请先选择终端标签", in: menu) }
+            else { placeholder(L10n.text("workspace_menu_controller.select_a_terminal_tab_first"), in: menu) }
         case .recents:
-            guard let workspace else { placeholder("请先激活工作窗口", in: menu); return }
+            guard let workspace else { placeholder(L10n.text("workspace_menu_controller.activate_a_workspace_window_first"), in: menu); return }
             for entry in workspace.recents.value.entries.prefix(20) {
                 guard let profile = resolveRecent(entry, in: workspace) else { continue }
                 addAction(WorkspaceMenuRules.displayTitle(profile.name), to: menu) { [weak self] in
@@ -350,12 +352,12 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
                     workspace.open(current)
                 }
             }
-            if menu.items.isEmpty { placeholder("暂无最近连接", in: menu) }
+            if menu.items.isEmpty { placeholder(L10n.text("workspace_menu_controller.no_recent_connections"), in: menu) }
         case .openTabs:
-            guard let workspace else { placeholder("请先激活工作窗口", in: menu); return }
+            guard let workspace else { placeholder(L10n.text("workspace_menu_controller.activate_a_workspace_window_first"), in: menu); return }
             for (index, id) in workspace.layout.tabs.enumerated() {
                 guard let tab = workspace.tab(id) else { continue }
-                let title = tab.session?.displayName ?? "快速连接"
+                let title = tab.session?.displayName ?? L10n.text("common.quick_connect")
                 addAction("\(index + 1)  " + WorkspaceMenuRules.displayTitle(title), to: menu, checked: id == workspace.selectedTabID) { [weak self] in
                     guard let workspace = self?.workspace(for: scope), workspace.tab(id) != nil else { return }
                     workspace.select(id)
@@ -371,16 +373,16 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
                     window.makeKeyAndOrderFront(nil)
                 }
             }
-            if menu.items.isEmpty { placeholder("暂无工作窗口", in: menu) }
+            if menu.items.isEmpty { placeholder(L10n.text("workspace_menu_controller.no_workspace_windows"), in: menu) }
         case .tabColor:
             guard let workspace, let id = workspace.selectedTabID, let tab = workspace.tab(id) else {
-                placeholder("请先选择标签", in: menu); return
+                placeholder(L10n.text("workspace_menu_controller.select_a_tab_first"), in: menu); return
             }
-            addAction("自定义颜色…", to: menu) { [weak self] in self?.workspace(for: scope)?.chooseTabColor(id) }
-            addAction("跟随连接默认颜色", to: menu, checked: tab.appearance.colorOverride == nil) { [weak self] in
+            addAction(L10n.text("common.custom_color"), to: menu) { [weak self] in self?.workspace(for: scope)?.chooseTabColor(id) }
+            addAction(L10n.text("workspace_menu_controller.use_connection_default_color"), to: menu, checked: tab.appearance.colorOverride == nil) { [weak self] in
                 self?.workspace(for: scope)?.setTabColor(nil, for: id)
             }
-            addAction("保存为连接默认颜色", to: menu, enabled: workspace.savedProfile(for: id) != nil && store.loadError == nil) { [weak self] in
+            addAction(L10n.text("workspace_menu_controller.save_as_connection_default_color"), to: menu, enabled: workspace.savedProfile(for: id) != nil && store.loadError == nil) { [weak self] in
                 _ = self?.workspace(for: scope)?.saveTabColorAsDefault(id)
             }
         case .monitor: populateMonitor(menu)
@@ -399,34 +401,34 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let scope = menu.scope
         let session = workspace(for: scope)?.selected
         let ready = preferences.isEnabled && session?.resourceMonitorTarget != nil && session?.isTransferring == false
-        addAction("立即刷新当前标签", to: menu, enabled: ready) { [weak self] in
+        addAction(L10n.text("workspace_menu_controller.refresh_current_tab_now"), to: menu, enabled: ready) { [weak self] in
             guard preferences.isEnabled, let workspace = self?.workspace(for: scope),
                   workspace.selected?.resourceMonitorTarget != nil, workspace.selected?.isTransferring == false else { return }
             workspace.panes[workspace.layout.activePane]?.resourceMonitor.refreshNow()
         }
-        addAction(preferences.isEnabled ? "暂停监控（全部窗口）" : "恢复监控（全部窗口）", to: menu) {
+        addAction(preferences.isEnabled ? L10n.text("workspace_menu_controller.pause_monitoring_all_windows") : L10n.text("workspace_menu_controller.resume_monitoring_all_windows"), to: menu) {
             preferences.setEnabled(!preferences.isEnabled)
         }
-        menu.addItem(.separator()); placeholder("刷新间隔 · 全局设置", in: menu)
+        menu.addItem(.separator()); placeholder(L10n.text("common.refresh_interval_global_setting"), in: menu)
         for seconds in [1, 2, 5, 10, 30, 60] {
-            addAction("\(seconds) 秒" + (seconds == 5 ? "（默认）" : ""), to: menu, checked: preferences.interval == seconds) {
+            addAction(L10n.plural("resource_monitor_bar.seconds", count: seconds) + (seconds == 5 ? L10n.text("common.default") : ""), to: menu, checked: preferences.interval == seconds) {
                 _ = preferences.setInterval(seconds)
             }
         }
-        addAction("自定义间隔…", to: menu) { [weak self] in self?.customMonitorInterval() }
+        addAction(L10n.text("common.custom_interval"), to: menu) { [weak self] in self?.customMonitorInterval() }
     }
     private func customMonitorInterval() {
         let preferences = ResourceMonitorPreferences.shared
         let input = NSTextField(string: String(preferences.interval)); input.frame.size = NSSize(width: 220, height: 26)
-        let alert = NSAlert(); alert.messageText = "监控刷新间隔"
-        alert.informativeText = "请输入 1～3600 秒的整数，默认 5 秒。设置保存到本机并用于全部窗口；慢请求不会叠加。"
-        alert.accessoryView = input; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+        let alert = NSAlert(); alert.messageText = L10n.text("common.monitoring_refresh_interval")
+        alert.informativeText = L10n.text("resource_monitor_bar.enter_a_whole_number_from_1_to_3600_seconds")
+        alert.accessoryView = input; alert.addButton(withTitle: L10n.text("common.save")); alert.addButton(withTitle: L10n.text("common.cancel"))
         alert.window.initialFirstResponder = input
         while alert.runModal() == .alertFirstButtonReturn {
             let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }),
                let seconds = Int(text), preferences.setInterval(seconds) { return }
-            message("刷新间隔无效", "请输入 1～3600 秒之间的整数。")
+            message(L10n.text("common.invalid_refresh_interval"), L10n.text("resource_monitor_bar.enter_a_whole_number_from_1_to_3600_seconds_2"))
         }
     }
 }

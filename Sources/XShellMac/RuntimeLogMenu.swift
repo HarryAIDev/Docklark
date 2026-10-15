@@ -6,14 +6,14 @@ enum RuntimeLogMenu {
     /// Injectable callbacks let native menu tests change an isolated logger, not user preferences.
     static func make(current: RuntimeLog.Verbosity = RuntimeLog.shared.verbosity,
                      select: @escaping (RuntimeLog.Verbosity) -> Void = { RuntimeDiagnostics.shared.setVerbosity($0) }) -> NSMenu {
-        let menu = NSMenu(title: "日志等级"); menu.autoenablesItems = false
+        let menu = NSMenu(title: L10n.text("common.log_level")); menu.autoenablesItems = false
         for level in RuntimeLog.Verbosity.allCases {
             let item = ActionMenuItem(level.title) { select(level) }
             item.identifier = NSUserInterfaceItemIdentifier("Docklark.LogLevel." + level.rawValue)
             item.state = current == level ? .on : .off
             item.toolTip = level == .debug
-                ? "立即生效并记住选择；记录操作步骤和诊断元数据，不记录密码、终端内容或文件内容。"
-                : "记录关键运行事件、警告和错误；正常轮询抽样，相同错误合并。"
+                ? L10n.text("runtime_log_menu.applies_immediately_and_saves_your_choice_records_operations_and")
+                : L10n.text("runtime_log_menu.records_key_runtime_events_warnings_and_errors_routine_polling")
             menu.addItem(item)
         }
         return menu

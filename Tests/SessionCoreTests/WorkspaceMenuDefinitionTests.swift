@@ -8,7 +8,7 @@ final class WorkspaceMenuDefinitionTests: XCTestCase {
         }
     }
     func testSevenSectionsMatchReferenceOrder() {
-        XCTAssertEqual(WorkspaceMenuSection.allCases.map(\.title), ["文件", "编辑", "查看", "工具", "选项卡", "窗口", "帮助"])
+        XCTAssertEqual(WorkspaceMenuSection.allCases.map(\.title), [L10n.text("common.file"), L10n.text("common.edit"), L10n.text("workspace_menu_definition.view"), L10n.text("workspace_menu_definition.tools"), L10n.text("workspace_menu_definition.tabs"), L10n.text("workspace_menu_definition.window"), L10n.text("workspace_menu_definition.help")])
     }
     func testEveryCommandIsReachableExactlyOnce() {
         XCTAssertEqual(Set(commands), Set(WorkspaceMenuCommand.allCases))
@@ -69,7 +69,7 @@ final class WorkspaceMenuDefinitionTests: XCTestCase {
     }
     func testRemoteTitlesCannotInsertControlCharacters() {
         XCTAssertEqual(WorkspaceMenuRules.displayTitle("\n  主机\u{07}\u{1b}  \t"), "主机")
-        XCTAssertEqual(WorkspaceMenuRules.displayTitle("\n\t\u{07}"), "未命名")
+        XCTAssertEqual(WorkspaceMenuRules.displayTitle("\n\t\u{07}"), L10n.text("workspace_menu_definition.untitled"))
         XCTAssertEqual(WorkspaceMenuRules.displayTitle(String(repeating: "终", count: 500)).count, 80)
     }
 }

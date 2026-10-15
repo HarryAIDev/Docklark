@@ -82,7 +82,7 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 bash scripts/build-icon.sh "$app/Contents/Resources/Docklark.icns"
 bash scripts/collect-third-party-notices.sh "$root" "$app/Contents/Resources/ThirdPartyNotices"
 shopt -s nullglob
-for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
+for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"; done
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"

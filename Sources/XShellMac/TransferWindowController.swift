@@ -16,13 +16,13 @@ final class TransferWindowController: NSWindowController, NSWindowDelegate {
     private let total = label("—")
     private let bytes = label("—")
     private let speed = label("—")
-    private let status = NSTextField(wrappingLabelWithString: "准备传输")
-    private let heading = label("ZMODEM 文件传输")
+    private let status = NSTextField(wrappingLabelWithString: L10n.text("transfer_window_controller.preparing_transfer"))
+    private let heading = label(L10n.text("transfer_window_controller.zmodem_file_transfer"))
     let progress = NSProgressIndicator()
     let percentage = label("—")
-    private let byteHeading = label("已传大小：")
+    private let byteHeading = label(L10n.text("transfer_window_controller.transferred"))
     private var animatingProgress = false
-    let autoClose = NSButton(checkboxWithTitle: "传输完成后关闭此窗口", target: nil, action: nil)
+    let autoClose = NSButton(checkboxWithTitle: L10n.text("transfer_window_controller.close_this_window_when_the_transfer_completes"), target: nil, action: nil)
     private(set) var folderButton: NSButton!
     private(set) var cancelButton: NSButton!
     private let sessionName: () -> String
@@ -33,7 +33,7 @@ final class TransferWindowController: NSWindowController, NSWindowDelegate {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
-        window.title = "文件传输 · \(sessionName())"
+        window.title = L10n.text("transfer_window_controller.file_transfer", "\(sessionName())")
         autoClose.state = (defaults.object(forKey: "Docklark.Transfer.AutoClose") as? Bool ?? true) ? .on : .off
         autoClose.target = self; autoClose.action = #selector(autoCloseChanged)
         buildInterface(); window.center()
@@ -55,21 +55,21 @@ final class TransferWindowController: NSWindowController, NSWindowDelegate {
         percentage.widthAnchor.constraint(equalToConstant: 56).isActive = true
         let progressRow = NSStackView(views: [progress, percentage]); progressRow.spacing = 12
         progress.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let grid = NSGridView(views: [[label("文件名："), filename], [label("文件大小："), total],
-                                     [byteHeading, bytes], [label("传输速率："), speed]])
+        let grid = NSGridView(views: [[label(L10n.text("transfer_window_controller.file_name")), filename], [label(L10n.text("transfer_window_controller.file_size")), total],
+                                     [byteHeading, bytes], [label(L10n.text("transfer_window_controller.transfer_rate")), speed]])
         grid.rowSpacing = 10; grid.columnSpacing = 18
         for index in 0..<4 { grid.row(at: index).height = 20 }
         grid.setContentHuggingPriority(.required, for: .vertical)
-        grid.column(at: 0).width = 90
+        grid.column(at: 0).width = L10n.language == .english ? 170 : 90
         filename.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         filename.lineBreakMode = .byTruncatingMiddle
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         status.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
-        folderButton = ActionButton("打开文件夹") { [weak self] in
+        folderButton = ActionButton(L10n.text("transfer_window_controller.open_folder")) { [weak self] in
             if let directory = self?.snapshot.localDirectory { NSWorkspace.shared.open(directory) }
         }
-        cancelButton = ActionButton("取消传输") { [weak self] in self?.window?.performClose(nil) }
+        cancelButton = ActionButton(L10n.text("transfer_window_controller.cancel_transfer")) { [weak self] in self?.window?.performClose(nil) }
         let buttons = NSStackView(views: [folderButton, cancelButton]); buttons.spacing = 12
         let stack = NSStackView(views: [header, progressRow, grid, status, autoClose, buttons])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12; stack.distribution = .fill
@@ -89,14 +89,14 @@ final class TransferWindowController: NSWindowController, NSWindowDelegate {
             showWindow(nil); window?.makeKeyAndOrderFront(nil)
             Self.visibleControllers[id] = self
         }
-        let direction = state.upload ? "发送" : "接收"
-        window?.title = "文件传输：ZMODEM \(direction) · \(sessionName())"
-        heading.stringValue = "ZMODEM \(direction)文件"
-        filename.stringValue = state.filename.isEmpty ? "等待文件信息…" : state.filename
+        let direction = state.upload ? L10n.text("transfer.direction.upload") : L10n.text("transfer.direction.download")
+        window?.title = L10n.text("transfer_window_controller.file_transfer_zmodem", "\(direction)", "\(sessionName())")
+        heading.stringValue = L10n.text("transfer_window_controller.zmodem_files", "\(direction)")
+        filename.stringValue = state.filename.isEmpty ? L10n.text("transfer_window_controller.waiting_for_file_information") : state.filename
         filename.toolTip = state.filename
         total.stringValue = state.total.map(Self.byteText) ?? "—"
         bytes.stringValue = Self.byteText(state.bytes)
-        speed.stringValue = state.bytesPerSecond > 0 ? "\(Self.byteText(Int64(min(state.bytesPerSecond, Double(Int64.max / 2))))) / 秒" : "—"
+        speed.stringValue = state.bytesPerSecond > 0 ? L10n.text("transfer_window_controller.second", "\(Self.byteText(Int64(min(state.bytesPerSecond, Double(Int64.max / 2)))))") : "—"
         // Stop while still indeterminate, then change mode. Do not repeatedly
         // restart an AppKit animation on every byte update or reuse it for a known total.
         let shouldAnimate = state.isActive && state.total == nil
@@ -105,11 +105,11 @@ final class TransferWindowController: NSWindowController, NSWindowDelegate {
         if shouldAnimate && !animatingProgress { progress.startAnimation(nil); animatingProgress = true }
         progress.doubleValue = state.fraction
         percentage.stringValue = state.total != nil || state.phase == .completed ? String(format: "%.1f%%", state.fraction * 100) : "—"
-        byteHeading.stringValue = state.upload ? "远端已确认：" : "已接收大小："
+        byteHeading.stringValue = state.upload ? L10n.text("transfer_window_controller.acknowledged_by_remote_host") : L10n.text("transfer_window_controller.received")
         status.stringValue = state.statusText
         status.toolTip = status.stringValue
         folderButton.isEnabled = state.localDirectory != nil
-        cancelButton.title = state.isActive ? "取消传输" : "关闭"
+        cancelButton.title = state.isActive ? L10n.text("transfer_window_controller.cancel_transfer") : L10n.text("common.close")
         if state.phase != .idle, !state.isActive, !state.mayAutoClose, window?.isVisible != true {
             showWindow(nil); window?.orderFront(nil); Self.visibleControllers[id] = self
         }

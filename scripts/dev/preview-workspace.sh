@@ -10,6 +10,8 @@ cd "$root"
 xcrun swift build --arch arm64 --product XShellMac
 bin_dir="$(xcrun swift build --arch arm64 --show-bin-path)"
 app="$root/build/preview.noindex/Docklark Preview.app"
+# Remove only the obsolete resource layout left by earlier development previews.
+if [[ -d "$app/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/XShellMac_SessionCore.bundle"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/XShellMac" "$app/Contents/MacOS/DocklarkPreview"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -19,6 +21,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>DocklarkPreview</string>
 <key>CFBundleIdentifier</key><string>dev.harry.docklark.workspace-preview</string>
 <key>CFBundleName</key><string>Docklark Preview</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -29,7 +33,7 @@ if [[ "${1:-}" == "--home" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :DocklarkHomePreview bool true' "$app/Contents/Info.plist"
 fi
 shopt -s nullglob
-for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/$(basename "$bundle")"; done
+for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"; done
 /usr/bin/codesign --force --sign - "$app"
 printf '\nOffline preview: %s\n' "$app"
 printf 'Open this app in Finder. It uses a temporary catalog and does not start SSH.\n'

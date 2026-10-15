@@ -32,7 +32,7 @@ final class RemoteMetricsTests: XCTestCase {
         XCTAssertEqual(sample.memoryUsedKiB, 600); XCTAssertEqual(sample.memoryPercent, 60)
         XCTAssertEqual(sample.swapUsedKiB, 512); XCTAssertEqual(sample.swapPercent, 50)
         XCTAssertEqual(sample.load, [1.5, 2.25, 0.8]); XCTAssertEqual(sample.cpuCount, 8)
-        XCTAssertEqual(sample.uptimeLabel, "0小时 20分"); XCTAssertFalse(sample.memoryIsEstimated)
+        XCTAssertEqual(sample.uptimeLabel, L10n.text("remote_metrics.h_m", "0", "20")); XCTAssertFalse(sample.memoryIsEstimated)
     }
     func testCPUUsesIntervalDeltaAndDoesNotDoubleCountGuestTime() throws {
         let first = try RemoteMetricsSample.parse(metricsFixture())

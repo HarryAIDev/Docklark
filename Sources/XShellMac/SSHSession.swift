@@ -56,7 +56,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private(set) var transferWindow: TransferWindowController?
     var approveTransferCancellation: (() -> Bool)?
     var isRunning: Bool { localProcess != nil || remoteProcess != nil }
-    private(set) var statusText = "未连接"
+    private(set) var statusText = L10n.text("common.not_connected")
     var transferText: String { transferState.message + (transferState.notice.map { " · " + $0 } ?? "") }
     var transferFraction: Double { transferState.fraction }
     var onChanged: (() -> Void)?
@@ -77,27 +77,27 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     // A connected entry stays actionable so that a missing channel produces a useful explanation.
     var canOpenSFTP: Bool { state == .connected && !disconnecting }
     var auxiliaryUnavailableReason: String? {
-        if state == .connecting { return "等待 SSH 认证完成" }
-        if state == .local { return "本地终端 · 请先建立 SSH 连接" }
-        guard state == .connected, !disconnecting else { return "连接后采集 Linux / macOS 资源" }
+        if state == .connecting { return L10n.text("ssh_session.waiting_for_ssh_authentication") }
+        if state == .local { return L10n.text("ssh_session.local_shell_establish_an_ssh_connection_first") }
+        guard state == .connected, !disconnecting else { return L10n.text("common.connect_to_monitor_linux_macos_resources") }
         if resourceMonitorTarget != nil { return nil }
-        return channelPreparationError ?? "独立 SSH 通道未就绪，请重新连接当前标签。"
+        return channelPreparationError ?? L10n.text("ssh_session.the_dedicated_ssh_channel_is_not_ready_reconnect_this")
     }
 
     /// Lazily resolve the authenticated entry, not a remote channel or monitor UI state.
     /// A failed attempt is retryable; it never disables the main connection's control socket.
     func prepareConnectionChannel() throws -> SSHConnectionChannel {
-        guard canOpenSFTP else { throw ConfigurationError("请先完成当前标签的 SSH 登录。") }
+        guard canOpenSFTP else { throw ConfigurationError(L10n.text("ssh_session.complete_ssh_login_in_this_tab_first")) }
         if let channel = connectionChannel, channel.target.generation == inputGeneration { return channel }
         do {
             guard let socketPath = multiplexingSocketPath else {
-                throw ConfigurationError(channelPreparationError ?? "SSH 本地复用未就绪，请重新连接当前标签。")
+                throw ConfigurationError(channelPreparationError ?? L10n.text("ssh_session.local_ssh_multiplexing_is_not_ready_reconnect_this_tab"))
             }
             let host: String, username: String, port: Int
             if let invocation = lastManualInvocation {
                 guard let resolvedHost = invocation.resolvedHost, let resolvedPort = invocation.resolvedPort,
                       let resolvedUsername = invocation.resolvedUsername else {
-                    throw ConfigurationError("手动 SSH 未提供解析后的入口信息，请退出后重新建立连接。")
+                    throw ConfigurationError(L10n.text("ssh_session.the_manual_ssh_connection_did_not_provide_resolved_endpoint"))
                 }
                 host = resolvedHost; port = resolvedPort; username = resolvedUsername
             } else {
@@ -136,7 +136,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         terminal.canDisconnect = { [weak self] in self?.canDisconnect == true }
         terminal.canStartLocal = { [weak self] in self?.state == .localFailed }
         terminal.onStartLocal = { [weak self] in self?.startLocalShell() }
-        terminal.sessionLabel = { [weak self] in self?.displayName ?? "当前会话" }
+        terminal.sessionLabel = { [weak self] in self?.displayName ?? L10n.text("common.current_session") }
         terminal.inputTargetToken = { [weak self] in self?.inputGeneration }
         terminal.onUpload = { [weak self] in self?.requestUpload() }
         terminal.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
@@ -187,6 +187,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func environment() -> [String: String] {
         var result = environmentOverride ?? ProcessInfo.processInfo.environment
         for key in Array(result.keys) where key.hasPrefix("DOCKLARK_") || key.hasPrefix("SSH_ASKPASS") { result.removeValue(forKey: key) }
+        result[AppLanguage.environmentKey] = L10n.language.rawValue
         result["TERM"] = "xterm-256color"; result["SHELL"] = "/bin/zsh"
         result["LANG"] = result["LANG"] ?? "en_US.UTF-8"
         result["LC_CTYPE"] = result["LC_CTYPE"] ?? "en_US.UTF-8"
@@ -220,12 +221,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             let control = try prepareBridge()
             let env = try control.shellEnvironment(environment())
             let child = makeProcess(); localProcess = child
-            endpointLabel = "本机 · \(NSUserName())"; automaticName = "本地终端"
-            transition(.local, "本地终端", newTarget: true)
-            feed(Array("\r\n[已切换到本地终端]\r\n".utf8))
+            endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())"); automaticName = L10n.text("ssh_session.local_shell")
+            transition(.local, L10n.text("ssh_session.local_shell"), newTarget: true)
+            feed(Array(L10n.text("ssh_session.r_n_switched_to_local_shell_r_n").utf8))
             child.child.startProcess(executable: "/bin/zsh", args: ["-il"], environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: localDirectory)
         } catch {
-            transition(.localFailed, "本地终端启动失败；右键可重试", newTarget: true)
+            transition(.localFailed, L10n.text("ssh_session.local_shell_failed_to_start_right_click_to_retry"), newTarget: true)
             feed(Array("\r\n\(error.localizedDescription)\r\n".utf8))
         }
     }
@@ -244,7 +245,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             let child = makeProcess(); remoteProcess = child
             automaticName = lastManualInvocation?.endpoint ?? profile.name
             endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
-            transition(.connecting, "正在连接 SSH…", newTarget: true)
+            transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             configureTransfer(); transferState = TransferPresentation(); destination = nil
             timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tickTransfer() }
@@ -269,7 +270,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             child.child.startProcess(executable: "/usr/bin/ssh", args: args,
                 environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: lastManualInvocation?.directory)
         } catch {
-            feed(Array("\r\nSSH 启动失败：\(error.localizedDescription)\r\n".utf8))
+            feed(Array(L10n.text("ssh_session.r_nunable_to_start_ssh_r_n", "\(error.localizedDescription)").utf8))
             cleanRemote(); returnToLocal(exitCode: 1)
         }
     }
@@ -277,7 +278,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard xs_process_matches_executable(pid, helperExecutable) == 1 else { bridge?.finish(client, exitCode: 1); return }
         if request.kind == "connected", request.ticket == inputGeneration, state == .connecting,
            let remote = remoteProcess, xs_process_descends_from(pid, remote.child.shellPid) == 1 {
-            transition(.connected, "SSH 已连接；当前资产以终端为准")
+            transition(.connected, L10n.text("ssh_session.ssh_connected_see_the_terminal_for_the_current_target"))
             bridge?.finish(client, exitCode: 0); return
         }
         if request.kind == "ssh", state == .local, bridgeClient == nil,
@@ -290,19 +291,19 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     func disconnect() {
         guard canDisconnect else { return }
-        stopIntent = .returnLocal; beginStop(.switching, "正在断开 SSH…", stopLocal: false)
+        stopIntent = .returnLocal; beginStop(.switching, L10n.text("ssh_session.disconnecting_ssh"), stopLocal: false)
     }
     func reconnect() {
         guard !isClosing, state != .closed else { return }
         stopIntent = .reconnect
         if !isRunning { stopIntent = .returnLocal; startRemote(); return }
         rememberLocalDirectory()
-        beginStop(.switching, "正在重新连接…", stopLocal: true)
+        beginStop(.switching, L10n.text("ssh_session.reconnecting"), stopLocal: true)
     }
     func close() {
         guard state != .closed, stopIntent != .close else { return }
         stopIntent = .close
-        beginStop(.closing, "正在关闭终端…", stopLocal: true)
+        beginStop(.closing, L10n.text("ssh_session.closing_terminal"), stopLocal: true)
         finishStopIfReady()
     }
     private func rememberLocalDirectory() {
@@ -311,7 +312,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if xs_process_directory(local.child.shellPid, &path, Int32(path.count)) == 1 { localDirectory = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
     }
     private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
-        interruptTransfer("SSH 已断开，文件传输已停止。")
+        interruptTransfer(L10n.text("ssh_session.ssh_disconnected_file_transfer_stopped"))
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         transition(next, text, newTarget: true)
         askPassContext?.close(); askPassContext = nil; dismissChooser()
@@ -331,8 +332,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func returnToLocal(exitCode: Int32) {
         stopIntent = .returnLocal
         if localProcess != nil {
-            automaticName = "本地终端"; endpointLabel = "本机 · \(NSUserName())"
-            transition(.local, "本地终端", newTarget: true)
+            automaticName = L10n.text("ssh_session.local_shell"); endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
+            transition(.local, L10n.text("ssh_session.local_shell"), newTarget: true)
             if let client = bridgeClient { bridgeClient = nil; bridge?.finish(client, exitCode: exitCode) }
         } else { startLocalShell() }
     }
@@ -343,7 +344,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             stopIntent = .returnLocal; startRemote()
         } else if stopIntent == .close {
             bridge?.close(); bridge = nil
-            transition(.closed, "终端已关闭", newTarget: true); transferWindow?.window?.close(); onFinished?()
+            transition(.closed, L10n.text("ssh_session.terminal_closed"), newTarget: true); transferWindow?.window?.close(); onFinished?()
         }
     }
     private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
@@ -354,15 +355,15 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func ended(_ id: UUID, exitCode: Int32?, error: String?) {
         if remoteProcess?.id == id {
-            interruptTransfer("SSH 已断开，文件传输已停止。")
+            interruptTransfer(L10n.text("ssh_session.ssh_disconnected_file_transfer_stopped"))
             cleanRemote()
-            feed(Array("\r\n[\(error ?? "SSH 已结束（退出码 \(exitCode ?? 130)）")]\r\n".utf8))
+            feed(Array("\r\n[\(error ?? L10n.text("ssh_session.ssh_exited_exit_code", "\(exitCode ?? 130)"))]\r\n".utf8))
             if stopIntent == .returnLocal { returnToLocal(exitCode: exitCode ?? 130) }
             else { finishStopIfReady() }
         } else if localProcess?.id == id {
             localProcess = nil
             if let error, stopIntent == .returnLocal, remoteProcess == nil {
-                transition(.localFailed, error + "；右键可重试", newTarget: true)
+                transition(.localFailed, error + L10n.text("ssh_session.right_click_to_retry"), newTarget: true)
             } else if stopIntent == .returnLocal {
                 close()
             } else { finishStopIfReady() }
@@ -371,19 +372,19 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     @discardableResult
     func sendCommand(_ text: String, execute: Bool, expectedGeneration: UUID? = nil, focusTerminal: Bool = true) -> Bool {
         guard canSendCommands, expectedGeneration == nil || expectedGeneration == inputGeneration else {
-            message("命令未发送", "当前终端无法输入、正在传输，或目标已变化。"); return false
+            message(L10n.text("common.command_not_sent"), L10n.text("ssh_session.the_terminal_cannot_accept_input_a_transfer_is_active")); return false
         }
         do {
-            try QuickCommand(name: "发送", text: text, mode: execute ? .execute : .send).validate()
+            try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
             guard enqueue(Array(text.utf8) + (execute ? [13] : [])) else { return false }
             if focusTerminal { ownerWindow?.makeFirstResponder(terminal) }; return true
-        } catch { message("命令未发送", error.localizedDescription); return false }
+        } catch { message(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
     }
     @discardableResult
     private func enqueue(_ bytes: [UInt8]) -> Bool {
         guard state.acceptsInput, !disconnecting, process != nil, !bytes.isEmpty else { return false }
         guard queuedBytes + bytes.count <= 512 * 1024 else {
-            interruptTransfer("发送队列超限，已停止连接。"); if state.isRemote { disconnect() } else { close() }; return false
+            interruptTransfer(L10n.text("ssh_session.send_queue_exceeded_the_limit_the_connection_was_stopped")); if state.isRemote { disconnect() } else { close() }; return false
         }
         outgoing.append(bytes); queuedBytes += bytes.count; pumpWriter(); return true
     }
@@ -399,18 +400,18 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 switch result {
                 case .success: self.pumpWriter()
                 case .failure:
-                    self.interruptTransfer("写入终端失败，连接已停止。")
+                    self.interruptTransfer(L10n.text("ssh_session.unable_to_write_to_the_terminal_the_connection_was"))
                     if self.state.isRemote { self.disconnect() } else { self.close() }
                 }
             }
         }
     }
     func requestUpload(urls: [URL]? = nil) {
-        guard canUpload else { message("不能开始上传", "请先建立 SSH 连接，并等待当前文件传输结束；本地终端不提供远程上传。"); return }
+        guard canUpload else { message(L10n.text("ssh_session.unable_to_start_upload"), L10n.text("ssh_session.establish_an_ssh_connection_and_wait_for_any_current")); return }
         if let urls { confirmUpload(urls); return }
         guard let ownerWindow, ownerWindow.attachedSheet == nil else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
-        panel.message = "选择上传文件；接下来确认当前目标主机及目录。"
+        panel.message = L10n.text("ssh_session.choose_files_to_upload_you_will_then_confirm_the")
         chooser = panel
         panel.beginSheetModal(for: ownerWindow) { [weak self] result in
             guard let self, self.chooser === panel else { return }
@@ -421,11 +422,11 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func confirmUpload(_ urls: [URL]) {
         guard canUpload else { return }
         let ticket = inputGeneration
-        guard urls.count <= TransferLimits.fileCount else { message("文件过多", "每批最多 256 个普通文件。"); return }
+        guard urls.count <= TransferLimits.fileCount else { message(L10n.text("ssh_session.too_many_files"), L10n.text("ssh_session.each_batch_supports_up_to_256_regular_files")); return }
         let names = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
-        guard confirm("上传到“\(displayName)”？",
-            "入口：\(endpointLabel)\n\(names)\n共 \(urls.count) 个文件。\n\n请确认终端已进入目标服务器 shell 且当前目录可写，不是 JumpServer 菜单、密码提示或编辑器。将向此会话发送 rz -E；实际目标和目录以终端为准。",
-            accept: "确认并上传") else { return }
+        guard confirm(L10n.text("ssh_session.upload_to", "\(displayName)"),
+            L10n.text("ssh_session.endpoint_n_nfiles_n_nconfirm_that_the_terminal_is", "\(endpointLabel)", "\(names)", "\(urls.count)"),
+            accept: L10n.text("ssh_session.confirm_upload")) else { return }
         guard canUpload, inputGeneration == ticket else { return }
         do {
             let preparationStarted = ProcessInfo.processInfo.systemUptime
@@ -435,13 +436,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             try transfer.prepareUpload(files)
             rememberUploadFiles(urls, files: files)
             enqueue(Array("rz -E\r".utf8))
-        } catch { message("未开始上传", error.localizedDescription) }
+        } catch { message(L10n.text("ssh_session.upload_not_started"), error.localizedDescription) }
     }
     @discardableResult
     func cancelTransfer() -> Bool {
         guard isTransferring else { return false }
         let batch = transferState.batchID
-        let approved = approveTransferCancellation?() ?? confirm("取消传输并断开“\(displayName)”？", "为防止剩余文件数据被当成命令，取消会断开这个标签。其他标签和窗口不受影响。", accept: "取消并断开")
+        let approved = approveTransferCancellation?() ?? confirm(L10n.text("ssh_session.cancel_transfer_and_disconnect", "\(displayName)"), L10n.text("ssh_session.canceling_disconnects_this_tab_to_prevent_remaining_file_data"), accept: L10n.text("common.cancel_disconnect"))
         guard approved, isTransferring, transferState.batchID == batch else { return false }
         transferState.cancel(); transfer.cancel(); return true
     }
@@ -482,7 +483,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func publishTransfer() {
         guard transferState.phase != .idle else { return }
         if transferWindow == nil {
-            let controller = TransferWindowController(sessionName: { [weak self] in self?.displayName ?? "已关闭的会话" })
+            let controller = TransferWindowController(sessionName: { [weak self] in self?.displayName ?? L10n.text("ssh_session.closed_session") })
             controller.onCancel = { [weak self] in self?.cancelTransfer() ?? false }
             transferWindow = controller
         }
@@ -503,10 +504,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         publishTransfer()
     }
     private func selectFilesForRemoteRequest() {
-        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: "无法打开文件选择窗口。"); return }
+        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: L10n.text("ssh_session.unable_to_open_the_file_picker")); return }
         let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.message = "“\(displayName)”请求接收文件。只发送你在此明确选择的文件。取消会断开本会话。"
+        panel.message = L10n.text("ssh_session.is_requesting_files_only_files_you_explicitly_select_here", "\(displayName)")
         chooser = panel
         panel.beginSheetModal(for: transferHost) { [weak self] result in
             guard let self, self.chooser === panel else { return }; self.chooser = nil
@@ -526,10 +527,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             return
         }
         publishTransfer()
-        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: "无法打开保存位置选择窗口。"); return }
+        guard let transferHost = transferWindow?.window, transferHost.attachedSheet == nil else { transfer.cancel(reason: L10n.text("ssh_session.unable_to_open_the_download_folder_picker")); return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.canCreateDirectories = true; panel.allowsMultipleSelection = false; panel.prompt = "接收此批文件"
-        panel.message = "来自“\(displayName)”：\(offer.name)，\(ByteCountFormatter.string(fromByteCount: offer.size, countStyle: .file))。\n选择本次 sz 批次的保存目录，后续文件保存到同一目录。同名文件自动改名，不覆盖；不会自动打开文件。取消会断开此会话。"
+        panel.canCreateDirectories = true; panel.allowsMultipleSelection = false; panel.prompt = L10n.text("ssh_session.receive_this_batch")
+        panel.message = L10n.text("ssh_session.from_nchoose_a_download_folder_for_this_sz_batch", "\(displayName)", "\(offer.name)", "\(ByteCountFormatter.string(fromByteCount: offer.size, countStyle: .file))")
         chooser = panel
         panel.beginSheetModal(for: transferHost) { [weak self] result in
             guard let self, self.chooser === panel else { return }; self.chooser = nil

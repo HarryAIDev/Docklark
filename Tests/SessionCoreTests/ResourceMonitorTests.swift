@@ -54,7 +54,7 @@ final class ResourceMonitorTests: XCTestCase {
         XCTAssertEqual(cancellations, 1)
         monitor.refreshNow(); monitor.configure(target: entry, interval: 17, enabled: false, idleReason: "test")
         XCTAssertEqual(cancellations, 2); monitor.refreshNow(); XCTAssertEqual(requests, 2)
-        XCTAssertEqual(monitor.presentation.message, "监控已暂停")
+        XCTAssertEqual(monitor.presentation.message, L10n.text("resource_monitor.monitoring_paused"))
     }
     func testFailureMarksOldDataStaleAndRecoveryNeedsNewCPUBaseline() async throws {
         var replies: [ResourceMonitor.Completion] = []

@@ -285,7 +285,7 @@ final class TransferRecoveryTests: XCTestCase {
         state.consume(.stage(.confirmingFile), at: 1)
         XCTAssertEqual(state.bytes, 0); XCTAssertEqual(state.sentBytes, 100); XCTAssertEqual(state.fraction, 0)
         XCTAssertTrue(state.isActive); XCTAssertFalse(state.mayAutoClose)
-        state.tick(at: 7); XCTAssertEqual(state.stageElapsed, 6); XCTAssertTrue(state.statusText.contains("6 秒"))
+        state.tick(at: 7); XCTAssertEqual(state.stageElapsed, 6); XCTAssertTrue(state.statusText.contains(L10n.text("transfer_presentation.waiting_s", "6")))
         state.consume(.progress(name: "data", bytes: 100, total: 100), at: 8)
         state.consume(.stage(.finishing), at: 8)
         XCTAssertEqual(state.fraction, 1); XCTAssertFalse(state.mayAutoClose)

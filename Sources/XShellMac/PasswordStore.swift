@@ -28,8 +28,8 @@ final class KeychainPasswords: PasswordVault {
          kSecAttrSynchronizable as String: false]
     }
     private func failure(_ status: OSStatus) -> ConfigurationError {
-        let detail = SecCopyErrorMessageString(status, nil) as String? ?? "系统错误 \(status)"
-        return ConfigurationError("无法访问 macOS 钥匙串：\(detail)。请解锁登录钥匙串并允许 Docklark 访问；不会改为明文保存。")
+        let detail = SecCopyErrorMessageString(status, nil) as String? ?? L10n.text("password_store.system_error", "\(status)")
+        return ConfigurationError(L10n.text("password_store.unable_to_access_macos_keychain_unlock_your_login_keychain", "\(detail)"))
     }
     func password(account: String) throws -> String? {
         var request = query(account)
@@ -40,7 +40,7 @@ final class KeychainPasswords: PasswordVault {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw failure(status) }
         guard let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
-            throw ConfigurationError("钥匙串密码格式无效，请在编辑连接中重新输入密码。")
+            throw ConfigurationError(L10n.text("password_store.invalid_keychain_password_format_edit_the_connection_and_enter"))
         }
         return value
     }

@@ -35,7 +35,7 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public var cpuPercent: Double?
     public var updatedAt: Date?
     public var isStale = false
-    public var message = "连接后采集 Linux / macOS 资源"
+    public var message = L10n.text("common.connect_to_monitor_linux_macos_resources")
     public init() {}
 }
 
@@ -52,7 +52,7 @@ public final class ResourceMonitor {
     private var target: RemoteMonitorTarget?
     private var interval = ResourceMonitorPreferences.defaultInterval
     private var enabled = true
-    private var idleReason = "连接后采集 Linux / macOS 资源"
+    private var idleReason = L10n.text("common.connect_to_monitor_linux_macos_resources")
     private var epoch = UUID()
     private var previous: RemoteMetricsSample?
     private var lastDiagnosticState: String?
@@ -78,7 +78,7 @@ public final class ResourceMonitor {
         previous = nil; lastDiagnosticState = nil; presentation = ResourceMonitorPresentation()
         RuntimeLog.shared.record(.info, "monitor", "configured", fields: ["generation": target?.generation.uuidString ?? "none",
             "enabled": String(enabled), "interval": String(interval), "has_target": String(target != nil)])
-        presentation.message = !enabled ? "监控已暂停" : (target == nil ? idleReason : "正在采集…")
+        presentation.message = !enabled ? L10n.text("resource_monitor.monitoring_paused") : (target == nil ? idleReason : L10n.text("resource_monitor.collecting"))
         onChange?()
         guard enabled, target != nil else { return }
         if schedulesAutomatically {
@@ -114,14 +114,14 @@ public final class ResourceMonitor {
                 epoch = UUID(); let cancel = cancelRequest; cancelRequest = nil; isCollecting = false; cancel?()
             }
             previous = nil; presentation.isStale = presentation.sample != nil
-            presentation.message = "窗口不可见 · 暂停采集"; onChange?(); return
+            presentation.message = L10n.text("common.window_hidden_monitoring_paused"); onChange?(); return
         }
         guard !isCollecting else {
             RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "request_in_flight", "generation": target.generation.uuidString])
             return
         }
         if let date = presentation.updatedAt, Date().timeIntervalSince(date) > Double(interval) + 8 {
-            presentation.isStale = true; presentation.message = "数据已过期 · 正在重新采集"; onChange?()
+            presentation.isStale = true; presentation.message = L10n.text("resource_monitor.data_stale_refreshing"); onChange?()
         }
         isCollecting = true
         let ticket = epoch
@@ -134,7 +134,7 @@ public final class ResourceMonitor {
             guard self.canPoll() else {
                 trace.finish("not_visible")
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
-                self.presentation.message = "窗口不可见 · 暂停采集"; self.onChange?(); return
+                self.presentation.message = L10n.text("common.window_hidden_monitoring_paused"); self.onChange?(); return
             }
             do {
                 let bytes = try result.get()
@@ -143,7 +143,7 @@ public final class ResourceMonitor {
                 self.presentation.cpuPercent = sample.cpuPercent(since: self.previous)
                 self.previous = sample; self.presentation.sample = sample
                 self.presentation.updatedAt = Date(); self.presentation.isStale = false
-                self.presentation.message = "采集主机：\(sample.hostname)"
+                self.presentation.message = L10n.text("resource_monitor.monitoring_host", "\(sample.hostname)")
                 if self.lastDiagnosticState != "ready" {
                     RuntimeLog.shared.record(.info, "monitor", "sample_ready", fields: ["generation": target.generation.uuidString,
                         "recovered": String(self.lastDiagnosticState != nil), "cpu_baseline_ready": String(self.presentation.cpuPercent != nil)])

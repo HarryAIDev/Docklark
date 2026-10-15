@@ -17,7 +17,7 @@ final class ConnectionManagerUITests: XCTestCase {
         XCTAssertEqual(controller.formRows.count, 11)
         XCTAssertFalse(window.styleMask.contains(.resizable))
         let titles = descendants(root).compactMap { ($0 as? NSButton)?.title }
-        XCTAssertTrue(titles.contains("保存并连接")); XCTAssertTrue(titles.contains("保存"))
+        XCTAssertTrue(titles.contains(L10n.text("connection_editor_controller.save_connect"))); XCTAssertTrue(titles.contains(L10n.text("common.save")))
     }
     func testManagerProvidesFoldersAndContextualFavoriteButton() async throws {
         _ = NSApplication.shared
@@ -34,9 +34,9 @@ final class ConnectionManagerUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(outline.numberOfRows, 4)
         let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first { !($0 is NSOutlineView) })
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        let favorite = try XCTUnwrap(views.compactMap { $0 as? ActionButton }.first { $0.title == "添加收藏" })
+        let favorite = try XCTUnwrap(views.compactMap { $0 as? ActionButton }.first { $0.title == L10n.text("catalog_manager_controller.add_to_favorites") })
         favorite.handler?()
-        XCTAssertEqual(favorite.title, "取消收藏"); XCTAssertTrue(store.value.connections[0].favorite)
+        XCTAssertEqual(favorite.title, L10n.text("catalog_manager_controller.remove_from_favorites")); XCTAssertTrue(store.value.connections[0].favorite)
         XCTAssertTrue(store.modify { $0.connections.removeAll() })
         XCTAssertTrue(store.value.connectionFolders.contains("正式/数据库"))
     }

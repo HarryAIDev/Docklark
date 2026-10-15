@@ -27,26 +27,26 @@ final class SFTPLocalDirectory {
     init(url: URL) throws {
         guard url.isFileURL else { throw SFTPError.invalidPath }
         self.url = url; descriptor = xs_open_directory(url.path)
-        guard descriptor >= 0 else { throw sftpLocalError("无法打开目录") }
+        guard descriptor >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_open_folder")) }
     }
     private init(url: URL, descriptor: Int32) { self.url = url; self.descriptor = descriptor }
     deinit { sftpCloseDescriptor(descriptor) }
     func attributes(_ name: String) throws -> SFTPAttributes {
         try SFTPPath.validateName(name)
         var info = stat()
-        guard fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw sftpLocalError("无法读取文件属性") }
+        guard fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_read_file_attributes")) }
         return sftpAttributes(info)
     }
     func requireAbsent(_ name: String) throws {
         try SFTPPath.validateName(name)
         var info = stat()
         if fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { throw SFTPError.collision(SFTPPath.display(name)) }
-        guard errno == ENOENT else { throw sftpLocalError("无法检查目标文件") }
+        guard errno == ENOENT else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_inspect_destination_file")) }
     }
     func openDirectory(_ name: String) throws -> SFTPLocalDirectory {
         try SFTPPath.validateName(name)
         let fd = openat(descriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw sftpLocalError("无法打开子目录（不跟随符号链接）") }
+        guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_open_subfolder_symbolic_links_are_not_followed")) }
         return SFTPLocalDirectory(url: url.appendingPathComponent(name, isDirectory: true), descriptor: fd)
     }
     func walk(_ components: [String]) throws -> SFTPLocalDirectory {
@@ -57,20 +57,20 @@ final class SFTPLocalDirectory {
     @discardableResult
     func makeDirectory(_ name: String) throws -> SFTPLocalDirectory {
         try requireAbsent(name)
-        guard mkdirat(descriptor, name, 0o700) == 0 else { throw sftpLocalError("无法创建目录") }
+        guard mkdirat(descriptor, name, 0o700) == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_folder")) }
         return try openDirectory(name)
     }
     func entries() throws -> [SFTPEntry] {
         // A new open-file description avoids shared readdir offsets across successive refreshes.
         let fd = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard fd >= 0 else { throw sftpLocalError("无法读取目录") }
-        guard let directory = fdopendir(fd) else { sftpCloseDescriptor(fd); throw sftpLocalError("无法读取目录") }
+        guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_read_folder")) }
+        guard let directory = fdopendir(fd) else { sftpCloseDescriptor(fd); throw sftpLocalError(L10n.text("sftp_local_files.unable_to_read_folder")) }
         defer { closedir(directory) }
         var result: [SFTPEntry] = []
         while true {
             errno = 0
             guard let entry = readdir(directory) else {
-                guard errno == 0 else { throw sftpLocalError("读取目录失败") }; break
+                guard errno == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.failed_to_read_folder")) }; break
             }
             let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
@@ -86,17 +86,17 @@ final class SFTPLocalDirectory {
     func openFile(_ name: String) throws -> SFTPLocalReadFile {
         try SFTPPath.validateName(name)
         let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw sftpLocalError("无法打开上传文件") }
+        guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_open_upload_file")) }
         return try SFTPLocalReadFile(descriptor: fd, name: name)
     }
     func remove(_ name: String, isDirectory: Bool) throws {
         try SFTPPath.validateName(name)
-        guard unlinkat(descriptor, name, isDirectory ? AT_REMOVEDIR : 0) == 0 else { throw sftpLocalError("无法删除（目录必须为空）") }
+        guard unlinkat(descriptor, name, isDirectory ? AT_REMOVEDIR : 0) == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_delete_the_folder_must_be_empty")) }
     }
     func rename(_ name: String, to newName: String) throws {
         try SFTPPath.validateName(name); try requireAbsent(newName)
         // On macOS xs_publish_at uses renameatx_np(RENAME_EXCL), for files and directories.
-        guard xs_publish_at(descriptor, name, newName) == 0 else { throw sftpLocalError("无法重命名，未覆盖目标") }
+        guard xs_publish_at(descriptor, name, newName) == 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_rename_the_destination_was_not_overwritten")) }
     }
 }
 
@@ -151,19 +151,19 @@ final class SFTPLocalDownload {
         try SFTPPath.validateName(name); try directory.requireAbsent(name)
         self.directory = directory; self.name = name
         let fd = xs_create_at(directory.descriptor, temporary)
-        guard fd >= 0 else { throw sftpLocalError("无法创建下载暂存文件") }
+        guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_download_staging_file")) }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
     func write(_ data: Data) throws {
-        guard let handle else { throw SFTPError.local("下载文件已经关闭") }
+        guard let handle else { throw SFTPError.local(L10n.text("sftp_local_files.the_download_file_is_already_closed")) }
         try handle.write(contentsOf: data)
     }
     func finish() throws {
-        guard let handle else { throw SFTPError.local("下载文件已经关闭") }
+        guard let handle else { throw SFTPError.local(L10n.text("sftp_local_files.the_download_file_is_already_closed")) }
         try handle.synchronize(); try handle.close(); self.handle = nil
         guard xs_publish_at(directory.descriptor, temporary, name) == 0 else {
             if errno == EEXIST { throw SFTPError.collision(SFTPPath.display(name)) }
-            throw sftpLocalError("无法发布下载文件")
+            throw sftpLocalError(L10n.text("sftp_local_files.unable_to_publish_downloaded_file"))
         }
         committed = true
     }

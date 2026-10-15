@@ -1,3 +1,4 @@
+import SessionCore
 import AppKit
 import SwiftTerm
 
@@ -6,12 +7,12 @@ import SwiftTerm
 final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate, NSWindowDelegate {
     private weak var workspace: SessionWindowController?
     let query = NSSearchField()
-    let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
-    let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
-    let wrap = NSButton(checkboxWithTitle: "循环查找", target: nil, action: nil)
-    let clearOnClose = NSButton(checkboxWithTitle: "关闭时清除高亮", target: nil, action: nil)
+    let caseSensitive = NSButton(checkboxWithTitle: L10n.text("terminal_search_controller.match_case"), target: nil, action: nil)
+    let regex = NSButton(checkboxWithTitle: L10n.text("terminal_search_controller.regular_expression"), target: nil, action: nil)
+    let wrap = NSButton(checkboxWithTitle: L10n.text("terminal_search_controller.wrap_around"), target: nil, action: nil)
+    let clearOnClose = NSButton(checkboxWithTitle: L10n.text("terminal_search_controller.clear_highlights_on_close"), target: nil, action: nil)
     let scope = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let result = label("输入内容自动高亮；按回车或上下按钮定位。", small: true)
+    private let result = label(L10n.text("terminal_search_controller.matches_are_highlighted_as_you_type_press_enter_or"), small: true)
     let matchColor = NSColorWell()
     let currentColor = NSColorWell()
     private let colors: SearchColorSettings
@@ -27,30 +28,30 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         self.workspace = workspace; self.colors = colors
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 210),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "查找 · Docklark"; panel.isReleasedWhenClosed = false; panel.level = .normal
+        panel.title = L10n.text("terminal_search_controller.find_docklark"); panel.isReleasedWhenClosed = false; panel.level = .normal
         panel.tabbingMode = .disallowed
         super.init(window: panel); panel.delegate = self
-        query.placeholderString = "查找内容"; query.delegate = self
+        query.placeholderString = L10n.text("terminal_search_controller.find_text"); query.delegate = self
         // NSSearchField otherwise sends its action after a typing delay as well as Return.
         // Text-change notifications update decorations; only an explicit submission navigates.
         query.sendsWholeSearchString = true; query.sendsSearchStringImmediately = false
         query.target = self; query.action = #selector(nextAction)
-        scope.addItems(withTitles: ["当前标签", "本窗口所有标签"])
+        scope.addItems(withTitles: [L10n.text("terminal_search_controller.current_tab"), L10n.text("terminal_search_controller.all_tabs_in_this_window")])
         scope.target = self; scope.action = #selector(optionsChanged)
         wrap.state = .on; clearOnClose.state = .on
         for button in [caseSensitive, regex] { button.target = self; button.action = #selector(optionsChanged) }
         let buttons = NSStackView(views: [caseSensitive, regex, wrap]); buttons.spacing = 12
-        let previous = ActionButton("向上 / 上一个") { [weak self] in self?.find(backward: true) }
-        let next = ActionButton("向下 / 下一个") { [weak self] in self?.find(backward: false) }
-        let close = ActionButton("关闭") { [weak self] in self?.window?.performClose(nil) }
+        let previous = ActionButton(L10n.text("terminal_search_controller.previous_match")) { [weak self] in self?.find(backward: true) }
+        let next = ActionButton(L10n.text("terminal_search_controller.next_match")) { [weak self] in self?.find(backward: false) }
+        let close = ActionButton(L10n.text("common.close")) { [weak self] in self?.window?.performClose(nil) }
         let controls = NSStackView(views: [scope, previous, next, close]); controls.spacing = 10
         for well in [matchColor, currentColor] {
             well.widthAnchor.constraint(equalToConstant: 48).isActive = true
             well.heightAnchor.constraint(equalToConstant: 24).isActive = true
             well.target = self; well.action = #selector(colorEdited(_:))
         }
-        let reset = ActionButton("恢复默认") { [weak self] in self?.colors.restoreDefaults() }
-        let palette = NSStackView(views: [label("全部匹配颜色"), matchColor, label("当前匹配颜色"), currentColor, reset]); palette.spacing = 8
+        let reset = ActionButton(L10n.text("common.restore_defaults")) { [weak self] in self?.colors.restoreDefaults() }
+        let palette = NSStackView(views: [label(L10n.text("terminal_search_controller.all_matches")), matchColor, label(L10n.text("terminal_search_controller.current_match")), currentColor, reset]); palette.spacing = 8
         let stack = NSStackView(views: [query, buttons, controls, palette, clearOnClose, result])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         query.widthAnchor.constraint(equalToConstant: 620).isActive = true
@@ -109,12 +110,12 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         func reject(_ reason: String) -> Bool {
             clearHighlights(); cursor = nil; signature = ""; result.stringValue = reason; return false
         }
-        guard !text.isEmpty else { return reject("请输入查找内容。") }
-        guard text.utf8.count <= 512 else { return reject("查找内容最多 512 字节。") }
+        guard !text.isEmpty else { return reject(L10n.text("terminal_search_controller.enter_text_to_find")) }
+        guard text.utf8.count <= 512 else { return reject(L10n.text("terminal_search_controller.search_text_cannot_exceed_512_bytes")) }
         let options = SearchOptions(caseSensitive: caseSensitive.state == .on, regex: regex.state == .on)
         if options.regex {
             do { _ = try NSRegularExpression(pattern: text, options: options.caseSensitive ? [] : [.caseInsensitive]) }
-            catch { return reject("正则表达式无效：\(error.localizedDescription)") }
+            catch { return reject(L10n.text("terminal_search_controller.invalid_regular_expression", "\(error.localizedDescription)")) }
         }
         let candidates = scope.indexOfSelectedItem == 0 ? workspace.selected.map { [$0] } ?? [] : workspace.sessions
         let newSignature = "\(text)|\(options.caseSensitive)|\(options.regex)|\(scope.indexOfSelectedItem)|\(candidates.map(\.id))"
@@ -139,11 +140,11 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         }
     }
     private func updateResult() {
-        guard matchCount > 0 else { result.stringValue = "未找到匹配。"; return }
+        guard matchCount > 0 else { result.stringValue = L10n.text("terminal_search_controller.no_matches_found"); return }
         if let cursor, let position = snapshots.firstIndex(where: { $0.session.id == cursor.id }) {
             let count = snapshots.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count }
             result.stringValue = "\(count + cursor.index + 1) / \(matchCount) · \(snapshots[position].session.displayName)"
-        } else { result.stringValue = "共 \(matchCount) 个匹配；按回车或上下按钮定位。" }
+        } else { result.stringValue = L10n.plural("terminal_search_controller.matches_press_enter_or_use_the_arrow_buttons_to", count: matchCount) }
     }
     @discardableResult
     func find(backward: Bool) -> Bool {
@@ -158,7 +159,7 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             flat = matches.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count } + (backward ? matches[position].snapshot.matches.count - 1 : 0)
         }
         if flat < 0 || flat >= matchCount {
-            guard wrap.state == .on else { result.stringValue = "已到达\(backward ? "开头" : "末尾")；未开启循环查找。"; return false }
+            guard wrap.state == .on else { result.stringValue = L10n.text("terminal_search_controller.reached_the_wrap_around_is_disabled", "\(backward ? L10n.text("terminal_search_controller.beginning") : L10n.text("terminal_search_controller.end"))"); return false }
             flat = (flat + matchCount) % matchCount
         }
         var remaining = flat
@@ -167,7 +168,7 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             navigating = true; workspace.activateSearchResult(session.id); navigating = false
             // Activation can resize a hidden terminal. Recompute before navigating if necessary.
             guard session.terminal.revealSearchMatch(snapshot, index: remaining) else {
-                cursor = nil; schedule(); result.stringValue = "终端布局已变化，请再次查找。"; return false
+                cursor = nil; schedule(); result.stringValue = L10n.text("terminal_search_controller.the_terminal_layout_changed_search_again"); return false
             }
             cursor = (session.id, remaining); paint(); updateResult(); return true
         }

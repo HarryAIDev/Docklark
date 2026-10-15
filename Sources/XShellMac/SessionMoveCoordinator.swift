@@ -93,8 +93,8 @@ final class SessionMoveCoordinator {
         view.allowed = enabled
         if destination.index == nil {
             view.caption = enabled ? destination.edge.map {
-                switch $0 { case .left: "左侧分屏"; case .right: "右侧分屏"; case .top: "上方分屏"; case .bottom: "下方分屏" }
-            } ?? "加入此标签组" : "无法在此分屏或移动"
+                switch $0 { case .left: L10n.text("session_move_coordinator.split_left"); case .right: L10n.text("session_move_coordinator.split_right"); case .top: L10n.text("session_move_coordinator.split_above"); case .bottom: L10n.text("session_move_coordinator.split_below") }
+            } ?? L10n.text("session_move_coordinator.move_to_this_tab_group") : L10n.text("session_move_coordinator.cannot_split_or_move_here")
         }
         destination.pane.view.addSubview(view); preview = view
     }

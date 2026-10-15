@@ -1,3 +1,4 @@
+import SessionCore
 import AppKit
 
 @MainActor
@@ -28,7 +29,7 @@ final class WindowOpacitySettings: NSObject {
     }
     func restoreDefaults() { set(enabled: false, percent: 100) }
     func makeMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "窗口透明度…", action: #selector(showSettings), keyEquivalent: "")
+        let item = NSMenuItem(title: L10n.text("common.window_opacity"), action: #selector(showSettings), keyEquivalent: "")
         item.target = self; return item
     }
     @objc func showSettings() {
@@ -40,7 +41,7 @@ final class WindowOpacitySettings: NSObject {
 @MainActor
 final class WindowOpacityController: NSWindowController {
     private unowned let settings: WindowOpacitySettings
-    let enabled = NSButton(checkboxWithTitle: "启用窗口透明", target: nil, action: nil)
+    let enabled = NSButton(checkboxWithTitle: L10n.text("window_opacity_settings.enable_window_transparency"), target: nil, action: nil)
     let slider = NSSlider(value: 100, minValue: 20, maxValue: 100, target: nil, action: nil)
     let percent = label("100%")
     init(settings: WindowOpacitySettings) {
@@ -48,14 +49,14 @@ final class WindowOpacityController: NSWindowController {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 178),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "窗口透明度"; window.isReleasedWhenClosed = false
+        window.title = L10n.text("window_opacity_settings.window_opacity"); window.isReleasedWhenClosed = false
         enabled.target = self; enabled.action = #selector(update)
         slider.target = self; slider.action = #selector(update); slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 275).isActive = true
         percent.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        let row = NSStackView(views: [label("不透明度"), slider, percent]); row.spacing = 10
-        let note = label("应用于所有工作台窗口，终端文字和控件也会一起变淡。", small: true)
-        let restore = ActionButton("恢复默认") { [weak settings] in settings?.restoreDefaults() }
+        let row = NSStackView(views: [label(L10n.text("window_opacity_settings.opacity")), slider, percent]); row.spacing = 10
+        let note = label(L10n.text("window_opacity_settings.applies_to_all_workspace_windows_terminal_text_and_controls"), small: true)
+        let restore = ActionButton(L10n.text("common.restore_defaults")) { [weak settings] in settings?.restoreDefaults() }
         let stack = NSStackView(views: [enabled, row, note, restore]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         if let root = window.contentView { pin(stack, to: root, inset: 18) }
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: WindowOpacitySettings.changed, object: settings)

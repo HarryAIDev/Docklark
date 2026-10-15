@@ -183,7 +183,7 @@ final class TerminalAppearanceTests: XCTestCase {
         let pane = try XCTUnwrap(source.panes[source.layout.activePane])
         let unselected = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == first.id })
         let menu = unselected.makeColorMenu(), selected = source.selectedTabID
-        let item = try XCTUnwrap(menu.item(withTitle: "紫色"))
+        let item = try XCTUnwrap(menu.item(withTitle: L10n.text("session_tab_button.purple")))
         XCTAssertTrue(NSApp.sendAction(item.action!, to: item.target, from: item))
         XCTAssertEqual(source.selectedTabID, selected); XCTAssertEqual(first.tabAppearance.colorOverride, 0xBA68C8)
         XCTAssertTrue(source.saveTabColorAsDefault(first.id)); XCTAssertNil(first.tabAppearance.colorOverride)

@@ -53,7 +53,7 @@ final class ResourceMonitorUITests: XCTestCase {
         XCTAssertTrue(bar.detailsText.contains(endpoint)); XCTAssertTrue(bar.detailsText.contains("142×34"))
         XCTAssertTrue(bar.detailsText.contains("Swap")); XCTAssertTrue(bar.detailsText.contains("server-01"))
         state.isStale = true; state.message = "响应超时"; bar.update(state, endpoint: endpoint)
-        XCTAssertTrue(bar.cpuField.stringValue.hasSuffix("*")); XCTAssertTrue(bar.detailsText.contains("已过期"))
+        XCTAssertTrue(bar.cpuField.stringValue.hasSuffix("*")); XCTAssertTrue(bar.detailsText.contains(L10n.text("resource_monitor_bar.nresource_data_is_stale")))
     }
     func testMonitorFitsBothThemesAndNarrowPaneWithoutWrapping() async throws {
         _ = NSApplication.shared
@@ -78,8 +78,8 @@ final class ResourceMonitorUITests: XCTestCase {
             XCTAssertLessThanOrEqual(bar.settingsButton.frame.maxX, bar.bounds.maxX)
             XCTAssertNotNil(bar.layer?.backgroundColor)
         }
-        XCTAssertTrue(settings.setInterval(17)); XCTAssertTrue(bar.settingsButton.title.contains("17秒"))
-        settings.setEnabled(false); XCTAssertTrue(bar.settingsButton.title.contains("已暂停"))
+        XCTAssertTrue(settings.setInterval(17)); XCTAssertTrue(bar.settingsButton.title.contains(L10n.language == .english ? "17s" : "17秒"))
+        settings.setEnabled(false); XCTAssertTrue(bar.settingsButton.title.contains(L10n.language == .english ? "Paused" : "已暂停"))
     }
     func testComposerRemainsOneRowWithMultilineContent() async throws {
         _ = NSApplication.shared

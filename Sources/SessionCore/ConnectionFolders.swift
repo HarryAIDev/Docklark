@@ -2,13 +2,18 @@ import Foundation
 
 /// Catalog paths, not filesystem paths. A slash separates nested session folders.
 public enum ConnectionFolder {
+    /// The historical default path is a catalog identifier, not translated storage.
+    public static func displayPath(_ path: String) -> String {
+        guard path == "默认" || path.hasPrefix("默认/") else { return path }
+        return L10n.text("folder.default") + path.dropFirst("默认".count)
+    }
     public static func validate(_ path: String) throws {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.isEmpty, path.utf8.count <= 256, parts.count <= 16,
               parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." &&
                   $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines) }),
               !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw ConfigurationError("目录使用 / 分隔，最多 16 层、256 字节；名称不能含空层、首尾空格、.、.. 或控制字符。")
+            throw ConfigurationError(L10n.text("connection_folders.separate_folders_with_paths_support_up_to_16_levels"))
         }
     }
     public static func contains(_ group: String, in folder: String) -> Bool {
@@ -33,21 +38,21 @@ extension Catalog {
     }
     public mutating func addConnectionFolder(_ path: String) throws {
         try ConnectionFolder.validate(path)
-        guard !allConnectionFolders.contains(path) else { throw ConfigurationError("同名目录已经存在。") }
+        guard !allConnectionFolders.contains(path) else { throw ConfigurationError(L10n.text("connection_folders.a_folder_with_this_name_already_exists")) }
         var next = self
         next.connectionFolders = Array(Set(connectionFolders + ConnectionFolder.ancestors(of: path))).sorted()
         try next.validate(); self = next
     }
     public mutating func renameConnectionFolder(_ path: String, to destination: String) throws {
         try ConnectionFolder.validate(destination)
-        guard path != "默认", allConnectionFolders.contains(path) else { throw ConfigurationError("默认目录不能重命名，或原目录已经不存在。") }
+        guard path != "默认", allConnectionFolders.contains(path) else { throw ConfigurationError(L10n.text("connection_folders.the_default_folder_cannot_be_renamed_or_the_original")) }
         guard destination != path else { return }
-        guard !ConnectionFolder.contains(destination, in: path) else { throw ConfigurationError("不能将目录移动到自己的子目录中。") }
+        guard !ConnectionFolder.contains(destination, in: path) else { throw ConfigurationError(L10n.text("connection_folders.a_folder_cannot_be_moved_into_one_of_its")) }
         let previous = allConnectionFolders
         let descendants = previous.filter { ConnectionFolder.contains($0, in: path) }
         let targets = descendants.map { destination + $0.dropFirst(path.count) }
         guard Set(previous.filter { !descendants.contains($0) }).isDisjoint(with: targets) else {
-            throw ConfigurationError("目标目录已经存在；为避免覆盖，不会自动合并目录。")
+            throw ConfigurationError(L10n.text("connection_folders.the_destination_folder_already_exists_folders_will_not_be"))
         }
         var next = self
         next.connectionFolders = Array(Set(connectionFolders.filter { !ConnectionFolder.contains($0, in: path) } +
@@ -60,7 +65,7 @@ extension Catalog {
     }
     /// Removing a folder preserves its connections and moves them to the parent/default folder.
     public mutating func removeConnectionFolder(_ path: String) throws {
-        guard path != "默认", allConnectionFolders.contains(path) else { throw ConfigurationError("默认目录不能删除，或原目录已经不存在。") }
+        guard path != "默认", allConnectionFolders.contains(path) else { throw ConfigurationError(L10n.text("connection_folders.the_default_folder_cannot_be_deleted_or_the_original")) }
         var next = self
         next.connectionFolders.removeAll { ConnectionFolder.contains($0, in: path) }
         let destination = ConnectionFolder.parent(of: path) ?? "默认"
@@ -98,14 +103,14 @@ public struct ConnectionArchive: Codable, Sendable {
     public func encoded() throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(self)
-        guard data.count <= 8 * 1024 * 1024 else { throw ConfigurationError("导出内容超过 8 MiB。") }
+        guard data.count <= 8 * 1024 * 1024 else { throw ConfigurationError(L10n.text("connection_folders.the_export_exceeds_8_mib")) }
         return data
     }
     public static func decode(_ data: Data) throws -> Self {
-        guard data.count <= 8 * 1024 * 1024 else { throw ConfigurationError("导入文件不能超过 8 MiB。") }
+        guard data.count <= 8 * 1024 * 1024 else { throw ConfigurationError(L10n.text("connection_folders.import_files_cannot_exceed_8_mib")) }
         let value = try JSONDecoder().decode(Self.self, from: data)
         guard value.format == "Docklark.connections", value.version == 1 else {
-            throw ConfigurationError("不是受支持的 Docklark 连接配置；不支持直接导入 Xshell 专有配置。")
+            throw ConfigurationError(L10n.text("connection_folders.unsupported_docklark_connection_archive_xshell_proprietary_files_cannot_be"))
         }
         var check = Catalog(); check.connections = value.connections
         check.connectionFolders = value.folders; check.terminalPalettes = value.palettes
@@ -118,7 +123,7 @@ public struct ConnectionArchive: Codable, Sendable {
         for palette in palettes {
             if let existing = next.terminalPalettes.first(where: { $0.id == palette.id }) {
                 if existing != palette {
-                    let copy = palette.copied(name: palette.name + "（导入）")
+                    let copy = palette.copied(name: palette.name + L10n.text("connection_folders.imported"))
                     remapped[palette.id] = copy.id; next.terminalPalettes.append(copy)
                 }
             } else { next.terminalPalettes.append(palette) }

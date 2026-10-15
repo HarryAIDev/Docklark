@@ -15,7 +15,7 @@ final class DocklarkTerminalView: TerminalView {
     var onDisconnect: (() -> Void)?
     var onUpload: (() -> Void)?
     var onFind: (() -> Void)?
-    var sessionLabel: () -> String = { "当前会话" }
+    var sessionLabel: () -> String = { L10n.text("common.current_session") }
     var inputTargetToken: () -> UUID? = { nil }
     // Injectable for offline tests; production asks only for multiline paste.
     var approveMultilinePaste: ((String) -> Bool)?
@@ -93,23 +93,23 @@ final class DocklarkTerminalView: TerminalView {
         NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
     }
     func makeContextMenu() -> NSMenu {
-        let menu = NSMenu(title: "终端"); menu.autoenablesItems = false
+        let menu = NSMenu(title: L10n.text("docklark_terminal_view.terminal")); menu.autoenablesItems = false
         func item(_ title: String, _ action: Selector, _ enabled: Bool, key: String = "") {
             let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
             entry.target = self; entry.isEnabled = enabled
             if !key.isEmpty { entry.keyEquivalentModifierMask = [.control, .shift] }
         }
-        item("重新连接", #selector(reconnectAction), canReconnect(), key: "r")
-        item("断开连接", #selector(disconnectAction), canDisconnect())
-        if canStartLocal() { item("重试本地终端", #selector(startLocalAction), true) }
+        item(L10n.text("common.reconnect"), #selector(reconnectAction), canReconnect(), key: "r")
+        item(L10n.text("docklark_terminal_view.disconnect"), #selector(disconnectAction), canDisconnect())
+        if canStartLocal() { item(L10n.text("docklark_terminal_view.retry_local_shell"), #selector(startLocalAction), true) }
         menu.addItem(.separator())
-        item("复制", #selector(copy(_:)), !(getSelection() ?? "").isEmpty, key: "c")
-        item("粘贴", #selector(paste(_:)), canPaste() && NSPasteboard.general.string(forType: .string) != nil, key: "v")
-        item("全选", #selector(selectAllAction), true)
-        item("取消选择", #selector(clearSelectionAction), selectionActive)
+        item(L10n.text("common.copy"), #selector(copy(_:)), !(getSelection() ?? "").isEmpty, key: "c")
+        item(L10n.text("common.paste"), #selector(paste(_:)), canPaste() && NSPasteboard.general.string(forType: .string) != nil, key: "v")
+        item(L10n.text("common.select_all"), #selector(selectAllAction), true)
+        item(L10n.text("docklark_terminal_view.clear_selection"), #selector(clearSelectionAction), selectionActive)
         menu.addItem(.separator())
-        item("查找…", #selector(findAction), true, key: "f")
-        item("上传文件到当前目录…", #selector(uploadAction), canUpload())
+        item(L10n.text("common.find"), #selector(findAction), true, key: "f")
+        item(L10n.text("docklark_terminal_view.upload_files_to_current_directory"), #selector(uploadAction), canUpload())
         menu.addItem(.separator()); menu.addItem(makeKeyboardMenu())
         return menu
     }
@@ -118,14 +118,14 @@ final class DocklarkTerminalView: TerminalView {
         let ticket = inputTargetToken()
         do {
             if try TerminalPastePolicy.needsConfirmation(text) {
-                let permitted = approveMultilinePaste?(text) ?? confirm("粘贴多行文本到“\(sessionLabel())”？",
-                    "文本含换行，可能执行多条命令。只粘贴到本终端，不追加回车。\n\n\(text.prefix(600))", accept: "确认粘贴")
+                let permitted = approveMultilinePaste?(text) ?? confirm(L10n.text("docklark_terminal_view.paste_multiple_lines_into", "\(sessionLabel())"),
+                    L10n.text("docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands", "\(text.prefix(600))"), accept: L10n.text("docklark_terminal_view.paste"))
                 guard permitted else { return }
             }
             guard canPaste(), inputTargetToken() == ticket else { return }
             window?.makeFirstResponder(self)
             if let onPasteText { onPasteText(text) } else { pasteText(text) }
-        } catch { message("未粘贴", error.localizedDescription) }
+        } catch { message(L10n.text("docklark_terminal_view.text_not_pasted"), error.localizedDescription) }
     }
     func handleShortcut(_ event: NSEvent, fromKeyWindow: Bool) -> Bool {
         guard fromKeyWindow, event.type == .keyDown, let window, window.firstResponder === self else {

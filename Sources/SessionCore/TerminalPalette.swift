@@ -44,16 +44,29 @@ public struct TerminalPalette: Codable, Equatable, Identifiable, Sendable {
     }
     public var isDark: Bool { RGBColor.luminance(background) < RGBColor.luminance(foreground) }
     public var isBuiltIn: Bool { Self.builtIns.contains { $0.id == id } }
+    /// Preserve serialized names while localizing built-in display names.
+    public var displayName: String {
+        let key: String? = switch id {
+        case Self.darkID: "palette.classic_dark"
+        case Self.lightID: "palette.classic_light"
+        case "builtin.ansi-dark": "palette.ansi_dark"
+        case "builtin.ansi-light": "palette.ansi_light"
+        case "builtin.soft-dark": "palette.soft_dark"
+        case "builtin.soft-light": "palette.soft_light"
+        default: nil
+        }
+        return key.map { L10n.text($0) } ?? name
+    }
     public func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 128,
               !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 256,
               !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw ConfigurationError("配色方案名称或 ID 无效。")
+            throw ConfigurationError(L10n.text("terminal_palette.invalid_color_scheme_name_or_id"))
         }
         guard ansi.count == 16,
               (ansi + [foreground, background, cursor, cursorText, selectionForeground, selectionBackground]).allSatisfy({ $0 <= 0xFFFFFF }) else {
-            throw ConfigurationError("配色方案必须包含 16 个 ANSI 颜色，颜色范围为 #000000～#FFFFFF。")
+            throw ConfigurationError(L10n.text("terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values"))
         }
     }
     public func copied(name: String) -> Self {

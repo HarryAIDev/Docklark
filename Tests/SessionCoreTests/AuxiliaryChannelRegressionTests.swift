@@ -89,7 +89,7 @@ final class AuxiliaryChannelRegressionTests: XCTestCase {
     func testLocalPathErrorIsNotMisreportedAsInvalidMonitorTarget() {
         XCTAssertThrowsError(try SSHConnectionChannel(generation: generation, socketPath: "/bad", host: "127.0.0.1", port: 22, username: "ops")) {
             XCTAssertEqual($0 as? SSHConnectionChannelError, .invalidControlPath)
-            XCTAssertTrue($0.localizedDescription.contains("本地复用路径"))
+            XCTAssertTrue($0.localizedDescription == SSHConnectionChannelError.invalidControlPath.localizedDescription)
         }
     }
     func testLegacyLinuxMemoryAndCPUBaselineRemainSupported() throws {

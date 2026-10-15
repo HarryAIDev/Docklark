@@ -28,10 +28,10 @@ public struct SSHKeyLibrary: Sendable {
         case ed25519, rsa3072, rsa4096, rsa2048, ecdsa256, ecdsa384, ecdsa521
         public var title: String {
             switch self {
-            case .ed25519: "Ed25519（推荐）"
+            case .ed25519: L10n.text("ssh_key_library.ed25519_recommended")
             case .rsa3072: "RSA 3072"
             case .rsa4096: "RSA 4096"
-            case .rsa2048: "RSA 2048（兼容）"
+            case .rsa2048: L10n.text("ssh_key_library.rsa_2048_compatibility")
             case .ecdsa256: "ECDSA 256"
             case .ecdsa384: "ECDSA 384"
             case .ecdsa521: "ECDSA 521"
@@ -52,7 +52,7 @@ public struct SSHKeyLibrary: Sendable {
     private static func validateText(_ value: String, maximum: Int, allowEmpty: Bool = true) throws {
         guard (allowEmpty || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty), value.utf8.count <= maximum,
               !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw ConfigurationError("密钥名称、注释或口令过长、为空或包含控制字符。")
+            throw ConfigurationError(L10n.text("ssh_key_library.the_key_name_comment_or_passphrase_is_too_long"))
         }
     }
     public func privateKeyURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("key") }
@@ -64,7 +64,7 @@ public struct SSHKeyLibrary: Sendable {
             .filter { UUID(uuidString: $0.lastPathComponent) != nil }.map { folder in
                 try requireDirectory(folder)
                 let record = try JSONDecoder().decode(SSHKeyRecord.self, from: Self.readRegularFile(folder.appendingPathComponent("metadata.json"), maximumBytes: 16384))
-                guard record.id.uuidString == folder.lastPathComponent else { throw ConfigurationError("密钥元数据与目录不匹配；未修改原文件。") }
+                guard record.id.uuidString == folder.lastPathComponent else { throw ConfigurationError(L10n.text("ssh_key_library.key_metadata_does_not_match_its_directory_the_original")) }
                 return record
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -73,7 +73,7 @@ public struct SSHKeyLibrary: Sendable {
         return String(decoding: try Self.readRegularFile(folderURL(record).appendingPathComponent("key.pub"), maximumBytes: 65536), as: UTF8.self)
     }
     public func privateKeyData(_ record: SSHKeyRecord) throws -> Data {
-        guard record.hasPrivateKey else { throw ConfigurationError("该记录只有公钥，不能用于私钥认证。") }
+        guard record.hasPrivateKey else { throw ConfigurationError(L10n.text("ssh_key_library.this_entry_contains_only_a_public_key_and_cannot")) }
         try requireDirectory(directory); try requireDirectory(folderURL(record))
         return try Self.readRegularFile(privateKeyURL(record), maximumBytes: 1024 * 1024)
     }
@@ -100,7 +100,7 @@ public struct SSHKeyLibrary: Sendable {
             } else {
                 let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.contains("\n"), ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-"].contains(where: text.hasPrefix) else {
-                    throw ConfigurationError("请选择单行 OpenSSH 公钥。RFC4716、PPK 或 Xshell 专有文件请先导出为 OpenSSH 格式。")
+                    throw ConfigurationError(L10n.text("ssh_key_library.select_a_single_line_openssh_public_key_export_rfc4716"))
                 }
             }
         }
@@ -109,7 +109,7 @@ public struct SSHKeyLibrary: Sendable {
         try requireDirectory(directory); try requireDirectory(folderURL(record))
         let target = privateKeyURL(record).standardizedFileURL.resolvingSymlinksInPath().path
         guard !referencedPaths.contains(where: { !$0.isEmpty && URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path == target }) else {
-            throw ConfigurationError("仍有保存的连接使用这把私钥，请先修改连接的认证配置。")
+            throw ConfigurationError(L10n.text("ssh_key_library.saved_connections_still_use_this_private_key_update_their"))
         }
         try FileManager.default.removeItem(at: folderURL(record))
     }
@@ -125,7 +125,7 @@ public struct SSHKeyLibrary: Sendable {
         let publicURL = staging.appendingPathComponent("key.pub")
         let fingerprint = String(decoding: try Self.runKeygen(["-l", "-E", "sha256", "-f", publicURL.path]), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !fingerprint.isEmpty else { throw ConfigurationError("无法验证公钥指纹，密钥未导入。") }
+        guard !fingerprint.isEmpty else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_verify_the_public_key_fingerprint_the_key")) }
         let record = SSHKeyRecord(id: UUID(), name: name, fingerprint: fingerprint, hasPrivateKey: privateKey, createdAt: Date())
         let metadata = staging.appendingPathComponent("metadata.json")
         try JSONEncoder().encode(record).write(to: metadata, options: .withoutOverwriting)
@@ -137,33 +137,33 @@ public struct SSHKeyLibrary: Sendable {
     }
     private func requireDirectory(_ url: URL) throws {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ConfigurationError("密钥目录无效或为符号链接，已停止操作。") }
+        guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ConfigurationError(L10n.text("ssh_key_library.the_key_directory_is_invalid_or_is_a_symbolic")) }
     }
     public static func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
         var size: Int64 = 0
         let fd = xs_open_read(url.path, &size)
-        guard fd >= 0 else { throw ConfigurationError("无法读取文件；请选择常规文件，不支持符号链接或设备文件。") }
+        guard fd >= 0 else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_read_the_file_select_a_regular_file")) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
-        guard size > 0, size <= maximumBytes else { throw ConfigurationError("文件为空或超过允许的大小。") }
+        guard size > 0, size <= maximumBytes else { throw ConfigurationError(L10n.text("ssh_key_library.the_file_is_empty_or_exceeds_the_size_limit")) }
         let data = try file.read(upToCount: maximumBytes + 1) ?? Data()
-        guard data.count <= maximumBytes else { throw ConfigurationError("文件在读取时增大，已停止操作。") }
+        guard data.count <= maximumBytes else { throw ConfigurationError(L10n.text("ssh_key_library.the_file_grew_while_it_was_being_read_the")) }
         return data
     }
     /// Publish a mode-0600 file without overwriting another file or following a symlink.
     public static func exportData(_ data: Data, to url: URL) throws {
         let parent = xs_open_directory(url.deletingLastPathComponent().path)
-        guard parent >= 0 else { throw ConfigurationError("无法安全打开导出目录；请勿选择符号链接目录。") }
+        guard parent >= 0 else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_securely_open_the_export_folder_do_not")) }
         defer { close(parent) }
         let temporary = ".docklark-export-" + UUID().uuidString
         let fd = xs_create_at(parent, temporary)
-        guard fd >= 0 else { throw ConfigurationError("无法安全创建导出文件。") }
+        guard fd >= 0 else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_securely_create_the_export_file")) }
         defer { _ = xs_unlink_at(parent, temporary) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         try file.write(contentsOf: data); try file.synchronize(); try file.close()
         guard xs_publish_at(parent, temporary, url.lastPathComponent) == 0 else {
-            throw ConfigurationError("导出未完成：目标已存在或目录不可写；请选择新的文件名，原文件未覆盖。")
+            throw ConfigurationError(L10n.text("ssh_key_library.export_incomplete_the_destination_exists_or_the_folder_is"))
         }
     }
     private static func runKeygen(_ arguments: [String], input: String = "") throws -> Data {
@@ -174,7 +174,7 @@ public struct SSHKeyLibrary: Sendable {
         let args = ([executable] + arguments).map { $0.withCString { strdup($0) } }
         let env = ["PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "SSH_ASKPASS_REQUIRE=never"].map { $0.withCString { strdup($0) } }
         defer { args.forEach { free($0) }; env.forEach { free($0) } }
-        guard args.allSatisfy({ $0 != nil }), env.allSatisfy({ $0 != nil }) else { throw ConfigurationError("无法分配密钥工具参数。") }
+        guard args.allSatisfy({ $0 != nil }), env.allSatisfy({ $0 != nil }) else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_allocate_key_utility_arguments")) }
         try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
         try stdin.fileHandleForWriting.close()
         let pid = (args + [nil]).withUnsafeBufferPointer { argv in
@@ -186,16 +186,16 @@ public struct SSHKeyLibrary: Sendable {
         }
         try? stdin.fileHandleForReading.close()
         try? stderr.fileHandleForWriting.close(); try? stdout.fileHandleForWriting.close()
-        guard pid > 0 else { throw ConfigurationError("无法启动隔离的系统 ssh-keygen 子进程。") }
+        guard pid > 0 else { throw ConfigurationError(L10n.text("ssh_key_library.unable_to_start_the_isolated_system_ssh_keygen_process")) }
         // Drain stderr separately so prompts can never become part of the derived public key.
         let errorDrain = DispatchGroup(); errorDrain.enter()
         DispatchQueue.global().async { _ = stderr.fileHandleForReading.readDataToEndOfFile(); errorDrain.leave() }
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         let status = xs_wait_child(pid); errorDrain.wait()
         guard status == 0 else {
-            throw ConfigurationError("ssh-keygen 未完成操作（退出码 \(status)）。请检查密钥格式、口令和目录权限；原文件未被修改。")
+            throw ConfigurationError(L10n.text("ssh_key_library.ssh_keygen_did_not_complete_the_operation_exit_code", "\(status)"))
         }
-        guard data.count <= 1024 * 1024 else { throw ConfigurationError("密钥工具输出异常。") }
+        guard data.count <= 1024 * 1024 else { throw ConfigurationError(L10n.text("ssh_key_library.unexpected_output_from_the_key_utility")) }
         return data
     }
 }

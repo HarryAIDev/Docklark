@@ -1,3 +1,4 @@
+import SessionCore
 import AppKit
 
 /// Keep the historical bundle identifier and configuration directory for in-place upgrades.
@@ -8,17 +9,17 @@ enum AppIdentity {
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "DocklarkDisplayVersion") as? String
             ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? "未打包开发版"
+            ?? L10n.text("app_identity.unpackaged_development_build")
     }
-    static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "未打包" }
-    static var aboutText: String { "版本：\(version)（构建 \(build)）\n开发者：\(developer)\n官方网站：\(website.host ?? "docklark.com")" }
+    static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? L10n.text("app_identity.unpackaged") }
+    static var aboutText: String { L10n.text("app_identity.version_build_ndeveloper_nwebsite", "\(version)", "\(build)", "\(developer)", "\(website.host ?? "docklark.com")") }
 }
 
 @MainActor
 final class AppearanceSettings: NSObject {
     enum Mode: String, CaseIterable {
         case system, light, dark
-        var title: String { switch self { case .system: "跟随系统"; case .light: "浅色"; case .dark: "深色" } }
+        var title: String { switch self { case .system: L10n.text("app_identity.system"); case .light: L10n.text("common.light"); case .dark: L10n.text("app_identity.dark") } }
     }
     private let defaults: UserDefaults
     private(set) var mode: Mode
@@ -55,7 +56,7 @@ final class AppearanceSettings: NSObject {
         }
     }
     func makeMenu() -> NSMenu {
-        let menu = NSMenu(title: "主题"); menu.autoenablesItems = false; items = []
+        let menu = NSMenu(title: L10n.text("common.appearance")); menu.autoenablesItems = false; items = []
         for (index, mode) in Mode.allCases.enumerated() {
             let item = NSMenuItem(title: mode.title, action: #selector(selectMode(_:)), keyEquivalent: "")
             item.target = self; item.tag = index; item.state = self.mode == mode ? .on : .off

@@ -7,7 +7,7 @@ public enum SFTPTransferRequest: Sendable {
         switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): String(path.split(separator: "/").last ?? "") }
     }
     public var description: String {
-        switch self { case .upload(let source, let target): "上传：\(source.path) → \(target)"; case .download(let source, let target): "下载：\(source) → \(target.path)" }
+        switch self { case .upload(let source, let target): L10n.text("sftp_transfers.upload", "\(source.path)", "\(target)"); case .download(let source, let target): L10n.text("sftp_transfers.download", "\(source)", "\(target.path)") }
     }
 }
 

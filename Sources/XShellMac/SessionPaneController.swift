@@ -94,7 +94,7 @@ final class SessionPaneController: NSViewController {
         terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
         let session = selected
         let size = session?.terminal.terminalDimensions
-        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: session?.statusText ?? "未连接",
+        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: session?.statusText ?? L10n.text("common.not_connected"),
             state: session?.state ?? .idle, dimensions: size.map { "\($0.cols)×\($0.rows)" })
     }
     override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring() }
@@ -109,10 +109,10 @@ final class SessionPaneController: NSViewController {
     func refreshMonitoring() {
         let session = selected
         let reason: String
-        if systemSleeping { reason = "系统休眠 · 暂停采集" }
-        else if !monitoringVisible { reason = "窗口不可见 · 暂停采集" }
-        else if session?.isTransferring == true { reason = "文件传输中 · 暂停采集" }
-        else { reason = session?.auxiliaryUnavailableReason ?? "连接后采集 Linux / macOS 资源" }
+        if systemSleeping { reason = L10n.text("session_pane_controller.system_sleeping_monitoring_paused") }
+        else if !monitoringVisible { reason = L10n.text("common.window_hidden_monitoring_paused") }
+        else if session?.isTransferring == true { reason = L10n.text("session_pane_controller.file_transfer_active_monitoring_paused") }
+        else { reason = session?.auxiliaryUnavailableReason ?? L10n.text("common.connect_to_monitor_linux_macos_resources") }
         let target = monitoringVisible && session?.isTransferring == false ? session?.resourceMonitorTarget : nil
         resourceMonitor.configure(target: target, interval: monitorBar.preferences.interval,
                                   enabled: monitorBar.preferences.isEnabled, idleReason: reason)

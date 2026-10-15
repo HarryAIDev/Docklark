@@ -26,7 +26,7 @@ final class DarwinMetricsTests: XCTestCase {
         XCTAssertEqual(sample.cpuPercent(since: nil), 37.5)
         XCTAssertEqual(sample.memoryPercent, 25, accuracy: 0.01)
         XCTAssertEqual(sample.swapPercent, 25); XCTAssertTrue(sample.memoryIsEstimated)
-        XCTAssertEqual(sample.uptimeLabel, "1天 0小时")
+        XCTAssertEqual(sample.uptimeLabel, L10n.text("remote_metrics.d_h", "1", "0"))
     }
     func testDarwinNoSwapIsNotShownAsEnabled() throws {
         let sample = try parse(sampleText.replacingOccurrences(of: "swapTotalKiB 2097152", with: "swapTotalKiB 0")

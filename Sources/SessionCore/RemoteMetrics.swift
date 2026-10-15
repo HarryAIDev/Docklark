@@ -4,13 +4,13 @@ public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
     case invalidTarget, invalidSample, outputLimit, timeout, cancelled, launchFailed, commandFailed(Int32)
     public var errorDescription: String? {
         switch self {
-        case .invalidTarget: "监控目标无效。"
-        case .invalidSample: "未收到有效的 Linux / macOS 资源数据；请检查目标系统及独立 SSH 命令通道权限。"
-        case .outputLimit: "监控响应超过安全上限，已停止本次采集。"
-        case .timeout: "监控采集超时；终端连接不受影响。"
-        case .cancelled: "监控采集已取消。"
-        case .launchFailed: "无法启动系统 SSH 监控子进程。"
-        case .commandFailed: "独立监控通道不可用；请检查服务器是否允许 SSH exec 和连接复用。"
+        case .invalidTarget: L10n.text("remote_metrics.invalid_monitoring_target")
+        case .invalidSample: L10n.text("remote_metrics.no_valid_linux_macos_resource_data_received_check_the")
+        case .outputLimit: L10n.text("remote_metrics.the_monitoring_response_exceeded_the_limit_collection_was_stopped")
+        case .timeout: L10n.text("remote_metrics.resource_monitoring_timed_out_the_terminal_connection_is_unaffected")
+        case .cancelled: L10n.text("remote_metrics.resource_monitoring_was_canceled")
+        case .launchFailed: L10n.text("remote_metrics.unable_to_start_the_system_ssh_monitoring_process")
+        case .commandFailed: L10n.text("remote_metrics.the_dedicated_monitoring_channel_is_unavailable_check_that_the")
         }
     }
 }
@@ -196,6 +196,6 @@ public struct RemoteMetricsSample: Equatable, Sendable {
     }
     public var uptimeLabel: String {
         let minutes = Int(uptime / 60), hours = minutes / 60, days = hours / 24
-        return days > 0 ? "\(days)天 \(hours % 24)小时" : "\(hours)小时 \(minutes % 60)分"
+        return days > 0 ? L10n.text("remote_metrics.d_h", "\(days)", "\(hours % 24)") : L10n.text("remote_metrics.h_m", "\(hours)", "\(minutes % 60)")
     }
 }

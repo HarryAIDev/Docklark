@@ -7,6 +7,7 @@ import SessionCore
 struct AppMain {
     static func main() {
         if let result = SessionBridgeHelper.runIfRequested() { Darwin.exit(result) }
+        LanguageSettings.prepareNativeInterface()
         // OpenSSH invokes the same signed executable in accessory mode, before catalog/singleton setup.
         if SSHAskPass.isInvocation { Darwin.exit(SSHAskPass.run()) }
         let application = DocklarkApplication.shared
@@ -51,7 +52,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if store.lockedByAnotherInstance {
             RuntimeLog.shared.record(.warning, "app", "catalog_locked")
-            message("已有 Docklark 副本正在运行", "请先退出旧副本，再从应用程序打开 Docklark。原配置未被覆盖，也不需要删除 catalog.json。")
+            message(L10n.text("app_main.another_copy_of_docklark_is_running"), L10n.text("app_main.quit_the_other_copy_then_open_docklark_from_applications"))
             NSApp.terminate(nil); return
         }
         appearanceSettings.apply(appearanceSettings.mode)
@@ -63,10 +64,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         newWindow(nil); NSApp.activate(ignoringOtherApps: true)
         if let error = RuntimeDiagnostics.shared.storageError {
-            message("运行日志暂不可用", "\(error)\n终端仍可使用；请检查 \(RuntimeDiagnostics.defaultDirectory.path) 的权限和磁盘空间。")
+            message(L10n.text("app_main.runtime_logging_unavailable"), L10n.text("app_main.nyou_can_continue_using_the_terminal_check_permissions_and", "\(error)", "\(RuntimeDiagnostics.defaultDirectory.path)"))
         }
         if store.loadError != nil { RuntimeLog.shared.record(.error, "app", "catalog_read_only") }
-        if let error = store.loadError { message("未覆盖原配置", "\(error)\n配置处于只读保护状态。\n\(store.file.url.path)") }
+        if let error = store.loadError { message(L10n.text("app_main.original_configuration_preserved"), L10n.text("app_main.nthe_configuration_is_protected_in_read_only_mode_n", "\(error)", "\(store.file.url.path)")) }
     }
     private func workspace() -> SessionWindowController? { focused ?? controllers.first }
     @objc private func newWindow(_ sender: Any?) { _ = makeWindow() }
@@ -108,13 +109,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func about(_ sender: Any?) {
         let alert = NSAlert(); alert.messageText = AppIdentity.name
         alert.informativeText = AppIdentity.aboutText
-        let site = ActionButton("访问 docklark.com") { NSWorkspace.shared.open(AppIdentity.website) }
+        let site = ActionButton(L10n.text("app_main.visit_docklark_com")) { NSWorkspace.shared.open(AppIdentity.website) }
         site.frame.size = NSSize(width: 210, height: 30); alert.accessoryView = site
-        alert.addButton(withTitle: "关闭"); alert.runModal()
+        alert.addButton(withTitle: L10n.text("common.close")); alert.runModal()
     }
     @objc private func help(_ sender: Any?) {
-        message("Docklark \(AppIdentity.version) · 使用说明",
-            "程序内顶部与 macOS 系统菜单共用“文件、编辑、查看、工具、选项卡、窗口、帮助”。终端操作只作用于激活的工作窗口；复制粘贴跟随当前输入控件。顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“查看 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序，Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。每文件≤512 MiB，每批≤256文件/2 GiB。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。连接管理中使用“新建 ▾”创建连接或目录，支持批量收藏、移动、导入导出及密钥管理；属性中可设置保活、压缩和端口转发。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n选项卡菜单支持同组选项卡分屏（至少两个标签且空间足够）、移到新窗口、重命名和颜色；移动不会重连 SSH。查看菜单可调整当前终端字号、切换全屏或窗口置顶；工具菜单可设置监控间隔（默认 5 秒）和暂停。\n\n文件 → 文件传输（SFTP）可浏览当前 SSH 入口的目录；SFTP 与监控复用已认证连接，不跟随终端内 cd / ssh / sudo 或堡垒机资产切换。帮助菜单可打开日志目录或导出诊断日志；日志只记录运行元数据，不记录终端内容、密码或私钥。\n\n不支持云同步、断点续传或终端目录拖拽。配置：\(store.file.url.path)\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。")
+        message(L10n.text("app_main.docklark_user_guide", "\(AppIdentity.version)"),
+            L10n.text("app_main.the_file_edit_view_tools_tabs_window_and_help", "\(store.file.url.path)"), scrollable: true)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !quitPending else { return false }
@@ -136,7 +137,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             controllers.forEach { $0.stopSession() }; return .terminateNow
         }
         if quitPending { return .terminateLater }
-        guard confirm("退出并断开全部工作窗口？", "本应用的 SSH 和文件传输会结束。不会终止其他终端的 SSH。", accept: "断开并退出") else { return .terminateCancel }
+        guard confirm(L10n.text("app_main.quit_and_disconnect_all_workspaces"), L10n.text("app_main.this_app_s_ssh_sessions_and_file_transfers_will"), accept: L10n.text("app_main.disconnect_quit")) else { return .terminateCancel }
         quitPending = true; controllers.forEach { $0.stopSession() }
         return .terminateLater
     }

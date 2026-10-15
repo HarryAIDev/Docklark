@@ -13,11 +13,11 @@ public enum SSHMultiplexingDirectoryError: Error, LocalizedError, Equatable, Sen
     public var errorDescription: String? {
         switch self {
         case .invalidPath:
-            "SSH 本地短复用路径校验失败 [DL-MUX-PATH]；请重新连接当前标签。仍失败时通过“帮助 → 导出诊断日志”提供记录。"
+            L10n.text("ssh_multiplexing_directory.local_ssh_multiplexing_path_validation_failed_dl_mux_path")
         case .cannotCreate(let code):
-            "无法创建 SSH 本地复用目录 [DL-MUX-MKDIR，系统错误码 \(code)]；请重新连接当前标签，或通过“帮助 → 导出诊断日志”提供记录。终端登录不受影响。"
+            L10n.text("ssh_multiplexing_directory.unable_to_create_the_local_ssh_multiplexing_directory_dl", "\(code)")
         case .cannotInspect(let code):
-            "无法校验 SSH 本地复用目录 [DL-MUX-STAT，系统错误码 \(code)]；未启用辅助通道，请重新连接当前标签并导出诊断日志。"
+            L10n.text("ssh_multiplexing_directory.unable_to_validate_the_local_ssh_multiplexing_directory_dl", "\(code)")
         }
     }
 }

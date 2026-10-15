@@ -124,7 +124,7 @@ final class RuntimeDiagnostics: NSObject {
         RuntimeLog.shared.record(.info, "diagnostics", "open_directory")
         guard let directory = RuntimeLog.shared.directoryURL,
               NSWorkspace.shared.open(directory) else {
-            message("无法打开日志目录", "目录：\(Self.defaultDirectory.path)\n\(storageError ?? "目录不存在或 Finder 无法打开。")")
+            message(L10n.text("runtime_diagnostics.unable_to_open_logs_folder"), L10n.text("runtime_diagnostics.folder_n", "\(Self.defaultDirectory.path)", "\(storageError ?? L10n.text("runtime_diagnostics.the_folder_does_not_exist_or_finder_could_not"))"))
             return
         }
     }
@@ -133,12 +133,12 @@ final class RuntimeDiagnostics: NSObject {
         guard !exporting else { trace.finish("already_exporting"); return }
         guard RuntimeLog.shared.directoryURL != nil else {
             trace.finish("storage_unavailable")
-            message("运行日志不可用", "\(storageError ?? "日志尚未初始化。")\n请检查 \(Self.defaultDirectory.path) 的权限和磁盘空间。")
+            message(L10n.text("runtime_diagnostics.runtime_logging_unavailable"), L10n.text("runtime_diagnostics.ncheck_permissions_and_available_disk_space_for", "\(storageError ?? L10n.text("runtime_diagnostics.logging_has_not_been_initialized"))", "\(Self.defaultDirectory.path)"))
             return
         }
         let panel = NSSavePanel()
-        panel.title = "导出 Docklark 诊断日志"
-        panel.message = "仅导出运行诊断；不包含终端内容、输入命令、密码、私钥或连接配置。"
+        panel.title = L10n.text("runtime_diagnostics.export_docklark_diagnostic_logs")
+        panel.message = L10n.text("runtime_diagnostics.exports_runtime_diagnostics_only_terminal_contents_typed_commands_passwords")
         panel.allowedContentTypes = [UTType(filenameExtension: "log") ?? .plainText]
         let formatter = DateFormatter(); formatter.dateFormat = "yyyyMMdd-HHmmss"
         panel.nameFieldStringValue = "Docklark-diagnostics-\(formatter.string(from: Date())).log"
@@ -160,7 +160,7 @@ final class RuntimeDiagnostics: NSObject {
             case .failure(let error):
                 RuntimeLog.shared.record(.error, "diagnostics", "export_failed", fields: RuntimeLog.detailedErrorFields(error))
                 trace.fail(error)
-                message("诊断日志导出失败", "\(error.localizedDescription)\n请选择日志目录以外的位置，并检查磁盘空间和写入权限。")
+                message(L10n.text("runtime_diagnostics.unable_to_export_diagnostic_logs"), L10n.text("runtime_diagnostics.nchoose_a_location_outside_the_logs_folder_and_check", "\(error.localizedDescription)"))
             }
         }
     }

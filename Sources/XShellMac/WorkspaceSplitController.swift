@@ -102,7 +102,7 @@ final class SplitDividerHandle: NSView {
         self.split = split; self.firstMinimum = firstMinimum; self.secondMinimum = secondMinimum
         super.init(frame: .zero)
         setAccessibilityElement(true); setAccessibilityRole(.splitter)
-        setAccessibilityLabel("调整分屏比例，双击均分，方向键微调"); setAccessibilityEnabled(true)
+        setAccessibilityLabel(L10n.text("workspace_split_controller.adjust_split_ratio_double_click_to_balance_use_arrow")); setAccessibilityEnabled(true)
     }
     required init?(coder: NSCoder) { fatalError("Use init(split:)") }
     override var acceptsFirstResponder: Bool { true }

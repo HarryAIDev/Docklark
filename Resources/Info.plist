@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.harry.xshellmac.prototype</string>
 <key>CFBundleName</key><string>Docklark</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
 <key>CFBundleDisplayName</key><string>Docklark</string>
 <key>CFBundleExecutable</key><string>Docklark</string>
 <key>CFBundleIconName</key><string>Docklark</string>

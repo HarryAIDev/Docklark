@@ -15,7 +15,7 @@ final class TerminalColorSettings: NSObject {
     private var manager: TerminalPaletteManagerController?
     var palettes: [TerminalPalette] { TerminalPalette.builtIns + customPalettes }
     var choices: [(id: String, title: String)] {
-        palettes.map { ($0.id, $0.name) } + [(TerminalPalette.systemID, "跟随界面")]
+        palettes.map { ($0.id, $0.displayName) } + [(TerminalPalette.systemID, L10n.text("common.match_appearance"))]
     }
     // Keep the old interface for callers that only distinguish black/light/system.
     var scheme: SessionCore.TerminalColorScheme {
@@ -74,7 +74,7 @@ final class TerminalColorSettings: NSObject {
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
     func makeMenu() -> NSMenu {
-        let menu = NSMenu(title: "终端配色"); menu.autoenablesItems = false
+        let menu = NSMenu(title: L10n.text("common.terminal_color_scheme")); menu.autoenablesItems = false
         menus.add(menu); populate(menu); return menu
     }
     private func populate(_ menu: NSMenu) {
@@ -85,7 +85,7 @@ final class TerminalColorSettings: NSObject {
             item.state = selectedID == choice.id ? .on : .off; menu.addItem(item)
         }
         menu.addItem(.separator())
-        let manage = NSMenuItem(title: "管理配色方案…", action: #selector(showManager), keyEquivalent: "")
+        let manage = NSMenuItem(title: L10n.text("terminal_color_settings.manage_color_schemes"), action: #selector(showManager), keyEquivalent: "")
         manage.target = self; manage.isEnabled = store != nil; menu.addItem(manage)
     }
     @objc private func selectScheme(_ item: NSMenuItem) { if let id = item.representedObject as? String { apply(id: id) } }

@@ -4,9 +4,9 @@ public enum SSHConnectionChannelError: Error, LocalizedError, Equatable, Sendabl
     case invalidControlDirectory, invalidControlPath, invalidEndpoint
     public var errorDescription: String? {
         switch self {
-        case .invalidControlDirectory: "SSH 本地复用目录无效；必须使用应用专用的 /tmp/docklark- 目录。"
-        case .invalidControlPath: "SSH 本地复用路径无效或过长；未建立辅助通道，终端登录不受影响。"
-        case .invalidEndpoint: "SSH 辅助入口校验失败 [DL-SSH-ENDPOINT]；终端连接不受影响，请通过“帮助 → 导出诊断日志”提供具体校验结果。"
+        case .invalidControlDirectory: L10n.text("ssh_connection_channel.invalid_local_ssh_multiplexing_directory_an_app_owned_tmp")
+        case .invalidControlPath: L10n.text("ssh_connection_channel.the_local_ssh_multiplexing_path_is_invalid_or_too")
+        case .invalidEndpoint: L10n.text("ssh_connection_channel.ssh_auxiliary_endpoint_validation_failed_dl_ssh_endpoint_the")
         }
     }
 }

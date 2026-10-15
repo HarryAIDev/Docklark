@@ -179,7 +179,7 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         XCTAssertFalse(browser.isAvailable)
         XCTAssertNil(browser.endpoint)
         XCTAssertEqual(browser.generation, session.inputGeneration)
-        XCTAssertEqual(browser.window?.title, "文件传输 · \(session.endpointLabel) · Docklark")
+        XCTAssertEqual(browser.window?.title, L10n.text("sftp_browser_window_controller.file_transfer_docklark", "\(session.endpointLabel)"))
         XCTAssertFalse(session.isRunning)
         XCTAssertFalse(f.workspace.hasRunningSession)
     }

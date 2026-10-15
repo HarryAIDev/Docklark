@@ -44,14 +44,14 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 640),
             styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window); window.isReleasedWhenClosed = false
-        window.title = kind == .connections ? "连接管理" : "快捷命令管理"
+        window.title = kind == .connections ? L10n.text("common.connection_manager") : L10n.text("catalog_manager_controller.quick_command_manager")
         window.minSize = NSSize(width: 1000, height: 420)
-        search.placeholderString = "搜索名称、目录、主机、用户名或说明"; search.delegate = self
+        search.placeholderString = L10n.text("catalog_manager_controller.search_names_folders_hosts_usernames_or_notes"); search.delegate = self
         let columns: [(String, String, CGFloat)] = kind == .connections
-            ? [("name", "名称", 160), ("host", "主机", 180), ("username", "用户名", 130),
-               ("protocol", "协议", 55), ("port", "端口", 65), ("group", "目录", 140),
-               ("notes", "说明", 200), ("modified", "修改时间", 150), ("favorite", "收藏", 60)]
-            : [("name", "名称", 180), ("group", "分组", 140), ("detail", "命令", 500), ("mode", "发送方式", 150)]
+            ? [("name", L10n.text("common.name"), 160), ("host", L10n.text("common.host"), 180), ("username", L10n.text("common.username"), 130),
+               ("protocol", L10n.text("catalog_manager_controller.protocol"), 55), ("port", L10n.text("common.port"), 65), ("group", L10n.text("common.folder"), 140),
+               ("notes", L10n.text("catalog_manager_controller.notes"), 200), ("modified", L10n.text("common.modified"), 150), ("favorite", L10n.text("common.favorites"), 60)]
+            : [("name", L10n.text("common.name"), 180), ("group", L10n.text("common.group"), 140), ("detail", L10n.text("catalog_manager_controller.command"), 500), ("mode", L10n.text("common.send_mode"), 150)]
         for (id, title, width) in columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title; column.width = width; column.minWidth = 40
@@ -64,31 +64,31 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.menu = NSMenu(); table.menu?.delegate = self
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.documentView = table
-        let add = ActionButton("＋ 新建") { [weak self] in self?.add() }
+        let add = ActionButton(L10n.text("catalog_manager_controller.new")) { [weak self] in self?.add() }
         let dropdown = NSPopUpButton(frame: .zero, pullsDown: true)
         dropdown.addItem(withTitle: "▾")
-        dropdown.menu?.addItem(ActionMenuItem("新建连接…") { [weak self] in self?.add() })
-        dropdown.menu?.addItem(ActionMenuItem("新建分组 / 目录…") { [weak self] in self?.addFolder() })
-        editButton = ActionButton("属性") { [weak self] in self?.edit() }
-        duplicateButton = ActionButton("复制") { [weak self] in self?.duplicate() }
-        removeButton = ActionButton("删除") { [weak self] in self?.remove() }
-        upButton = ActionButton("↑ 上移") { [weak self] in self?.move(-1) }
-        downButton = ActionButton("↓ 下移") { [weak self] in self?.move(1) }
-        favoriteButton = ActionButton(kind == .connections ? "添加收藏" : "重命名分组") { [weak self] in self?.extra() }
-        connectButton = ActionButton(kind == .connections ? "连接" : "编辑命令") { [weak self] in self?.doubleClick() }
+        dropdown.menu?.addItem(ActionMenuItem(L10n.text("common.new_connection")) { [weak self] in self?.add() })
+        dropdown.menu?.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.new_group_folder")) { [weak self] in self?.addFolder() })
+        editButton = ActionButton(L10n.text("catalog_manager_controller.properties")) { [weak self] in self?.edit() }
+        duplicateButton = ActionButton(L10n.text("common.duplicate")) { [weak self] in self?.duplicate() }
+        removeButton = ActionButton(L10n.text("common.delete")) { [weak self] in self?.remove() }
+        upButton = ActionButton(L10n.text("catalog_manager_controller.move_up")) { [weak self] in self?.move(-1) }
+        downButton = ActionButton(L10n.text("catalog_manager_controller.move_down")) { [weak self] in self?.move(1) }
+        favoriteButton = ActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("catalog_manager_controller.rename_group")) { [weak self] in self?.extra() }
+        connectButton = ActionButton(kind == .connections ? L10n.text("common.connect") : L10n.text("catalog_manager_controller.edit_command")) { [weak self] in self?.doubleClick() }
         var primaryViews: [NSView] = [add]
         if kind == .connections { primaryViews.append(dropdown) }
         primaryViews += [editButton, duplicateButton, removeButton, upButton, downButton, favoriteButton, connectButton]
         let buttons = NSStackView(views: primaryViews)
         buttons.spacing = 5
         let tools = NSStackView(views: kind == .connections ? [
-            ActionButton("重命名目录") { [weak self] in self?.renameFolder() },
-            ActionButton("删除目录") { [weak self] in self?.removeFolder() },
-            ActionButton("移动到目录…") { [weak self] in self?.moveToFolder() },
-            ActionButton("导入…") { [weak self] in self?.importConnections() },
-            ActionButton("导出…") { [weak self] in self?.exportConnections() },
-            ActionButton("密钥管理…") { [weak self] in self?.manageKeys() },
-            ActionButton("清除排序") { [weak self] in self?.table.sortDescriptors = [] }
+            ActionButton(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() },
+            ActionButton(L10n.text("catalog_manager_controller.delete_folder")) { [weak self] in self?.removeFolder() },
+            ActionButton(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() },
+            ActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() },
+            ActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() },
+            ActionButton(L10n.text("catalog_manager_controller.key_manager")) { [weak self] in self?.manageKeys() },
+            ActionButton(L10n.text("catalog_manager_controller.clear_sorting")) { [weak self] in self?.table.sortDescriptors = [] }
         ] : [])
         tools.spacing = 6
         let sidebar = NSScrollView(); sidebar.hasVerticalScroller = true; sidebar.documentView = outline
@@ -126,9 +126,9 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         rebuilding = true
         let expanded = Set(folderNodes.filter { outline.isItemExpanded($0.value) }.keys)
         folderNodes = [:]
-        roots = [ConnectionFolderNode(path: nil, title: "所有连接"), ConnectionFolderNode(path: nil, title: "★ 收藏", favorites: true)]
+        roots = [ConnectionFolderNode(path: nil, title: L10n.text("catalog_manager_controller.all_connections")), ConnectionFolderNode(path: nil, title: L10n.text("common.favorites_2"), favorites: true)]
         for path in store.value.allConnectionFolders {
-            folderNodes[path] = ConnectionFolderNode(path: path, title: "📁 " + ConnectionFolder.leaf(of: path))
+            folderNodes[path] = ConnectionFolderNode(path: path, title: "📁 " + (path == "默认" ? L10n.text("folder.default") : ConnectionFolder.leaf(of: path)))
         }
         for path in store.value.allConnectionFolders {
             guard let node = folderNodes[path] else { continue }
@@ -169,11 +169,11 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         editButton.isEnabled = count == 1; duplicateButton.isEnabled = count == 1
         removeButton.isEnabled = count > 0; connectButton.isEnabled = count > 0
         favoriteButton.isEnabled = count > 0
-        if kind == .connections { favoriteButton.title = !selectedProfiles.isEmpty && selectedProfiles.allSatisfy(\.favorite) ? "取消收藏" : "添加收藏" }
+        if kind == .connections { favoriteButton.title = !selectedProfiles.isEmpty && selectedProfiles.allSatisfy(\.favorite) ? L10n.text("catalog_manager_controller.remove_from_favorites") : L10n.text("catalog_manager_controller.add_to_favorites") }
         upButton.isEnabled = count == 1 && table.sortDescriptors.isEmpty && search.stringValue.isEmpty
         downButton.isEnabled = upButton.isEnabled
         let total = kind == .connections ? profiles.count : commands.count
-        status.stringValue = "显示 \(total) 项，已选 \(count) 项。修改仅影响保存的资料；已运行的连接不会被重建。"
+        status.stringValue = L10n.plural("catalog_manager_controller.showing_items_selected_changes_affect_saved_settings_only_running", count: total, "\(count)")
     }
     private func cell(_ item: ConnectionProfile, key: String) -> String {
         switch key {
@@ -181,7 +181,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         case "username": return item.username
         case "protocol": return "SSH"
         case "port": return String(item.port)
-        case "group": return item.group
+        case "group": return ConnectionFolder.displayPath(item.group)
         case "notes": return (item.notes ?? "").replacingOccurrences(of: "\n", with: " ")
         case "favorite": return item.favorite ? "★" : ""
         case "modified": return item.modifiedAt.map { DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .short) } ?? "—"
@@ -218,18 +218,18 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         if table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) { table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false) }
         menu.removeAllItems(); menu.autoenablesItems = false
         let entries: [(String, () -> Void)] = [
-            (kind == .connections ? "连接" : "编辑", { [weak self] in self?.doubleClick() }),
-            ("属性…", { [weak self] in self?.edit() }), ("复制…", { [weak self] in self?.duplicate() }),
-            (favoriteButton.title, { [weak self] in self?.extra() }), ("删除…", { [weak self] in self?.remove() })
+            (kind == .connections ? L10n.text("common.connect") : L10n.text("common.edit"), { [weak self] in self?.doubleClick() }),
+            (L10n.text("catalog_manager_controller.properties_2"), { [weak self] in self?.edit() }), (L10n.text("catalog_manager_controller.duplicate"), { [weak self] in self?.duplicate() }),
+            (favoriteButton.title, { [weak self] in self?.extra() }), (L10n.text("common.delete_2"), { [weak self] in self?.remove() })
         ]
         for (title, action) in entries { let item = ActionMenuItem(title, action: action); item.isEnabled = !selectedIDs.isEmpty; menu.addItem(item) }
-        if kind == .connections { menu.addItem(ActionMenuItem("移动到目录…") { [weak self] in self?.moveToFolder() }) }
+        if kind == .connections { menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() }) }
     }
     @objc private func doubleClick() {
         if kind == .commands { edit(); return }
         let values = selectedProfiles
         guard !values.isEmpty else { return }
-        if values.count > 1, !confirm("连接所选的 \(values.count) 台主机？", "将分别打开 SSH 标签，不会广播输入。", accept: "连接") { return }
+        if values.count > 1, !confirm(L10n.plural("catalog_manager_controller.connect_to_selected_hosts", count: values.count), L10n.text("catalog_manager_controller.each_connection_opens_in_its_own_ssh_tab_input"), accept: L10n.text("common.connect")) { return }
         values.forEach { onConnect?($0) }
     }
     private func connectionEditor(_ profile: ConnectionProfile? = nil, requiresPassword: Bool = false) -> ConnectionEdit? {
@@ -246,21 +246,21 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     private func duplicate() {
         if kind == .connections, selectedProfiles.count == 1 {
-            var copy = selectedProfiles[0]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + " 副本"; copy.modifiedAt = Date()
+            var copy = selectedProfiles[0]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2"); copy.modifiedAt = Date()
             // Never create a broken password profile by copying only its UUID. Re-enter the secret.
             if let edit = connectionEditor(copy, requiresPassword: true), store.upsert(edit) { reload(); if edit.connectAfterSave { onConnect?(edit.profile) } }
         } else if kind == .commands, commands.indices.contains(table.selectedRow) {
-            var copy = commands[table.selectedRow]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + " 副本"
+            var copy = commands[table.selectedRow]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2")
             if store.upsert(copy) { reload() }
         }
     }
     private func mutate(_ body: (inout Catalog) throws -> Void) {
         do { var next = store.value; try body(&next); if store.modify({ $0 = next }) { reload() } }
-        catch { message("配置未修改", error.localizedDescription) }
+        catch { message(L10n.text("catalog_manager_controller.configuration_unchanged"), error.localizedDescription) }
     }
     private func remove() {
         let ids = selectedIDs
-        guard !ids.isEmpty, confirm("删除所选的 \(ids.count) 条配置？", "已打开的会话不会断开；删除连接会清理其保存的密码。", accept: "删除") else { return }
+        guard !ids.isEmpty, confirm(L10n.plural("catalog_manager_controller.delete_selected_entries", count: ids.count), L10n.text("catalog_manager_controller.open_sessions_will_stay_connected_deleting_a_connection_removes"), accept: L10n.text("common.delete")) else { return }
         mutate { if kind == .connections { $0.connections.removeAll { ids.contains($0.id) } } else { $0.commands.removeAll { ids.contains($0.id) } } }
     }
     private func move(_ delta: Int) {
@@ -279,7 +279,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             mutate { catalog in for index in catalog.connections.indices where ids.contains(catalog.connections[index].id) { catalog.connections[index].favorite = newValue; catalog.connections[index].modifiedAt = Date() } }
         } else if commands.indices.contains(table.selectedRow) {
             let item = commands[table.selectedRow]
-            if let name = askText("重命名命令分组", value: item.group) {
+            if let name = askText(L10n.text("catalog_manager_controller.rename_command_group"), value: item.group) {
                 mutate { catalog in for index in catalog.commands.indices where catalog.commands[index].group == item.group { catalog.commands[index].group = name } }
             }
         }
@@ -287,51 +287,51 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private func askText(_ title: String, value: String) -> String? {
         let field = NSTextField(string: value); field.frame.size = NSSize(width: 420, height: 26)
         let alert = NSAlert(); alert.messageText = title; alert.accessoryView = field
-        alert.informativeText = "目录使用 / 分隔，例如：正式环境/华为云。"
-        alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消"); alert.window.initialFirstResponder = field
+        alert.informativeText = L10n.text("catalog_manager_controller.separate_folders_with_for_example_production_aws")
+        alert.addButton(withTitle: L10n.text("common.ok")); alert.addButton(withTitle: L10n.text("common.cancel")); alert.window.initialFirstResponder = field
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
     private func addFolder() {
-        guard let path = askText("新建分组 / 目录", value: folder.map { $0 + "/新分组" } ?? "新分组") else { return }
+        guard let path = askText(L10n.text("catalog_manager_controller.new_group_folder_2"), value: folder.map { $0 + L10n.text("catalog_manager_controller.new_group") } ?? L10n.text("catalog_manager_controller.new_group_2")) else { return }
         mutate { try $0.addConnectionFolder(path) }
         if store.value.allConnectionFolders.contains(path) { folder = path; favoritesOnly = false; reload() }
     }
     private func renameFolder() {
-        guard let folder else { message("请先选择左侧目录"); return }
-        if let name = askText("重命名 / 移动整个目录", value: folder) {
+        guard let folder else { message(L10n.text("catalog_manager_controller.select_a_folder_in_the_sidebar_first")); return }
+        if let name = askText(L10n.text("catalog_manager_controller.rename_move_entire_folder"), value: folder) {
             mutate { try $0.renameConnectionFolder(folder, to: name) }
             if store.value.allConnectionFolders.contains(name) { self.folder = name; reload() }
         }
     }
     private func removeFolder() {
-        guard let folder else { message("请先选择左侧目录"); return }
-        guard confirm("删除目录“\(folder)”？", "子目录也会移除，但连接不会删除：会移动到上级目录或默认目录。", accept: "删除目录，保留连接") else { return }
+        guard let folder else { message(L10n.text("catalog_manager_controller.select_a_folder_in_the_sidebar_first")); return }
+        guard confirm(L10n.text("catalog_manager_controller.delete_folder_2", "\(folder)"), L10n.text("catalog_manager_controller.subfolders_will_also_be_removed_connections_will_be_preserved"), accept: L10n.text("catalog_manager_controller.delete_folder_keep_connections")) else { return }
         mutate { try $0.removeConnectionFolder(folder) }
     }
     private func moveToFolder() {
         let ids = selectedIDs; guard !ids.isEmpty else { return }
-        if let destination = askText("移动所选连接到目录", value: folder ?? "默认") { mutate { try $0.moveConnections(ids, to: destination) } }
+        if let destination = askText(L10n.text("catalog_manager_controller.move_selected_connections_to_folder"), value: folder ?? "默认") { mutate { try $0.moveConnections(ids, to: destination) } }
     }
     private func importConnections() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
-        panel.message = "导入 Docklark JSON 配置；只新增，不覆盖现有连接。密码和私钥须重新配置。"
+        panel.message = L10n.text("catalog_manager_controller.import_a_docklark_json_archive_adds_connections_without_overwriting")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try SSHKeyLibrary.readRegularFile(url, maximumBytes: 8 * 1024 * 1024)
             let archive = try ConnectionArchive.decode(data)
-            guard confirm("导入 \(archive.connections.count) 条连接？", "不会自动连接或覆盖原配置。认证方式重置为交互，密码和私钥需在属性中重新设置。", accept: "导入") else { return }
+            guard confirm(L10n.plural("catalog_manager_controller.import_connections", count: archive.connections.count), L10n.text("catalog_manager_controller.connections_will_not_be_opened_or_overwritten_authentication_is"), accept: L10n.text("common.import")) else { return }
             mutate { $0 = try archive.appending(to: $0) }
-        } catch { message("导入失败，原配置未修改", error.localizedDescription) }
+        } catch { message(L10n.text("catalog_manager_controller.import_failed_original_configuration_unchanged"), error.localizedDescription) }
     }
     private func exportConnections() {
         let ids = selectedIDs
         let panel = NSSavePanel(); panel.nameFieldStringValue = "Docklark-connections.json"
-        panel.message = ids.isEmpty ? "导出全部连接；不包含密码和私钥路径。" : "导出所选 \(ids.count) 条连接；不包含密码和私钥路径。"
+        panel.message = ids.isEmpty ? L10n.text("catalog_manager_controller.export_all_connections_passwords_and_private_key_paths_are") : L10n.plural("catalog_manager_controller.export_selected_connections_passwords_and_private_key_paths_are", count: ids.count)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try ConnectionArchive(catalog: store.value, ids: ids.isEmpty ? nil : ids).encoded()
             try SSHKeyLibrary.exportData(data, to: url)
-        } catch { message("导出失败", error.localizedDescription) }
+        } catch { message(L10n.text("common.export_failed"), error.localizedDescription) }
     }
     private func manageKeys() {
         if keyManager == nil { keyManager = SSHKeyManagerController(referencedPaths: store.value.connections.map(\.identityFile)) }

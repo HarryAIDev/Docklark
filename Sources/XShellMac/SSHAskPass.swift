@@ -11,12 +11,13 @@ final class SSHAskPassContext {
     init(profile: ConnectionProfile) throws {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               FileManager.default.isExecutableFile(atPath: executable) else {
-            throw ConfigurationError("无法定位 Docklark 图形认证程序，请重新构建并安装应用。")
+            throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_locate_the_docklark_authentication_helper_rebuild_and"))
         }
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("docklark-auth-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                attributes: [.posixPermissions: 0o700])
         environment = [
+            "\(AppLanguage.environmentKey)=\(L10n.language.rawValue)",
             "SSH_ASKPASS=\(executable)", "SSH_ASKPASS_REQUIRE=force", "DOCKLARK_ASKPASS=1",
             "DOCKLARK_ASKPASS_OWNER=\(getpid())", "DOCKLARK_ASKPASS_DIRECTORY=\(directory.path)",
             "DOCKLARK_PROFILE_ID=\(profile.id.uuidString)", "DOCKLARK_SSH_HOST=\(profile.host)",
@@ -58,9 +59,7 @@ enum SSHAskPass {
             let answer: String?
             if env["SSH_ASKPASS_PROMPT"] == "confirm" || SSHPasswordPolicy.isHostConfirmation(prompt) {
                 application.activate(ignoringOtherApps: true)
-                let alert = NSAlert(); alert.messageText = "确认 SSH 主机或操作"
-                alert.informativeText = "\(config.endpointLabel)\n\n\(prompt)\n\n请核对主机指纹；Docklark 不会自动信任未知主机。"
-                alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "确认并继续")
+                let alert = makeHostConfirmation(prompt: prompt, endpoint: config.endpointLabel)
                 answer = alert.runModal() == .alertSecondButtonReturn ? "yes" : nil
             } else {
                 var saved: String?
@@ -72,7 +71,7 @@ enum SSHAskPass {
                         let account = SSHCredentialKey.account(id: id, host: config.host, port: config.port, username: config.username)
                         saved = try KeychainPasswords().password(account: account)
                     } else if errno != EEXIST {
-                        throw ConfigurationError("无法初始化一次性认证状态，已停止本次认证。")
+                        throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_initialize_one_time_authentication_state_authentication_was"))
                     }
                 }
                 if let saved { try SSHPasswordPolicy.validate(saved); answer = saved }
@@ -84,7 +83,7 @@ enum SSHAskPass {
             return 0
         } catch {
             application.activate(ignoringOtherApps: true)
-            message("SSH 认证未完成", error.localizedDescription)
+            message(L10n.text("ssh_ask_pass.ssh_authentication_incomplete"), error.localizedDescription)
             return 1
         }
     }
@@ -97,16 +96,26 @@ enum SSHAskPass {
     private static func readSecret(prompt: String, endpoint: String) -> String? {
         NSApp.activate(ignoringOtherApps: true)
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
-        let alert = NSAlert(); alert.messageText = "SSH 认证 · Docklark"
-        alert.informativeText = "\(endpoint)\n\n\(prompt)\n\n请输入密码、私钥口令或验证码。此次输入不覆盖钥匙串；更新长期密码请编辑连接。"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "继续"); alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = field
+        let alert = makeSecretPrompt(prompt: prompt, endpoint: endpoint, field: field)
         defer { field.stringValue = "" }
         while alert.runModal() == .alertFirstButtonReturn {
             do { try SSHPasswordPolicy.validate(field.stringValue); return field.stringValue }
-            catch { message("输入无效", error.localizedDescription) }
+            catch { message(L10n.text("ssh_ask_pass.invalid_input"), error.localizedDescription) }
         }
         return nil
+    }
+    static func makeHostConfirmation(prompt: String, endpoint: String) -> NSAlert {
+        let alert = NSAlert(); alert.messageText = L10n.text("ssh_ask_pass.verify_ssh_host_or_operation")
+        alert.informativeText = L10n.text("ssh_ask_pass.n_n_n_nverify_the_host_key_fingerprint_docklark", endpoint, prompt)
+        alert.addButton(withTitle: L10n.text("common.cancel")); alert.addButton(withTitle: L10n.text("ssh_ask_pass.confirm_continue"))
+        return alert
+    }
+    static func makeSecretPrompt(prompt: String, endpoint: String, field: NSSecureTextField) -> NSAlert {
+        let alert = NSAlert(); alert.messageText = L10n.text("ssh_ask_pass.ssh_authentication_docklark")
+        alert.informativeText = L10n.text("ssh_ask_pass.n_n_n_nenter_a_password_private_key_passphrase", endpoint, prompt)
+        alert.accessoryView = field
+        alert.addButton(withTitle: L10n.text("common.continue")); alert.addButton(withTitle: L10n.text("common.cancel"))
+        alert.window.initialFirstResponder = field
+        return alert
     }
 }

@@ -30,16 +30,16 @@ final class SFTPInterfaceTests: XCTestCase {
             var transferred: [String] = [], navigated: String?
             pane.onTransfer = { transferred = $0.map(\.name) }; pane.onNavigate = { navigated = $0 }
             let multiple = pane.makeContextMenu(row: 2)
-            try invoke(remote ? "下载所选" : "上传所选", menu: multiple)
+            try invoke(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), menu: multiple)
             XCTAssertEqual(Set(transferred), Set(["a.txt", "中文.zip"]))
-            XCTAssertFalse(try XCTUnwrap(multiple.items.first { $0.title == "重命名" }).isEnabled)
+            XCTAssertFalse(try XCTUnwrap(multiple.items.first { $0.title == L10n.text("sftp_file_pane.rename") }).isEnabled)
             let directory = pane.makeContextMenu(row: 0)
             XCTAssertEqual(pane.table.selectedRowIndexes, IndexSet(integer: 0))
-            try invoke("进入文件夹", menu: directory); XCTAssertEqual(navigated, "/test/目录")
+            try invoke(L10n.text("sftp_file_pane.open_folder"), menu: directory); XCTAssertEqual(navigated, "/test/目录")
             let empty = pane.makeContextMenu(row: -1)
             XCTAssertTrue(pane.selectedEntries.isEmpty)
-            XCTAssertFalse(try XCTUnwrap(empty.items.first { $0.title == (remote ? "下载所选" : "上传所选") }).isEnabled)
-            XCTAssertTrue(try XCTUnwrap(empty.items.first { $0.title == "新建文件夹" }).isEnabled)
+            XCTAssertFalse(try XCTUnwrap(empty.items.first { $0.title == (remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2")) }).isEnabled)
+            XCTAssertTrue(try XCTUnwrap(empty.items.first { $0.title == L10n.text("sftp_file_pane.new_folder") }).isEnabled)
         }
     }
     func testContextMenuRechecksBusyMutationAndListingIdentity() throws {
@@ -49,10 +49,10 @@ final class SFTPInterfaceTests: XCTestCase {
         var deletes = 0, transfers = 0
         pane.onDelete = { _ in deletes += 1 }; pane.onTransfer = { _ in transfers += 1 }
         let menu = pane.makeContextMenu(row: 1)
-        pane.mayMutate = false; try invoke("删除…", menu: menu); XCTAssertEqual(deletes, 0)
-        pane.busy = true; try invoke("下载所选", menu: menu); XCTAssertEqual(transfers, 0)
+        pane.mayMutate = false; try invoke(L10n.text("common.delete_2"), menu: menu); XCTAssertEqual(deletes, 0)
+        pane.busy = true; try invoke(L10n.text("sftp_file_pane.download_selected_2"), menu: menu); XCTAssertEqual(transfers, 0)
         pane.busy = false; pane.show(path: "/other", entries: entries())
-        try invoke("下载所选", menu: menu); XCTAssertEqual(transfers, 0)
+        try invoke(L10n.text("sftp_file_pane.download_selected_2"), menu: menu); XCTAssertEqual(transfers, 0)
         pane.available = false
         XCTAssertTrue(pane.makeContextMenu(row: 1).items.filter { !$0.isSeparatorItem }.allSatisfy { !$0.isEnabled })
     }

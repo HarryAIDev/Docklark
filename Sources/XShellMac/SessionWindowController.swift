@@ -45,7 +45,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "Docklark · 运维工作台"; window.minSize = NSSize(width: 850, height: 500)
+        window.title = L10n.text("session_window_controller.docklark_ssh_workspace"); window.minSize = NSSize(width: 850, height: 500)
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
         window.contentViewController = contentController
@@ -88,7 +88,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
                 recents.record(profile, catalog: store.value); next.start()
             }
             searchController?.workspaceChanged(); onSessionChanged?()
-        } catch { message("不能打开连接", error.localizedDescription) }
+        } catch { message(L10n.text("session_window_controller.unable_to_open_connection"), error.localizedDescription) }
     }
     private func bind(_ session: SSHSession) {
         session.ownerWindow = window
@@ -175,9 +175,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         storage.values.compactMap(\.home).forEach { $0.reload() }
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
             let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
-            button.toolTip = "\(profile.group) · \(profile.username)@\(profile.host):\(profile.port)"; return button
+            button.toolTip = "\(ConnectionFolder.displayPath(profile.group)) · \(profile.username)@\(profile.host):\(profile.port)"; return button
         }
-        favoriteBar.replace([label("★ 收藏", small: true)] + (favorites.isEmpty ? [label("通过连接管理添加收藏", small: true)] : favorites))
+        favoriteBar.replace([label(L10n.text("common.favorites_2"), small: true)] + (favorites.isEmpty ? [label(L10n.text("session_window_controller.add_favorites_in_connection_manager"), small: true)] : favorites))
         commandController.reloadCatalog()
         refreshAll()
     }
@@ -205,12 +205,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func chooseTabColor(_ tabID: UUID) {
         guard let tab = storage[tabID] else { return }
         let editor = ColorValueEditor(tab.appearance.color ?? WorkspaceTabAppearance.defaultRGB)
-        let alert = NSAlert(); alert.messageText = "选项卡颜色"; alert.informativeText = "选择颜色或输入 #RRGGBB，仅修改此标签。"
+        let alert = NSAlert(); alert.messageText = L10n.text("common.tab_color"); alert.informativeText = L10n.text("session_window_controller.choose_a_color_or_enter_rrggbb_applies_to_this")
         editor.frame = NSRect(x: 0, y: 0, width: 180, height: 30); alert.accessoryView = editor
-        alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L10n.text("common.ok")); alert.addButton(withTitle: L10n.text("common.cancel"))
         while alert.runModal() == .alertFirstButtonReturn {
             if let rgb = editor.rgb { setTabColor(rgb, for: tabID); return }
-            message("颜色格式不正确", "请输入六位十六进制颜色，例如 #D9D9D9。")
+            message(L10n.text("common.invalid_color_format"), L10n.text("session_window_controller.enter_a_six_digit_hexadecimal_color_such_as_d9d9d9"))
         }
     }
     func activatePane(_ id: UUID) { layout.activate(id); onFocused?(); refreshStatus(); searchController?.workspaceChanged() }
@@ -226,7 +226,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         panes.values.forEach { $0.refreshStatus() }
         let s = selected
         commandToolbar?.refresh()
-        window?.title = s.map { "\($0.displayName) · Docklark" } ?? "Docklark · 运维工作台"
+        window?.title = s.map { "\($0.displayName) · Docklark" } ?? L10n.text("session_window_controller.docklark_ssh_workspace")
         NotificationCenter.default.post(name: WorkspaceCommandController.recipientsChanged, object: self)
     }
     func showSearch() {
@@ -238,22 +238,22 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
     private func disconnect(_ id: UUID) {
         guard let s = storage[id]?.session, s.canDisconnect,
-              confirm("断开“\(s.displayName)”？", "只断开这个标签。传输中的临时文件将清理。", accept: "断开") else { return }
+              confirm(L10n.text("session_window_controller.disconnect", "\(s.displayName)"), L10n.text("session_window_controller.only_this_tab_will_disconnect_temporary_files_from_active"), accept: L10n.text("session_window_controller.disconnect_2")) else { return }
         s.disconnect(); refreshStatus()
     }
     func reconnectSelected() { if let id = selected?.id { reconnect(id) } }
     private func reconnect(_ id: UUID) {
         guard let session = storage[id]?.session, !session.isClosing, allowsConnections else { return }
         if session.isRunning {
-            guard confirm("重新连接“\(session.displayName)”？", "将结束当前终端进程，按本标签最近的 SSH 目标重新登录；正在进行的任务和传输不会自动恢复。", accept: "重新连接") else { return }
+            guard confirm(L10n.text("session_window_controller.reconnect", "\(session.displayName)"), L10n.text("session_window_controller.the_current_terminal_process_will_end_and_this_tab"), accept: L10n.text("common.reconnect")) else { return }
         }
         session.reconnect(); refreshAll()
     }
     func renameSelected() {
         guard let s = selected else { return }
         let input = NSTextField(string: s.displayName); input.frame.size = NSSize(width: 320, height: 24)
-        let alert = NSAlert(); alert.messageText = "重命名当前标签"; alert.informativeText = "只改变标签名称，不代表验证了最终资产身份。"; alert.accessoryView = input
-        alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+        let alert = NSAlert(); alert.messageText = L10n.text("session_window_controller.rename_tab"); alert.informativeText = L10n.text("session_window_controller.renaming_changes_only_the_tab_title_it_does_not"); alert.accessoryView = input
+        alert.addButton(withTitle: L10n.text("common.save")); alert.addButton(withTitle: L10n.text("common.cancel"))
         if alert.runModal() == .alertFirstButtonReturn {
             let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty, name.utf8.count <= 256, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
@@ -266,7 +266,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard let entry = storage[id] else { return }
         guard let s = entry.session else { removeSession(id); return }
         if s.isRunning {
-            guard confirm("关闭“\(s.displayName)”并断开？", "本标签的连接和传输会结束，其他标签不受影响。", accept: "关闭") else { return }
+            guard confirm(L10n.text("session_window_controller.close_and_disconnect", "\(s.displayName)"), L10n.text("session_window_controller.this_tab_s_connection_and_transfers_will_end_other"), accept: L10n.text("common.close")) else { return }
             closingIDs.insert(id); s.close()
         } else { s.close() }
     }
@@ -313,7 +313,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
         if closeAfterExit { return false }
-        guard confirm("关闭此窗口的全部连接？", "此窗口的 \(sessions.count) 个标签将关闭；其他窗口不受影响。", accept: "断开并关闭") else { return false }
+        guard confirm(L10n.text("session_window_controller.close_all_connections_in_this_window"), L10n.plural("session_window_controller.this_window_s_tabs_will_close_other_windows_are", count: sessions.count), accept: L10n.text("session_window_controller.disconnect_close")) else { return false }
         closeAfterExit = true; stopSession(); return false
     }
     func windowWillClose(_ notification: Notification) {

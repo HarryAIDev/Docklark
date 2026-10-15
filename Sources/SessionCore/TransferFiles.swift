@@ -17,7 +17,7 @@ public enum SafeTransferName {
         guard !name.isEmpty, name != ".", name != "..", name.utf8.count <= 220,
               !name.contains("/"), !name.contains("\\"), !name.contains(":"),
               !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw ConfigurationError("拒绝不安全的远端文件名：不能包含路径、控制字符或超长名称。")
+            throw ConfigurationError(L10n.text("transfer_files.unsafe_remote_file_name_rejected_names_cannot_include_paths"))
         }
     }
     public static func renamed(_ name: String, index: Int) -> String {
@@ -39,25 +39,25 @@ public final class UploadFile {
     public let size: Int64
     private let handle: FileHandle
     public init(url: URL) throws {
-        guard url.isFileURL else { throw ConfigurationError("只能上传本机普通文件。") }
+        guard url.isFileURL else { throw ConfigurationError(L10n.text("transfer_files.only_regular_local_files_can_be_uploaded")) }
         self.url = url; name = url.lastPathComponent
         try SafeTransferName.validate(name)
         var length: Int64 = 0
         let fd = xs_open_read(url.path, &length)
-        guard fd >= 0 else { throw fileError("无法打开上传文件（不支持文件夹或符号链接）") }
+        guard fd >= 0 else { throw fileError(L10n.text("transfer_files.unable_to_open_upload_file_folders_and_symbolic_links")) }
         guard length <= TransferLimits.fileBytes else {
-            close(fd); throw ConfigurationError("单文件暂限 512 MiB，请拆分文件或使用其他经授权的传输方式。")
+            close(fd); throw ConfigurationError(L10n.text("transfer_files.the_current_per_file_limit_is_512_mib_split"))
         }
         size = length; handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
     public func read(at offset: Int64, count: Int) throws -> [UInt8] {
         guard offset >= 0, offset <= size, count >= 0, count <= TransferLimits.packetBytes else {
-            throw ConfigurationError("上传读取范围无效。")
+            throw ConfigurationError(L10n.text("transfer_files.invalid_upload_read_range"))
         }
         try handle.seek(toOffset: UInt64(offset))
         let needed = min(count, Int(size - offset))
         let data = try handle.read(upToCount: needed) ?? Data()
-        guard data.count == needed else { throw ConfigurationError("上传文件在传输期间缩短或无法读取，请重新选择稳定的文件。") }
+        guard data.count == needed else { throw ConfigurationError(L10n.text("transfer_files.the_upload_file_became_shorter_or_unreadable_during_transfer")) }
         return Array(data)
     }
 }
@@ -76,27 +76,27 @@ public final class DownloadFile {
     public init(directory: URL, name: String, size: Int64) throws {
         try SafeTransferName.validate(name)
         guard directory.isFileURL, size >= 0, size <= TransferLimits.fileBytes else {
-            throw ConfigurationError("下载目录或文件大小无效（单文件暂限 512 MiB）。")
+            throw ConfigurationError(L10n.text("transfer_files.invalid_download_folder_or_file_size_current_per_file"))
         }
         self.directory = directory; self.name = name; expectedSize = size
         temporary = ".xshell-\(UUID().uuidString).part"
         directoryFD = xs_open_directory(directory.path)
-        guard directoryFD >= 0 else { throw fileError("无法打开所选下载目录") }
+        guard directoryFD >= 0 else { throw fileError(L10n.text("transfer_files.unable_to_open_the_selected_download_folder")) }
         let fd = xs_create_at(directoryFD, temporary)
         guard fd >= 0 else {
-            let error = fileError("无法创建下载临时文件"); close(directoryFD); directoryFD = -1; throw error
+            let error = fileError(L10n.text("transfer_files.unable_to_create_temporary_download_file")); close(directoryFD); directoryFD = -1; throw error
         }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
     public func write(_ bytes: [UInt8]) throws {
         guard let handle, !committed, received + Int64(bytes.count) <= expectedSize else {
-            throw ConfigurationError("下载数据超出声明大小，或文件已关闭。")
+            throw ConfigurationError(L10n.text("transfer_files.download_data_exceeds_the_declared_size_or_the_file"))
         }
         try handle.write(contentsOf: Data(bytes)); received += Int64(bytes.count)
     }
     @discardableResult
     public func finish() throws -> URL {
-        guard let current = handle, received == expectedSize else { throw ConfigurationError("下载文件长度不一致，未保存为最终文件。") }
+        guard let current = handle, received == expectedSize else { throw ConfigurationError(L10n.text("transfer_files.the_downloaded_file_size_does_not_match_the_final")) }
         try current.synchronize(); try current.close(); handle = nil
         for index in 0...10000 {
             let candidate = SafeTransferName.renamed(name, index: index)
@@ -104,9 +104,9 @@ public final class DownloadFile {
                 committed = true
                 return directory.appendingPathComponent(candidate)
             }
-            guard errno == EEXIST else { throw fileError("无法安全提交下载文件") }
+            guard errno == EEXIST else { throw fileError(L10n.text("transfer_files.unable_to_safely_finalize_downloaded_file")) }
         }
-        throw ConfigurationError("目标目录重名文件过多，未覆盖任何文件。")
+        throw ConfigurationError(L10n.text("transfer_files.too_many_files_with_the_same_name_in_the"))
     }
     public func cancel() {
         try? handle?.close(); handle = nil

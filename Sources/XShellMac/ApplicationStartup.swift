@@ -20,15 +20,15 @@ enum ApplicationStartup {
         guard let url = existing.bundleURL,
               url.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath() else {
             NSApp.activate(ignoringOtherApps: true)
-            message("另一份 Docklark / XShellMac 仍在运行",
-                    "正在运行的程序：\n\(existing.bundleURL?.path ?? "无法确定位置")\n\n请先退出这份程序，再打开当前版本。关闭窗口不等于退出，请使用应用菜单中的“退出”或 ⌘Q。")
+            message(L10n.text("application_startup.another_copy_of_docklark_xshellmac_is_running"),
+                    L10n.text("application_startup.running_application_n_n_nquit_this_copy_before_opening", "\(existing.bundleURL?.path ?? L10n.text("application_startup.location_unavailable"))"))
             return true
         }
         // Activation alone does not send a reopen event when the last window was closed.
         // Opening the bundle lets the running app restore its workspace without a second catalog.
         if !NSWorkspace.shared.open(url) {
             NSApp.activate(ignoringOtherApps: true)
-            message("无法恢复 Docklark 窗口", "请退出正在运行的 Docklark 后重新打开。\n\n\(url.path)")
+            message(L10n.text("application_startup.unable_to_restore_docklark_window"), L10n.text("application_startup.quit_the_running_copy_of_docklark_then_reopen_it", "\(url.path)"))
         }
         return true
     }
@@ -38,10 +38,10 @@ enum ApplicationStartup {
             let candidates = [URL(fileURLWithPath: "/Applications/Docklark.app"),
                               FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Docklark.app")]
             let installed = candidates.first { Bundle(url: $0)?.bundleIdentifier == bundleIdentifier }
-            let alert = NSAlert(); alert.messageText = "请先将 Docklark 安装到应用程序"
-            alert.informativeText = "当前启动的是安装镜像中的副本。请将 Docklark 拖到右侧 Applications；更新时选择“替换”，完成后推出安装镜像，再打开应用程序中的 Docklark。\n\n安装镜像中的副本不会打开配置或建立 SSH 连接。"
-            alert.addButton(withTitle: "知道了")
-            if installed != nil { alert.addButton(withTitle: "打开已安装版本") }
+            let alert = NSAlert(); alert.messageText = L10n.text("application_startup.install_docklark_in_applications_first")
+            alert.informativeText = L10n.text("application_startup.you_opened_a_copy_inside_the_disk_image_drag")
+            alert.addButton(withTitle: L10n.text("application_startup.ok"))
+            if installed != nil { alert.addButton(withTitle: L10n.text("application_startup.open_installed_version")) }
             if alert.runModal() == .alertSecondButtonReturn, let installed { NSWorkspace.shared.open(installed) }
             return false
         }
@@ -53,7 +53,7 @@ enum ApplicationStartup {
         } catch {
             if !handleExistingInstance() {
                 NSApp.activate(ignoringOtherApps: true)
-                message("Docklark 未重复启动", error.localizedDescription)
+                message(L10n.text("application_startup.docklark_is_already_running"), error.localizedDescription)
             }
             return false
         }

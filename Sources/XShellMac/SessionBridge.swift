@@ -31,7 +31,7 @@ final class SessionBridge {
         listener = xs_bridge_listen(socketPath)
         guard listener >= 0 else {
             try? FileManager.default.removeItem(at: directory)
-            throw ConfigurationError("无法创建本地终端控制通道。")
+            throw ConfigurationError(L10n.text("session_bridge.unable_to_create_the_local_terminal_control_channel"))
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
         self.source = source
@@ -156,7 +156,7 @@ enum SessionBridgeHelper {
     private static func exchange(_ request: SessionBridgeRequest, path: String) -> Int32 {
         let fd = xs_bridge_connect(path)
         guard fd >= 0 else {
-            FileHandle.standardError.write(Data("Docklark：本地会话已关闭，未启动连接。\n".utf8)); return 1
+            FileHandle.standardError.write(Data(L10n.text("session_bridge.docklark_the_local_session_is_closed_no_connection_was").utf8)); return 1
         }
         defer { Darwin.close(fd) }
         guard var data = try? JSONEncoder().encode(request) else { return 1 }; data.append(10)

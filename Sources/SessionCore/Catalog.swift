@@ -8,13 +8,13 @@ import Glibc
 
 public enum ConnectionKind: String, Codable, CaseIterable, Sendable {
     case direct, jumpServer
-    public var title: String { self == .direct ? "直连 SSH" : "JumpServer SSH 入口" }
+    public var title: String { self == .direct ? L10n.text("catalog.direct_ssh") : L10n.text("catalog.jumpserver_ssh_gateway") }
 }
 
 public enum TerminalColorScheme: String, Codable, CaseIterable, Sendable {
     case dark, light, system
     public var title: String {
-        switch self { case .dark: "黑底"; case .light: "浅色"; case .system: "跟随界面" }
+        switch self { case .dark: L10n.text("catalog.dark"); case .light: L10n.text("common.light"); case .system: L10n.text("common.match_appearance") }
     }
 }
 
@@ -61,31 +61,31 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
                                    identityFile: identityFile, authentication: authenticationMethod, options: sshOptions ?? ConnectionOptions())
     }
     public func validate() throws {
-        try validateLabel(name, field: "连接名称")
-        try validateLabel(group, field: "分组")
+        try validateLabel(name, field: L10n.text("catalog.connection_name"))
+        try validateLabel(group, field: L10n.text("common.group"))
         _ = try configuration()
         if let notes {
             guard notes.utf8.count <= 16384, !notes.unicodeScalars.contains(where: {
                 CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t"
-            }) else { throw ConfigurationError("说明最多 16384 字节，不能包含隐藏控制字符。") }
+            }) else { throw ConfigurationError(L10n.text("catalog.notes_cannot_exceed_16384_bytes_or_contain_hidden_control")) }
         }
-        if let tabColorRGB, tabColorRGB > 0xFFFFFF { throw ConfigurationError("选项卡颜色必须为有效的 RGB 颜色。") }
+        if let tabColorRGB, tabColorRGB > 0xFFFFFF { throw ConfigurationError(L10n.text("catalog.tab_color_must_be_a_valid_rgb_color")) }
         if let terminalPaletteID {
             guard !terminalPaletteID.isEmpty, terminalPaletteID.utf8.count <= 128,
                   !terminalPaletteID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-                throw ConfigurationError("终端配色方案 ID 无效。")
+                throw ConfigurationError(L10n.text("catalog.invalid_terminal_color_scheme_id"))
             }
         }
     }
     public func matches(_ query: String) -> Bool {
-        query.isEmpty || [name, group, host, username, kind.title, notes ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
+        query.isEmpty || [name, group, ConnectionFolder.displayPath(group), host, username, kind.title, notes ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
 public enum CommandMode: String, Codable, CaseIterable, Sendable {
     case preview, send, execute
     public var title: String {
-        switch self { case .preview: "先预览"; case .send: "发送不回车"; case .execute: "发送并执行" }
+        switch self { case .preview: L10n.text("catalog.preview_first"); case .send: L10n.text("catalog.send_without_enter"); case .execute: L10n.text("catalog.send_execute") }
     }
 }
 public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
@@ -101,19 +101,19 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
         self.mode = mode; self.dangerous = dangerous
     }
     public func validate() throws {
-        try validateLabel(name, field: "命令名称"); try validateLabel(group, field: "命令分组")
-        guard !text.isEmpty, text.utf8.count <= 65536 else { throw ConfigurationError("命令内容必须为 1～65536 字节。") }
+        try validateLabel(name, field: L10n.text("catalog.command_name")); try validateLabel(group, field: L10n.text("catalog.command_group"))
+        guard !text.isEmpty, text.utf8.count <= 65536 else { throw ConfigurationError(L10n.text("catalog.commands_must_be_1_65536_bytes")) }
         guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })
-        else { throw ConfigurationError("命令不能含有 ESC、NUL、回车或其他隐藏控制字符。") }
+        else { throw ConfigurationError(L10n.text("catalog.commands_cannot_contain_esc_nul_carriage_returns_or_other")) }
         if mode == .send && text.contains("\n") {
-            throw ConfigurationError("“发送不回车”仅允许单行，避免换行使命令意外执行。")
+            throw ConfigurationError(L10n.text("catalog.send_without_enter_only_accepts_a_single_line_to"))
         }
     }
 }
 private func validateLabel(_ value: String, field: String) throws {
     guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf8.count <= 256,
           !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-        throw ConfigurationError("\(field)不能为空、超过 256 字节或包含控制字符。")
+        throw ConfigurationError(L10n.text("catalog.cannot_be_empty_exceed_256_bytes_or_contain_control", "\(field)"))
     }
 }
 
@@ -135,18 +135,18 @@ public struct Catalog: Codable, Equatable, Sendable {
         terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
     }
     public func validate() throws {
-        guard schemaVersion == 1 else { throw ConfigurationError("配置版本不受支持，请先备份，不要覆盖原文件。") }
-        guard connections.count <= 10000, commands.count <= 10000 else { throw ConfigurationError("配置数量超过上限。") }
+        guard schemaVersion == 1 else { throw ConfigurationError(L10n.text("catalog.unsupported_configuration_version_back_up_the_original_file_before")) }
+        guard connections.count <= 10000, commands.count <= 10000 else { throw ConfigurationError(L10n.text("catalog.the_number_of_configuration_entries_exceeds_the_limit")) }
         guard Set(connections.map(\.id)).count == connections.count, Set(commands.map(\.id)).count == commands.count
-        else { throw ConfigurationError("配置中存在重复 ID。") }
+        else { throw ConfigurationError(L10n.text("catalog.the_configuration_contains_duplicate_ids")) }
         try connections.forEach { try $0.validate() }; try commands.forEach { try $0.validate() }
         guard connectionFolders.count <= 10000, Set(connectionFolders).count == connectionFolders.count else {
-            throw ConfigurationError("目录数量超过上限或存在重复目录。")
+            throw ConfigurationError(L10n.text("catalog.the_configuration_contains_too_many_folders_or_duplicate_folders"))
         }
         try connectionFolders.forEach { try ConnectionFolder.validate($0) }
         guard terminalPalettes.count <= 1000, Set(terminalPalettes.map(\.id)).count == terminalPalettes.count,
               terminalPalettes.allSatisfy({ $0.id.hasPrefix("custom.") }) else {
-            throw ConfigurationError("自定义配色方案数量超限或存在无效、重复 ID。")
+            throw ConfigurationError(L10n.text("catalog.custom_color_schemes_exceed_the_limit_or_contain_invalid"))
         }
         try terminalPalettes.forEach { try $0.validate() }
     }
@@ -166,7 +166,7 @@ public final class CatalogFile {
     public func load() throws -> Catalog {
         if !FileManager.default.fileExists(atPath: url.path) { return Catalog() }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= Self.maximumFileBytes else { throw ConfigurationError("配置文件超过 8 MiB，请先检查文件。") }
+        guard size <= Self.maximumFileBytes else { throw ConfigurationError(L10n.text("catalog.the_configuration_file_exceeds_8_mib_check_the_file")) }
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
         try catalog.validate(); return catalog
     }
@@ -177,7 +177,7 @@ public final class CatalogFile {
         // A successful save must remain readable on the next launch. Check BEFORE replacing
         // the existing file, rather than discovering the size limit during the next load.
         guard data.count <= Self.maximumFileBytes else {
-            throw ConfigurationError("配置保存后将超过 8 MiB，请减少命令数量或内容长度；原配置未修改。")
+            throw ConfigurationError(L10n.text("catalog.saving_would_exceed_the_8_mib_configuration_limit_reduce"))
         }
         let parent = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
@@ -192,8 +192,8 @@ public enum CatalogLockError: LocalizedError, Equatable {
     case unavailable(Int32)
     public var errorDescription: String? {
         switch self {
-        case .alreadyInUse: "另一份 Docklark 正在使用配置。请退出其他副本后重新打开；无需删除配置文件。"
-        case .unavailable(let code): "无法锁定 Docklark 配置目录（系统错误 \(code)）。请检查目录权限，原配置未被覆盖。"
+        case .alreadyInUse: L10n.text("catalog.another_copy_of_docklark_is_using_this_configuration_quit")
+        case .unavailable(let code): L10n.text("catalog.unable_to_lock_the_docklark_configuration_directory_system_error", "\(code)")
         }
     }
 }

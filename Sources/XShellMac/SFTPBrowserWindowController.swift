@@ -39,7 +39,7 @@ final class SFTPBrowserCoordinator {
             "generation": session.inputGeneration.uuidString, "can_open": String(session.canOpenSFTP)])
         defer { trace.finish("returned") }
         guard session.canOpenSFTP else {
-            message("当前标签不能打开 SFTP", session.auxiliaryUnavailableReason ?? "当前连接缺少独立 SFTP 通道；请重连。堡垒机菜单内的资产不会自动映射为 SSH 入口，仍可使用原有 rz/sz。")
+            message(L10n.text("sftp_browser_window_controller.sftp_unavailable_for_this_tab"), session.auxiliaryUnavailableReason ?? L10n.text("sftp_browser_window_controller.the_current_connection_has_no_dedicated_sftp_channel_reconnect"))
             return
         }
         if let current = windows[session.id], current.generation == session.inputGeneration, current.isAvailable {
@@ -56,7 +56,18 @@ final class SFTPBrowserCoordinator {
 }
 
 private typealias SFTPBrowserRequest = SFTPTransferRequest
-private enum SFTPBrowserJobState: String, Sendable { case waiting = "等待", running = "传输中", completed = "完成", failed = "失败", cancelled = "已取消" }
+private enum SFTPBrowserJobState: String, Sendable {
+    case waiting = "等待", running = "传输中", completed = "完成", failed = "失败", cancelled = "已取消"
+    var title: String {
+        switch self {
+        case .waiting: L10n.text("sftp.job.waiting")
+        case .running: L10n.text("sftp.job.running")
+        case .completed: L10n.text("sftp.job.completed")
+        case .failed: L10n.text("sftp.job.failed")
+        case .cancelled: L10n.text("sftp.job.cancelled")
+        }
+    }
+}
 private struct SFTPBrowserJob: Sendable {
     let id = UUID()
     let request: SFTPBrowserRequest
@@ -142,7 +153,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "文件传输 · \(entryLabel) · Docklark"; window.minSize = NSSize(width: 980, height: 620)
+        window.title = L10n.text("sftp_browser_window_controller.file_transfer_docklark", "\(entryLabel)"); window.minSize = NSSize(width: 980, height: 620)
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
         window.contentViewController = contentController
@@ -159,8 +170,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         localPane.show(path: "/Users/demo/Desktop", entries: entries)
         remotePane.show(path: "/srv/releases", entries: entries)
         localPane.mayMutate = false; remotePane.mayMutate = false
-        window?.title = "文件传输 · 离线界面预览 · Docklark"
-        banner.stringValue = "离线界面预览 · 使用示例数据展示并发队列；未连接服务器。"
+        window?.title = L10n.text("sftp_browser_window_controller.file_transfer_offline_preview_docklark")
+        banner.stringValue = L10n.text("sftp_browser_window_controller.offline_preview_with_sample_transfer_queue_data_no_server")
         maxConcurrentFiles = 3; concurrencyButton.selectItem(at: 2)
         for (index, entry) in entries.dropFirst().enumerated() {
             var job = SFTPBrowserJob(request: .download("/srv/releases/" + entry.name, URL(fileURLWithPath: "/Users/demo/Desktop")))
@@ -192,7 +203,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func build() {
         guard let content = window?.contentView else { return }
-        banner.stringValue = "SSH 入口：\(entryLabel)  ·  独立 SFTP 通道，不跟随终端中的 cd / ssh / sudo 或跳板机资产菜单。"
+        banner.stringValue = L10n.text("sftp_browser_window_controller.ssh_endpoint_dedicated_sftp_channel_does_not_follow_cd", "\(entryLabel)")
         banner.font = .systemFont(ofSize: 12); banner.textColor = .secondaryLabelColor
         fileSplit.splitView.isVertical = true; fileSplit.splitView.dividerStyle = .thin
         for pane in [localPane, remotePane] {
@@ -202,32 +213,32 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
         contentController.addChild(fileSplit)
         let split = fileSplit.view
-        let hidden = NSButton(checkboxWithTitle: "显示隐藏文件", target: self, action: #selector(toggleHidden(_:)))
-        let choose = ActionButton("选择文件／文件夹上传…") { [weak self] in self?.chooseUpload() }
-        let refresh = ActionButton("刷新两侧") { [weak self] in self?.refreshBoth() }
-        let cancel = ActionButton("取消所选") { [weak self] in self?.cancelSelected() }
-        let retry = ActionButton("重试所选") { [weak self] in self?.retrySelected() }
-        let clear = ActionButton("清理已结束") { [weak self] in
+        let hidden = NSButton(checkboxWithTitle: L10n.text("sftp_browser_window_controller.show_hidden_files"), target: self, action: #selector(toggleHidden(_:)))
+        let choose = ActionButton(L10n.text("sftp_browser_window_controller.choose_files_folders_to_upload")) { [weak self] in self?.chooseUpload() }
+        let refresh = ActionButton(L10n.text("sftp_browser_window_controller.refresh_both_panes")) { [weak self] in self?.refreshBoth() }
+        let cancel = ActionButton(L10n.text("sftp_browser_window_controller.cancel_selected")) { [weak self] in self?.cancelSelected() }
+        let retry = ActionButton(L10n.text("sftp_browser_window_controller.retry_selected")) { [weak self] in self?.retrySelected() }
+        let clear = ActionButton(L10n.text("sftp_browser_window_controller.clear_finished")) { [weak self] in
             self?.jobs.removeAll { $0.state != .running && $0.state != .waiting }; self?.updateQueue()
         }
-        concurrencyButton.addItems(withTitles: (1...5).map { "并发 \($0) 个" })
+        concurrencyButton.addItems(withTitles: (1...5).map { L10n.text("sftp_browser_window_controller.concurrent_transfers", "\($0)") })
         concurrencyButton.selectItem(at: maxConcurrentFiles - 1)
         concurrencyButton.controlSize = .small; concurrencyButton.font = .systemFont(ofSize: 11)
         concurrencyButton.target = self; concurrencyButton.action = #selector(changeConcurrency)
-        concurrencyButton.toolTip = "同时传输的文件数量；文件夹内的文件共享此额度，默认 3 个。"
-        concurrencyButton.setAccessibilityLabel("同时传输文件数")
+        concurrencyButton.toolTip = L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers_files_inside_folders_share_this")
+        concurrencyButton.setAccessibilityLabel(L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers"))
         let actions = NSStackView(views: [choose, refresh, hidden, concurrencyButton, cancel, retry, clear]); actions.spacing = 6
         let queueScroll = NSScrollView(); queueScroll.documentView = queue; queueScroll.hasVerticalScroller = true
         queueScroll.borderType = .bezelBorder; queueScroll.autohidesScrollers = true
         queue.delegate = self; queue.dataSource = self; queue.allowsMultipleSelection = true; queue.rowHeight = 24
         queue.usesAlternatingRowBackgroundColors = true; queue.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, title, width) in [("name", "任务", 270.0), ("state", "状态", 80.0), ("progress", "进度／大小", 190.0), ("speed", "平均速度", 100.0), ("detail", "路径／结果", 470.0)] {
+        for (id, title, width) in [("name", L10n.text("sftp_browser_window_controller.task"), 270.0), ("state", L10n.text("sftp_browser_window_controller.status"), 80.0), ("progress", L10n.text("sftp_browser_window_controller.progress_size"), 190.0), ("speed", L10n.text("sftp_browser_window_controller.average_speed"), 100.0), ("detail", L10n.text("sftp_browser_window_controller.path_result"), 470.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = title; column.width = width; queue.addTableColumn(column)
         }
-        queue.setAccessibilityLabel("文件传输队列")
+        queue.setAccessibilityLabel(L10n.text("sftp_browser_window_controller.file_transfer_queue"))
         progressBar.isIndeterminate = false; progressBar.minValue = 0; progressBar.maxValue = 1; progressBar.style = .bar
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.maximumNumberOfLines = 2
-        detail.stringValue = "拖拽或双击普通文件可加入队列；目录双击进入。重名不覆盖、不合并；删除仅支持文件和空目录。"
+        detail.stringValue = L10n.text("sftp_browser_window_controller.drag_or_double_click_regular_files_to_queue_a")
         let root = NSStackView(views: [banner, split, actions, queueScroll, progressBar, detail])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
         pin(root, to: content, inset: 10)
@@ -256,7 +267,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard valid, !closed, !isAvailable else { return }
         RuntimeLog.shared.debug("sftp_ui", "session_invalidated", fields: ["generation": generation.uuidString])
         valid = false; cancelAll()
-        banner.stringValue = "原 SSH 连接已结束或重连。此窗口已停用；请从新连接的标签重新打开文件传输，不会自动切换到另一台机器。"
+        banner.stringValue = L10n.text("sftp_browser_window_controller.the_original_ssh_connection_ended_or_reconnected_this_window")
         localPane.available = false; remotePane.available = false
     }
     private func connectRemote(path: String) {
@@ -265,11 +276,11 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard isAvailable else { checkSession(); return }
         connectionError = nil
         guard let endpoint = session?.sftpEndpoint, endpoint.generation == generation else {
-            let reason = session?.auxiliaryUnavailableReason ?? "SSH 入口信息暂不可用。"
+            let reason = session?.auxiliaryUnavailableReason ?? L10n.text("sftp_browser_window_controller.ssh_endpoint_information_is_temporarily_unavailable")
             connectionError = reason
             RuntimeLog.shared.record(.error, "sftp_ui", "endpoint_unavailable", fields: ["generation": generation.uuidString,
                 "session_present": String(session != nil), "can_open": String(session?.canOpenSFTP == true)])
-            remotePane.showError(reason + " 点击“刷新”重试；终端连接不受影响。")
+            remotePane.showError(reason + L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is"))
             return
         }
         self.endpoint = endpoint
@@ -320,7 +331,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 case .failure(let error):
                     let reason = SFTPPath.display(error.localizedDescription)
                     if remote { self.connectionError = reason }
-                    pane.showError(reason + (remote ? " 点击“刷新”重试；终端连接不受影响。" : ""))
+                    pane.showError(reason + (remote ? L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is") : ""))
                 }
             }
         }
@@ -333,9 +344,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         localPane.showsHidden = button.state == .on; remotePane.showsHidden = button.state == .on
     }
     private func chooseUpload() {
-        guard isAvailable, remoteReady else { message("请先读取远端目录", "远端 SFTP 目录尚未就绪。可点击刷新重试。"); return }
+        guard isAvailable, remoteReady else { message(L10n.text("sftp_browser_window_controller.load_the_remote_folder_first"), L10n.text("sftp_browser_window_controller.the_remote_sftp_folder_is_not_ready_click_refresh")); return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
-        panel.prompt = "加入上传队列"
+        panel.prompt = L10n.text("sftp_browser_window_controller.add_to_upload_queue")
         let accepted = panel.runModal() == .OK
         RuntimeLog.shared.debug("sftp_ui", "upload_chooser_returned", fields: ["accepted": String(accepted),
             "selected_count": String(accepted ? panel.urls.count : 0), "generation": generation.uuidString])
@@ -356,7 +367,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private func enqueue(_ requests: [SFTPBrowserRequest]) {
         RuntimeLog.shared.debug("sftp_ui", "queue_append", fields: ["generation": generation.uuidString,
             "requested": String(requests.count), "existing": String(jobs.count)])
-        guard jobs.count + requests.count <= 200 else { message("队列已满", "最多保留 200 个任务，请先清理已结束任务。"); return }
+        guard jobs.count + requests.count <= 200 else { message(L10n.text("sftp_browser_window_controller.transfer_queue_full"), L10n.text("sftp_browser_window_controller.the_queue_can_hold_up_to_200_tasks_clear")); return }
         jobs.append(contentsOf: requests.map { SFTPBrowserJob(request: $0) }); updateQueue(); runNext()
     }
     @objc private func changeConcurrency() {
@@ -418,7 +429,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         submittedJobs.remove(id)
         switch result {
-        case .success: jobs[index].state = .completed; jobs[index].detail = "完成（未覆盖已有文件）"
+        case .success: jobs[index].state = .completed; jobs[index].detail = L10n.text("sftp_browser_window_controller.completed_existing_files_preserved")
         case .failure(let error):
             jobs[index].state = jobs[index].cancellation.isCancelled ? .cancelled : .failed
             jobs[index].detail = SFTPPath.display(error.localizedDescription)
@@ -473,13 +484,13 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             }
             let speedBytes = UInt64(min(speed, Double(Int64.max)))
             let waiting = jobs.filter { $0.state == .waiting }.count
-            let limited = activity.limit < activity.requestedLimit ? "（设置 \(activity.requestedLimit)，通道受限）" : ""
-            detail.stringValue = "正在传输 \(activity.activeFiles)/\(activity.limit)\(limited) · 准备 \(activity.preparing) · 等待 \(waiting) · 总速度 \(SFTPFilePane.bytes(speedBytes))/s · \(files)/\(totalFiles) 个文件"
+            let limited = activity.limit < activity.requestedLimit ? L10n.text("sftp_browser_window_controller.configured_channel_limit", "\(activity.requestedLimit)") : ""
+            detail.stringValue = L10n.text("sftp_browser_window_controller.transferring_preparing_waiting_total_s_files", "\(activity.activeFiles)", "\(activity.limit)", "\(limited)", "\(activity.preparing)", "\(waiting)", "\(SFTPFilePane.bytes(speedBytes))", "\(files)", "\(totalFiles)")
             if let index = queue.selectedRowIndexes.first, jobs.indices.contains(index), let progress = jobs[index].progress {
                 detail.stringValue += "\n" + SFTPPath.display(progress.currentPath)
             }
         } else {
-            detail.stringValue = jobs.last?.detail ?? "就绪 · 重名不覆盖、不合并；目录包含链接或特殊文件时拒绝整项传输。"
+            detail.stringValue = jobs.last?.detail ?? L10n.text("sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or")
         }
         detail.toolTip = detail.stringValue
     }
@@ -494,12 +505,12 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         field.font = .systemFont(ofSize: 11); field.lineBreakMode = .byTruncatingMiddle
         switch tableColumn?.identifier.rawValue {
         case "name": field.stringValue = SFTPPath.display(job.request.name)
-        case "state": field.stringValue = job.state.rawValue
+        case "state": field.stringValue = job.state.title
         case "progress":
             if let progress = job.progress {
                 let percent = job.state == .completed ? 100 : Int(progress.fraction * 100)
                 field.stringValue = "\(percent)% · \(SFTPFilePane.bytes(progress.completedBytes))/\(SFTPFilePane.bytes(progress.totalBytes))"
-            } else { field.stringValue = job.state == .running ? "准备中…" : (job.state == .completed ? "100%" : "—") }
+            } else { field.stringValue = job.state == .running ? L10n.text("sftp_browser_window_controller.preparing") : (job.state == .completed ? "100%" : "—") }
         case "speed":
             if job.state == .running, let progress = job.progress, let started = job.started {
                 let elapsed = max(0.1, ProcessInfo.processInfo.systemUptime - started)
@@ -512,27 +523,27 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func askName(_ title: String, initial: String = "") -> String? {
         let input = NSTextField(string: initial); input.frame.size = NSSize(width: 360, height: 26)
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = "只填写一个名称，不能包含 /；已有目标不会被覆盖。"
-        alert.accessoryView = input; alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = L10n.text("sftp_browser_window_controller.enter_one_name_without_existing_destinations_will_not_be")
+        alert.accessoryView = input; alert.addButton(withTitle: L10n.text("common.ok")); alert.addButton(withTitle: L10n.text("common.cancel"))
         alert.window.initialFirstResponder = input
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         do { try SFTPPath.validateName(input.stringValue); return input.stringValue }
-        catch { message("名称无效", error.localizedDescription); return nil }
+        catch { message(L10n.text("sftp_browser_window_controller.invalid_name"), error.localizedDescription); return nil }
     }
     private func createDirectory(remote: Bool) {
-        guard let name = askName("新建\(remote ? "远端" : "本地")文件夹") else { return }
+        guard let name = askName(L10n.text("sftp_browser_window_controller.new_folder", "\(remote ? L10n.text("sftp_browser_window_controller.remote") : L10n.text("sftp_browser_window_controller.local"))")) else { return }
         mutate(.create(name), remote: remote)
     }
     private func rename(_ entry: SFTPEntry, remote: Bool) {
-        guard let name = askName("重命名\(remote ? "远端" : "本地")项目", initial: entry.name), name != entry.name else { return }
+        guard let name = askName(L10n.text("sftp_browser_window_controller.rename_item", "\(remote ? L10n.text("sftp_browser_window_controller.remote") : L10n.text("sftp_browser_window_controller.local"))"), initial: entry.name), name != entry.name else { return }
         mutate(.rename(entry.name, name), remote: remote)
     }
     private func delete(_ entries: [SFTPEntry], remote: Bool) {
         guard !entries.isEmpty else { return }
         let pane = remote ? remotePane : localPane
-        let target = (remote ? entryLabel + "：" : "本地：") + pane.directory
+        let target = (remote ? entryLabel + "：" : L10n.text("sftp_browser_window_controller.local_2")) + pane.directory
         let names = entries.prefix(12).map { SFTPPath.display($0.name) }.joined(separator: "\n")
-        guard confirm("永久删除 \(entries.count) 项？", "\(target)\n\(names)\n不移入废纸篓，不递归删除非空目录。", accept: "删除") else { return }
+        guard confirm(L10n.plural("sftp_browser_window_controller.permanently_delete_items", count: entries.count), L10n.text("sftp_browser_window_controller.n_nitems_will_not_be_moved_to_trash_non", "\(target)", "\(names)"), accept: L10n.text("common.delete")) else { return }
         mutate(.remove(entries), remote: remote)
     }
     private func mutate(_ operation: SFTPBrowserMutation, remote: Bool) {
@@ -540,7 +551,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             "side": remote ? "remote" : "local", "operation": operation.diagnosticKind,
             "available": String(isAvailable), "jobs_active": String(hasActiveJobs)])
         guard isAvailable, !hasActiveJobs, mutationToken == nil else {
-            trace.finish("blocked"); message("暂不能修改文件", "请等待当前传输／文件操作结束。"); return
+            trace.finish("blocked"); message(L10n.text("sftp_browser_window_controller.file_changes_unavailable"), L10n.text("sftp_browser_window_controller.wait_for_the_current_transfer_or_file_operation_to")); return
         }
         let pane = remote ? remotePane : localPane
         guard !pane.busy, remote ? remoteReady : localReady else { trace.finish("pane_not_ready"); return }
@@ -562,13 +573,13 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self, !self.closed, self.mutationToken === token else { trace.finish("stale_reply_ignored"); return }
                 if case .success = result { trace.finish() }
                 self.mutationToken = nil; self.localPane.mayMutate = true; self.remotePane.mayMutate = true
-                if case .failure(let error) = result, self.isAvailable { message("文件操作未完成", error.localizedDescription) }
+                if case .failure(let error) = result, self.isAvailable { message(L10n.text("sftp_browser_window_controller.file_operation_incomplete"), error.localizedDescription) }
                 self.refreshBoth(); self.runNext()
             }
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        (!hasActiveJobs && mutationToken == nil) || confirm("关闭文件传输窗口？", "将取消本窗口待处理的传输／文件操作。终端不会断开；已完成的文件操作保留，远端可能留下 .docklark-*.part 临时文件。", accept: "取消任务并关闭")
+        (!hasActiveJobs && mutationToken == nil) || confirm(L10n.text("sftp_browser_window_controller.close_file_transfer_window"), L10n.text("sftp_browser_window_controller.pending_transfers_and_file_operations_in_this_window_will"), accept: L10n.text("sftp_browser_window_controller.cancel_tasks_close"))
     }
     func windowWillClose(_ notification: Notification) {
         RuntimeLog.shared.debug("sftp_ui", "window_closed", fields: ["generation": generation.uuidString])

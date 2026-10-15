@@ -9,10 +9,10 @@ final class WorkspaceCommandController: NSObject {
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 72))
     let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
     let scopePicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    let targetButton = NSButton(title: "选择目标…", target: nil, action: nil)
+    let targetButton = NSButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
     private let groups = NSPopUpButton(frame: .zero, pullsDown: false)
     private let quickBar = HorizontalBar(height: 30, overlayScrolling: true)
-    private let sendButton = NSButton(title: "发送", target: nil, action: nil)
+    private let sendButton = NSButton(title: L10n.text("common.send"), target: nil, action: nil)
     private(set) var scope: CommandSendScope = .activeSession
     private(set) var selectedSessionIDs = Set<UUID>()
     private var lastPlan: CommandDeliveryPlan?
@@ -36,13 +36,13 @@ final class WorkspaceCommandController: NSObject {
         view.identifier = NSUserInterfaceItemIdentifier("Docklark.SharedComposer")
         scopePicker.addItems(withTitles: CommandSendScope.allCases.map(\.title))
         scopePicker.target = self; scopePicker.action = #selector(scopeChanged)
-        scopePicker.widthAnchor.constraint(equalToConstant: 158).isActive = true
-        scopePicker.setAccessibilityLabel("命令发送范围")
+        scopePicker.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 244 : 158).isActive = true
+        scopePicker.setAccessibilityLabel(L10n.text("workspace_command_controller.command_delivery_scope"))
         targetButton.bezelStyle = .rounded; targetButton.target = self; targetButton.action = #selector(chooseTargets)
-        targetButton.setAccessibilityLabel("选择命令接收窗口和会话")
+        targetButton.setAccessibilityLabel(L10n.text("workspace_command_controller.choose_command_recipient_windows_and_sessions"))
         groups.target = self; groups.action = #selector(groupChanged)
-        groups.widthAnchor.constraint(equalToConstant: 112).isActive = true
-        let manage = ActionButton("管理命令") { [weak self] in self?.workspace?.onManageCommands?() }
+        groups.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 132 : 112).isActive = true
+        let manage = ActionButton(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() }
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let tools = NSStackView(views: [groups, quickBar, manage])
         tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
@@ -56,7 +56,7 @@ final class WorkspaceCommandController: NSObject {
         composer.textContainer?.containerSize.height = CGFloat.greatestFiniteMagnitude
         composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         composer.onSubmit = { [weak self] in self?.sendComposer() }
-        composer.toolTip = "回车发送并执行，Shift + 回车换行。按左侧范围直接发送；密码和验证码请在对应终端输入。"
+        composer.toolTip = L10n.text("workspace_command_controller.enter_sends_and_executes_shift_enter_inserts_a_newline")
         let scroll = NSScrollView(); scroll.documentView = composer; scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
         scroll.heightAnchor.constraint(equalToConstant: 26).isActive = true
@@ -113,28 +113,28 @@ final class WorkspaceCommandController: NSObject {
         lastPlan = plan
         targetButton.isHidden = scope != .selectedSessions
         targetButton.isEnabled = scope == .selectedSessions
-        targetButton.title = selectedSessionIDs.isEmpty ? "选择目标…" : "已选 \(selectedSessionIDs.count)…"
+        targetButton.title = selectedSessionIDs.isEmpty ? L10n.text("workspace_command_controller.select_targets") : L10n.text("workspace_command_controller.selected", "\(selectedSessionIDs.count)")
         let count = plan?.recipients.count ?? 0
-        sendButton.title = count > 1 ? "发送到 \(count) 个" : "发送"
+        sendButton.title = count > 1 ? L10n.text("workspace_command_controller.send_to", "\(count)") : L10n.text("common.send")
         sendButton.isEnabled = plan?.canSend == true
         // A draft may be composed while temporarily busy, but never sent into authentication.
         composer.isEditable = workspace?.acceptsCommandRouting == true
         let ids = Set(plan?.recipients.map(\.sessionID) ?? [])
         let details = members.filter { ids.contains($0.1.id) }.map { window, session in
-            "\(WorkspaceMenuRules.displayTitle(window.window?.title ?? "工作窗口")) / \(WorkspaceMenuRules.displayTitle(session.displayName)) · \(session.endpointLabel)"
+            "\(WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows"))) / \(WorkspaceMenuRules.displayTitle(session.displayName)) · \(session.endpointLabel)"
         }.joined(separator: "\n")
-        scopePicker.toolTip = scope.title + "（\(count) 个）\n" + details +
-            "\n全窗口范围只包含 SSH，不广播到本地 shell；指定目标按会话 ID 固定。"
-        sendButton.toolTip = plan?.canSend == true ? "回车直接发送并执行 · 仅标记为危险的快捷命令需确认" : "目标为空、尚在认证、正在传输或窗口有未完成对话框；不会静默跳过部分目标。"
+        scopePicker.toolTip = scope.title + L10n.plural("workspace_command_controller.targets_n", count: count) + details +
+            L10n.text("workspace_command_controller.nwindow_wide_scopes_include_ssh_sessions_only_excluding_local")
+        sendButton.toolTip = plan?.canSend == true ? L10n.text("workspace_command_controller.enter_sends_and_executes_only_quick_commands_marked_as") : L10n.text("workspace_command_controller.targets_are_missing_authenticating_transferring_files_or_have_an")
     }
 
     @objc private func chooseTargets() {
         let menu = NSMenu(); menu.autoenablesItems = false
-        menu.addItem(ActionMenuItem("清空选择") { [weak self] in self?.setSelectedSessions([]) })
+        menu.addItem(ActionMenuItem(L10n.text("workspace_command_controller.clear_selection")) { [weak self] in self?.setSelectedSessions([]) })
         menu.addItem(.separator())
         for window in workspaces where !window.sessions.isEmpty {
             let ids = Set(window.sessions.map(\.id))
-            let all = ActionMenuItem("窗口：" + WorkspaceMenuRules.displayTitle(window.window?.title ?? "工作窗口") + "（全部会话）") { [weak self] in
+            let all = ActionMenuItem(L10n.text("workspace_command_controller.window") + WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows")) + L10n.text("workspace_command_controller.all_sessions")) { [weak self] in
                 guard let self else { return }
                 // Snapshot only the sessions shown in this menu, not new sessions joining later.
                 if ids.isSubset(of: self.selectedSessionIDs) { self.selectedSessionIDs.subtract(ids) }
@@ -160,7 +160,7 @@ final class WorkspaceCommandController: NSObject {
 
     func reloadCatalog() {
         let old = groups.titleOfSelectedItem
-        let values = ["全部命令"] + Array(Set(workspace?.store.value.commands.map(\.group) ?? [])).sorted()
+        let values = [L10n.text("workspace_command_controller.all_commands")] + Array(Set(workspace?.store.value.commands.map(\.group) ?? [])).sorted()
         groups.removeAllItems(); groups.addItems(withTitles: values)
         if let old, values.contains(old) { groups.selectItem(withTitle: old) }
         renderCommands()
@@ -173,10 +173,10 @@ final class WorkspaceCommandController: NSObject {
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
             button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
         }
-        quickBar.replace(buttons.isEmpty ? [label("在“管理命令”中添加快捷命令", small: true)] : buttons)
+        quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
     }
     func useCommand(_ command: QuickCommand) {
-        guard let plan = currentPlan(), plan.canSend else { message("命令未发送", "请先选择可输入的目标会话。"); return }
+        guard let plan = currentPlan(), plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
         if command.mode == .preview {
             composer.string = command.text; stagedPlan = plan; stagedDanger = command.dangerous
             workspace?.window?.makeFirstResponder(composer)
@@ -186,7 +186,7 @@ final class WorkspaceCommandController: NSObject {
     func sendComposer() {
         guard !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let plan = currentPlan(), let previous = stagedPlan ?? lastPlan, previous.hasSameTargets(as: plan) else {
-            message("命令未发送", "发送范围或连接已变化，请重新确认目标。"); refresh(); return
+            message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets")); refresh(); return
         }
         if deliver(composer.string, execute: true, dangerous: stagedDanger, plan: plan) {
             clearDraft(); composer.scrollRangeToVisible(NSRange(location: 0, length: 0))
@@ -194,27 +194,27 @@ final class WorkspaceCommandController: NSObject {
     }
     @discardableResult
     private func deliver(_ text: String, execute: Bool, dangerous: Bool, plan: CommandDeliveryPlan) -> Bool {
-        guard NSApp.modalWindow == nil, plan.canSend else { message("命令未发送", "有目标尚在认证、无法输入或正在传输。"); return false }
-        do { try QuickCommand(name: "发送", text: text, mode: execute ? .execute : .send).validate() }
-        catch { message("命令未发送", error.localizedDescription); return false }
+        guard NSApp.modalWindow == nil, plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is")); return false }
+        do { try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate() }
+        catch { message(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
         let ids = Set(plan.recipients.map(\.sessionID))
         let targets = members.filter { ids.contains($0.1.id) }.map(\.1)
         if dangerous || plan.requiresConfirmation {
-            let title = dangerous ? "确认向 \(targets.count) 个会话发送危险命令？" : "确认向 \(targets.count) 个会话\(execute ? "执行" : "发送")？"
+            let title = dangerous ? L10n.plural("workspace_command_controller.send_a_dangerous_command_to_sessions", count: targets.count) : L10n.plural("workspace_command_controller.in_sessions", count: targets.count, "\(execute ? L10n.text("workspace_command_controller.execute") : L10n.text("common.send"))")
             let details = targets.map { WorkspaceMenuRules.displayTitle($0.displayName) + " · " + $0.endpointLabel }.joined(separator: "\n") +
-                "\n\n" + String(text.prefix(1000)) + "\n\n同一主机的多个会话会分别收到命令。请确认目标都处于 shell，不是密码提示、编辑器或堡垒机菜单。"
-            guard approveDelivery?(title, details) ?? confirm(title, details, accept: execute ? "确认执行" : "确认发送") else { return false }
+                "\n\n" + String(text.prefix(1000)) + L10n.text("workspace_command_controller.n_nmultiple_sessions_on_the_same_host_will_each")
+            guard approveDelivery?(title, details) ?? confirm(title, details, accept: execute ? L10n.text("workspace_command_controller.confirm_execute") : L10n.text("workspace_command_controller.confirm_send")) else { return false }
         }
         // Recheck every recipient even without a dialog. Dangerous-command confirmation
         // runs an event loop, so it must not bypass identity/generation/readiness checks.
         guard let current = currentPlan(), plan.canDeliver(comparedWith: current) else {
-            message("命令未发送", "发送前有会话重连、关闭、忙碌或发送范围变化。请重新选择目标。"); refresh(); return false
+            message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); refresh(); return false
         }
         var sent: [String] = []
         for recipient in plan.recipients {
             guard let session = targets.first(where: { $0.id == recipient.sessionID }),
                   session.sendCommand(text, execute: execute, expectedGeneration: recipient.generation, focusTerminal: false) else {
-                message("发送未全部完成", sent.isEmpty ? "没有命令进入发送队列。" : "已排队：\(sent.joined(separator: "、"))。其余目标未继续发送；请勿直接重复广播。"); return false
+                message(L10n.text("workspace_command_controller.command_delivery_incomplete"), sent.isEmpty ? L10n.text("workspace_command_controller.no_commands_were_added_to_the_send_queue") : L10n.text("workspace_command_controller.queued_sending_stopped_before_the_remaining_targets_do_not", "\(sent.joined(separator: "、"))")); return false
             }
             sent.append(WorkspaceMenuRules.displayTitle(session.displayName))
         }

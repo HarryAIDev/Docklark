@@ -37,18 +37,32 @@ final class ActionButton: NSButton {
     }
 }
 @MainActor
-func message(_ title: String, _ detail: String = "", file: String = #fileID, line: UInt = #line) {
+func message(_ title: String, _ detail: String = "", scrollable: Bool = false, file: String = #fileID, line: UInt = #line) {
     // Dialog titles/details can include server output or credentials. Log the call site only.
     let trace = RuntimeTrace("ui", "message_dialog", file: file, line: line)
     defer { trace.finish("dismissed") }
-    let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
-    alert.addButton(withTitle: "确定"); alert.runModal()
+    let alert = informationAlert(title, detail, scrollable: scrollable)
+    alert.addButton(withTitle: L10n.text("common.ok")); alert.runModal()
 }
 @MainActor
-func confirm(_ title: String, _ detail: String, accept: String = "继续", file: String = #fileID, line: UInt = #line) -> Bool {
+func informationAlert(_ title: String, _ detail: String, scrollable: Bool = false) -> NSAlert {
+    let alert = NSAlert(); alert.messageText = title
+    if scrollable || detail.count > 1800 {
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        text.isEditable = false; text.isRichText = false; text.isSelectable = true
+        text.font = .systemFont(ofSize: 12); text.string = detail
+        text.isVerticallyResizable = true; text.isHorizontallyResizable = false
+        text.autoresizingMask = .width; text.textContainer?.widthTracksTextView = true
+        let scroll = NSScrollView(frame: text.frame); scroll.hasVerticalScroller = true; scroll.documentView = text
+        alert.accessoryView = scroll
+    } else { alert.informativeText = detail }
+    return alert
+}
+@MainActor
+func confirm(_ title: String, _ detail: String, accept: String = L10n.text("common.continue"), file: String = #fileID, line: UInt = #line) -> Bool {
     let trace = RuntimeTrace("ui", "confirmation_dialog", file: file, line: line)
     let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
-    alert.addButton(withTitle: accept); alert.addButton(withTitle: "取消")
+    alert.addButton(withTitle: accept); alert.addButton(withTitle: L10n.text("common.cancel"))
     let accepted = alert.runModal() == .alertFirstButtonReturn
     trace.finish(accepted ? "accepted" : "cancelled")
     return accepted
