@@ -327,7 +327,7 @@
 "resource_monitor_bar.monitor_5s" = "Monitor · 5s ▾";
 "resource_monitor_bar.monitor_paused" = "Monitor · Paused ▾";
 "resource_monitor_bar.monitor_s" = "Monitor · %1$@s ▾";
-"resource_monitor_bar.n_nmetrics_come_from_the_ssh_login_endpoint_they" = "\n\nMetrics come from the SSH login endpoint. They do not follow nested ssh, sudo, or bastion menus inside the terminal.";
+"resource_monitor_bar.metric_capacity" = "%1$@ · Used %2$@ / Total %3$@";
 "resource_monitor_bar.nresource_data_is_stale" = "\nResource data is stale.";
 "resource_monitor_bar.nterminal_size" = "\nTerminal Size: %1$@";
 "resource_monitor_bar.overall_usage_across_logical_cpus_from_0_to_100.one" = "Overall usage across %1$@ logical CPU, from 0 to 100%%.";

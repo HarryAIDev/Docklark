@@ -5,6 +5,76 @@ import XCTest
 
 @MainActor
 final class ResourceMonitorUITests: XCTestCase {
+    func testDetailsContainCapacitiesWithoutNestedTooltipsAndFitBothThemes() async throws {
+        _ = NSApplication.shared
+        let suite = "Docklark.Details.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ResourceMonitorPreferences(defaults: defaults)
+        let bar = ResourceMonitorBar(preferences: preferences)
+        bar.detailsPopover.animates = false
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 430), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; defer { bar.detailsPopover.close(); window.close() }
+        let root = try XCTUnwrap(window.contentView)
+        bar.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(bar)
+        NSLayoutConstraint.activate([bar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor), bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -15)])
+        var state = ResourceMonitorPresentation()
+        let sample = """
+        DOCKLARK_METRICS_V1
+        host server-01
+        cpu 100 0 0 900 0 0 0 0
+        btime 1700000000
+        MemTotal: 41125151 kB
+        MemAvailable: 36280443 kB
+        SwapTotal: 41869640 kB
+        SwapFree: 40949269 kB
+        load 0.13 0.05 0.01
+        uptime 129600
+        cores 8
+        DOCKLARK_METRICS_END
+        """
+        state.sample = try RemoteMetricsSample.parse(Data(sample.utf8))
+        state.cpuPercent = 0.3; state.updatedAt = Date(timeIntervalSince1970: 1_790_000_000)
+        state.message = L10n.text("resource_monitor_bar.connected")
+        bar.update(state, endpoint: "root @ 192.0.2.49 : 22")
+        bar.updateConnection(endpoint: "root @ 192.0.2.49 : 22", status: state.message, state: .connected, dimensions: "142×35")
+        XCTAssertTrue(bar.detailsText.contains("11.8%")); XCTAssertTrue(bar.detailsText.contains("2.2%"))
+        XCTAssertTrue(bar.detailsText.contains("4.62 GB")); XCTAssertTrue(bar.detailsText.contains("39.22 GB"))
+        XCTAssertTrue(bar.detailsText.contains("898.8 MB")); XCTAssertTrue(bar.detailsText.contains("39.93 GB"))
+        XCTAssertNil(bar.detailsField.toolTip)
+        XCTAssertEqual(bar.detailsButton.toolTip, L10n.text("resource_monitor_bar.connection_and_resource_details"))
+        XCTAssertFalse(bar.detailsText.contains("sudo")); XCTAssertFalse(bar.detailsText.contains("堡垒机菜单"))
+        XCTAssertEqual(bar.accessibilityLabel(), bar.detailsText)
+        window.makeKeyAndOrderFront(nil)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: theme); bar.detailsPopover.appearance = window.appearance
+            root.layoutSubtreeIfNeeded()
+            bar.detailsButton.performClick(nil)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertTrue(bar.detailsPopover.isShown)
+            let content = try XCTUnwrap(bar.detailsField.window?.contentView)
+            content.layoutSubtreeIfNeeded(); content.displayIfNeeded()
+            XCTAssertFalse(bar.detailsField.hasAmbiguousLayout)
+            XCTAssertLessThanOrEqual(bar.detailsField.frame.maxY, bar.detailsField.superview!.bounds.height)
+            if let path = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] {
+                let directory = URL(fileURLWithPath: path); try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let name = "details-\(L10n.language.rawValue)-\(theme == .aqua ? "light" : "dark").png"
+                // NSPopover uses compositor-backed vibrancy: cacheDisplay can return
+                // an empty bitmap. Capture only this disposable test popover window.
+                let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-a", "-l", String(try XCTUnwrap(content.window).windowNumber), directory.appendingPathComponent(name).path]
+                try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
+            }
+            bar.detailsPopover.close()
+        }
+        state.sample = try RemoteMetricsSample.parse(Data(sample.replacingOccurrences(of: "MemAvailable: 36280443", with: "MemFree: 36280443")
+            .replacingOccurrences(of: "SwapTotal: 41869640", with: "SwapTotal: 0").replacingOccurrences(of: "SwapFree: 40949269", with: "SwapFree: 0").utf8))
+        state.isStale = true; bar.update(state, endpoint: "server-01")
+        XCTAssertTrue(bar.detailsText.contains("≈")); XCTAssertTrue(bar.detailsText.contains(L10n.text("resource_monitor_bar.disabled")))
+        XCTAssertTrue(bar.detailsText.contains(L10n.text("resource_monitor_bar.nresource_data_is_stale")))
+        preferences.setEnabled(false); XCTAssertTrue(bar.detailsText.contains("4.62 GB"))
+        bar.update(ResourceMonitorPresentation(), endpoint: nil)
+        XCTAssertFalse(bar.detailsText.contains("4.62 GB")); XCTAssertTrue(bar.detailsText.contains("Swap —"))
+    }
     func testCombinedStatusRetainsKeyMetricsAndDetailsAt420Points() throws {
         _ = NSApplication.shared
         let bar = ResourceMonitorBar()

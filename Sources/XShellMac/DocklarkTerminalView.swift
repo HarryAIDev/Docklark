@@ -20,7 +20,8 @@ final class DocklarkTerminalView: TerminalView {
     // Injectable for offline tests; production asks only for multiline paste.
     var approveMultilinePaste: ((String) -> Bool)?
     var onPasteText: ((String) -> Void)?
-    private var localControlClick = false
+    var mousePresses: [Int: TerminalMousePress] = [:]
+    var onContextMenu: ((NSEvent) -> Void)?
     var keyboardDefaults: UserDefaults = .standard
     var navigationKeyPresses: [UInt16: UInt32] = [:]
     var colorSettings = TerminalColorSettings.shared {
@@ -34,6 +35,7 @@ final class DocklarkTerminalView: TerminalView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        shiftAlwaysSelectsText = true
         colorSettings.register(self)
         NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)
         applyTerminalAppearance()
@@ -57,18 +59,12 @@ final class DocklarkTerminalView: TerminalView {
     }
     @objc private func terminalColorsChanged() { applyTerminalAppearance() }
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) {
-            localControlClick = true; showContextMenu(event); return
-        }
-        localControlClick = false
-        window?.makeFirstResponder(self)
-        super.mouseDown(with: event)
+        routeMouseDown(event)
     }
     override func mouseUp(with event: NSEvent) {
-        if localControlClick { localControlClick = false; return }
-        super.mouseUp(with: event)
-        copyUserSelection()
+        routeMouseContinuation(event, release: true)
     }
+    override func mouseDragged(with event: NSEvent) { routeMouseContinuation(event, release: false) }
     /// Called only after a user selection gesture, never by remote output or search highlights.
     func copyUserSelection() {
         guard let text = getSelection(), !text.isEmpty else { return }
@@ -77,19 +73,34 @@ final class DocklarkTerminalView: TerminalView {
     }
     override func copy(_ sender: Any) { copyUserSelection() }
     override func otherMouseDown(with event: NSEvent) {
-        if event.buttonNumber == 2 { paste(self) } else { super.otherMouseDown(with: event) }
+        if event.buttonNumber == 2 { routeMouseDown(event) } else { super.otherMouseDown(with: event) }
     }
     override func otherMouseUp(with event: NSEvent) {
-        if event.buttonNumber != 2 { super.otherMouseUp(with: event) }
+        if event.buttonNumber == 2 { routeMouseContinuation(event, release: true) } else { super.otherMouseUp(with: event) }
     }
     override func otherMouseDragged(with event: NSEvent) {
-        if event.buttonNumber != 2 { super.otherMouseDragged(with: event) }
+        if event.buttonNumber == 2 { routeMouseContinuation(event, release: false) } else { super.otherMouseDragged(with: event) }
     }
-    override func rightMouseDown(with event: NSEvent) { showContextMenu(event) }
-    override func rightMouseUp(with event: NSEvent) {} // Do not send an unmatched release to a remote mouse application.
-    override func rightMouseDragged(with event: NSEvent) {}
-    private func showContextMenu(_ event: NSEvent) {
+    override func rightMouseDown(with event: NSEvent) { routeMouseDown(event) }
+    override func rightMouseUp(with event: NSEvent) { routeMouseContinuation(event, release: true) }
+    override func rightMouseDragged(with event: NSEvent) { routeMouseContinuation(event, release: false) }
+    func forwardMouseEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown: super.mouseDown(with: event)
+        case .leftMouseUp: super.mouseUp(with: event)
+        case .leftMouseDragged: super.mouseDragged(with: event)
+        case .rightMouseDown: super.rightMouseDown(with: event)
+        case .rightMouseUp: super.rightMouseUp(with: event)
+        case .rightMouseDragged: super.rightMouseDragged(with: event)
+        case .otherMouseDown: super.otherMouseDown(with: event)
+        case .otherMouseUp: super.otherMouseUp(with: event)
+        case .otherMouseDragged: super.otherMouseDragged(with: event)
+        default: break
+        }
+    }
+    func showContextMenu(_ event: NSEvent) {
         window?.makeFirstResponder(self)
+        if let onContextMenu { onContextMenu(event); return }
         NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
     }
     func makeContextMenu() -> NSMenu {
@@ -204,7 +215,15 @@ final class DocklarkWindow: NSWindow {
     private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
     private var navigationPresses: [UInt16: TerminalInterruptPress] = [:]
     func hasNavigationPress(_ keyCode: UInt16) -> Bool { navigationPresses[keyCode] != nil }
+    @discardableResult
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let previous = firstResponder
+        let changed = super.makeFirstResponder(responder)
+        if changed, previous !== firstResponder { (previous as? DocklarkTerminalView)?.cancelMouseGestures() }
+        return changed
+    }
     override func resignKey() {
+        (firstResponder as? DocklarkTerminalView)?.cancelMouseGestures()
         interruptPresses.removeAll()
         for (code, press) in navigationPresses { press.terminal?.navigationKeyPresses.removeValue(forKey: code) }
         navigationPresses.removeAll()

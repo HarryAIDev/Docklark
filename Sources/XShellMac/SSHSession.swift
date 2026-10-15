@@ -176,7 +176,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             // Cancel a partial escape and leave a dead application's alternate
             // screen/key modes, preserving the primary buffer and scrollback.
             terminal.feed(text: "\u{18}\u{1b}[?1047l\u{1b}[<999u\u{1b}[?2004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l")
-            terminal.softReset(); terminal.navigationKeyPresses.removeAll()
+            terminal.softReset(); terminal.navigationKeyPresses.removeAll(); terminal.cancelMouseGestures()
         }
         state = next; disconnecting = next == .switching || next == .closing
         updateStatus(text)

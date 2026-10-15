@@ -23,7 +23,9 @@ macOS 统一日志的 `ZMODEM` 类别记录准备文件耗时、阶段耗时、C
 
 选项保存于 `Docklark.Keyboard.KeypadMode`，不改变连接配置格式。独立 Home/End/Insert/Delete/PageUp/PageDown 按物理键和功能字符分类，去掉 macOS 对导航区误附的 numericPad 标志；PC Insert/Help 统一为 Insert。应用级 `DocklarkApplication` 在默认 Help 分发前处理焦点终端的 Insert，兼容物理键码 114、Insert／Help 功能字符与部分驱动产生的 Help 标志变化；同一次物理按下的重复表示只发送一次。保留光标应用模式、修饰键及协商后的 Kitty 键盘协议。按下/松开使用一致的导航键身份，兼容先松开 Fn 的情况；释放绑定原终端和连接代次，失效代次不会向新标签发送释放事件。SwiftTerm 在终端失焦后会清除已报告按键，此时安全消费释放事件。
 
-不修改服务器 TERM、vimrc、系统全局键位或 Karabiner。中文输入法组合态、应用 Command 快捷键、普通输入框和其他窗口不受此兼容层接管。Home/End 发送真正的终端按键，不替换成 Ctrl+A/E 或 Vim 的 0/$；Insert 不替换成字母 i。
+应用不修改服务器 TERM、vimrc、系统全局键位或 Karabiner。中文输入法组合态、应用 Command 快捷键、普通输入框和其他窗口不受此兼容层接管。Home/End 发送真正的终端按键，不替换成 Ctrl+A/E 或 Vim 的 0/$；Insert 不替换成字母 i。
+
+2026-10-15：修正 AppKit `moveToLeftEndOfLine` / `moveToRightEndOfLine` 被误编码为 `Esc+b` / `Esc+f` 的问题。普通协议下 Command＋左右方向键现在与 Home/End 使用相同的光标模式编码；协商后的增强键盘协议保留原有 Command 组合键身份。本机 Karabiner 经用户授权，另行备份并将 Docklark 加入导航重映射的终端排除名单；此本机配置不属于仓库修改，也不会由应用自动修改其他用户的配置。完整验证与鼠标策略见 [终端兼容性验收](terminal-compatibility.md)。
 
 ## 自动化验证
 

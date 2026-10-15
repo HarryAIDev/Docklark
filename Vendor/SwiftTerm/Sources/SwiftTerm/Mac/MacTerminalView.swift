@@ -1541,6 +1541,19 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     /// need a way of toggling this behavior.
     public var allowMouseReporting: Bool = true
 
+    /// Hosts may reserve Shift for local selection even when an application requests
+    /// Shift capture (XTSHIFTESCAPE). The default preserves the terminal protocol.
+    public var shiftAlwaysSelectsText: Bool = false
+
+    /// Decide ownership at the start of a host mouse gesture without exposing mutable
+    /// terminal state. Individual press/release/tracking capabilities still apply.
+    public func reportsMouseInput(for event: NSEvent) -> Bool {
+        withTerminal { terminal in
+            allowMouseReporting && !shiftBypassesMouseReportingLocked(for: event)
+                && terminal.mouseMode != .off
+        }
+    }
+
     /// Controls how link tracking resolves hovered links:
     /// `.explicit` = OSC 8 only, `.implicit` = explicit + implicit fallback, `.none` = off.
     public var linkReporting: LinkReporting = .implicit
@@ -2347,12 +2360,16 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
                 if sendKittyFunctionalKey(.tab, modifiers: mods) { return }
             case #selector(insertBacktab(_:)):
                 if sendKittyFunctionalKey(.tab, modifiers: mods.union([.shift])) { return }
-            case #selector(moveToBeginningOfLine(_:)):
+            case #selector(moveToBeginningOfLine(_:)), #selector(moveToLeftEndOfLine(_:)):
                 if sendKittyFunctionalKey(.home, modifiers: mods) { return }
             case #selector(scrollToBeginningOfDocument(_:)):
                 if sendKittyFunctionalKey(.home, modifiers: mods) { return }
-            case #selector(moveToEndOfLine(_:)):
+            case #selector(moveToEndOfLine(_:)), #selector(moveToRightEndOfLine(_:)):
                 if sendKittyFunctionalKey(.end, modifiers: mods) { return }
+            case #selector(moveToBeginningOfLineAndModifySelection(_:)), #selector(moveToLeftEndOfLineAndModifySelection(_:)):
+                if sendKittyFunctionalKey(.home, modifiers: mods.union(.shift)) { return }
+            case #selector(moveToEndOfLineAndModifySelection(_:)), #selector(moveToRightEndOfLineAndModifySelection(_:)):
+                if sendKittyFunctionalKey(.end, modifiers: mods.union(.shift)) { return }
             case #selector(scrollToEndOfDocument(_:)):
                 if sendKittyFunctionalKey(.end, modifiers: mods) { return }
             case #selector(scrollPageUp(_:)):
@@ -2396,12 +2413,16 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             send (EscapeSequences.cmdTab)
         case #selector(insertBacktab(_:)):
             send (EscapeSequences.cmdBackTab)
-        case #selector(moveToBeginningOfLine(_:)):
+        case #selector(moveToBeginningOfLine(_:)), #selector(moveToLeftEndOfLine(_:)):
             send (withTerminal({ $0.applicationCursor }) ? EscapeSequences.moveHomeApp : EscapeSequences.moveHomeNormal)
         case #selector(scrollToBeginningOfDocument(_:)):
             send (withTerminal({ $0.applicationCursor }) ? EscapeSequences.moveHomeApp : EscapeSequences.moveHomeNormal)
-        case #selector(moveToEndOfLine(_:)):
+        case #selector(moveToEndOfLine(_:)), #selector(moveToRightEndOfLine(_:)):
             send (withTerminal({ $0.applicationCursor }) ? EscapeSequences.moveEndApp : EscapeSequences.moveEndNormal)
+        case #selector(moveToBeginningOfLineAndModifySelection(_:)), #selector(moveToLeftEndOfLineAndModifySelection(_:)):
+            send(txt: "\u{1b}[1;2H")
+        case #selector(moveToEndOfLineAndModifySelection(_:)), #selector(moveToRightEndOfLineAndModifySelection(_:)):
+            send(txt: "\u{1b}[1;2F")
         case #selector(scrollToEndOfDocument(_:)):
             send (withTerminal({ $0.applicationCursor }) ? EscapeSequences.moveEndApp : EscapeSequences.moveEndNormal)
         case #selector(scrollPageUp(_:)):
@@ -2426,11 +2447,6 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             } else {
                 send (EscapeSequences.cmdPageDown)
             }
-        case #selector(moveToLeftEndOfLine(_:)):
-            // Apple sends the Emacs back-word commands
-            send (EscapeSequences.emacsBack)
-        case #selector(moveToRightEndOfLine(_:)):
-            send (EscapeSequences.emacsForward)
         default:
             // Nothing is sent for this key. Under the kitty protocol its
             // release must not be reported without a press.
@@ -3581,6 +3597,17 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         selectionAutoScrollTimer = nil
     }
 
+    /// End a host-invalidated gesture without inventing a mouse release for a new
+    /// process. Keep the user's existing selection, but stop drag auto-scrolling.
+    public func cancelMouseInteraction() {
+        stopSelectionAutoScrollTimer()
+        autoScrollDelta = 0; lastSelectionDragPoint = nil
+        didSelectionDrag = false; pointerPressSnapshot.pressWasSemanticEligible = false
+        pointerPressPoint = nil; pointerPressGrid = nil; pointerPressScreenGrid = nil
+        forceClickHandledForCurrentPress = false
+        withTerminal { $0.endPrimaryPointerPress() }
+    }
+
     // Callback from the selection auto-scroll timer: advance the viewport while
     // the pointer is held past an edge, and grow the selection to match.
     @MainActor
@@ -3610,7 +3637,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 
     private func shiftBypassesMouseReportingLocked(for event: NSEvent) -> Bool {
         terminal.terminalLock.preconditionLocked()
-        return event.modifierFlags.contains(.shift) && !terminal.mouseShiftCapture
+        return event.modifierFlags.contains(.shift) && (shiftAlwaysSelectsText || !terminal.mouseShiftCapture)
     }
 
     private func semanticPromptModifiers(for event: NSEvent) -> SemanticPromptClickModifiers {
@@ -4100,7 +4127,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         }
         updateHoverLink(at: hit.grid)
         
-        if withTerminal({ $0.mouseMode.sendMotionEvent() }) {
+        if shouldReportMouseEvent(with: event, when: { $0.sendMotionEvent() }) {
             let flags = encodeMouseEvent(with: event, overwriteRelease: true)
             withTerminal { terminal in
                 let displayBuffer = terminal.displayBuffer

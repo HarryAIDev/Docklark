@@ -9,8 +9,8 @@ final class ResourceMonitorBar: NSView {
     let connectionField = label(L10n.text("common.not_connected"), small: true)
     let connectionStateField = label("", small: true)
     let detailsButton = NSButton(title: L10n.text("resource_monitor_bar.details"), target: nil, action: nil)
-    private let detailsPopover = NSPopover()
-    private let detailsField = NSTextField(wrappingLabelWithString: "")
+    let detailsPopover = NSPopover()
+    let detailsField = NSTextField(wrappingLabelWithString: "")
     private var connectionStatus = L10n.text("common.not_connected")
     private var dimensions: String?
     private var connectionState = TerminalSessionState.idle
@@ -107,15 +107,26 @@ final class ResourceMonitorBar: NSView {
     }
     private(set) var detailsText = ""
     private func updateDetails() {
+        func capacity(_ label: String, used: UInt64, total: UInt64) -> String {
+            let usedText = ByteCountFormatter.string(fromByteCount: Int64(used) * 1024, countStyle: .memory)
+            let totalText = ByteCountFormatter.string(fromByteCount: Int64(total) * 1024, countStyle: .memory)
+            return L10n.text("resource_monitor_bar.metric_capacity", label, usedText, totalText)
+        }
+        let memory = lastPresentation.sample.map {
+            capacity(memoryField.stringValue, used: $0.memoryUsedKiB, total: $0.memoryTotalKiB)
+        } ?? memoryField.stringValue
+        let swap = lastPresentation.sample.map {
+            $0.swapTotalKiB == 0 ? swapField.stringValue :
+                capacity(swapField.stringValue, used: $0.swapUsedKiB, total: $0.swapTotalKiB)
+        } ?? swapField.stringValue
         detailsText = L10n.text("resource_monitor_bar.connection_nstatus", "\(endpoint ?? L10n.text("common.not_connected"))", "\(connectionStatus)") +
             (dimensions.map { L10n.text("resource_monitor_bar.nterminal_size", "\($0)") } ?? "") + "\n\n" +
-            [cpuField.stringValue, memoryField.stringValue, swapField.stringValue, loadField.stringValue,
-             uptimeField.stringValue, sourceField.stringValue, lastPresentation.message].joined(separator: "\n") +
-            L10n.text("resource_monitor_bar.n_nmetrics_come_from_the_ssh_login_endpoint_they") +
+            [cpuField.stringValue, memory, swap, loadField.stringValue,
+             uptimeField.stringValue, sourceField.stringValue, lastPresentation.message].filter { !$0.isEmpty }.joined(separator: "\n") +
             (lastPresentation.isStale ? L10n.text("resource_monitor_bar.nresource_data_is_stale") : "")
         detailsField.stringValue = detailsText
-        detailsField.toolTip = [cpuField.toolTip, memoryField.toolTip, swapField.toolTip, loadField.toolTip, uptimeField.toolTip].compactMap { $0 }.joined(separator: "\n\n")
-        detailsButton.toolTip = detailsText
+        detailsField.toolTip = nil
+        detailsButton.toolTip = L10n.text("resource_monitor_bar.connection_and_resource_details")
         setAccessibilityLabel(detailsText)
         needsLayout = true
         if detailsPopover.isShown {

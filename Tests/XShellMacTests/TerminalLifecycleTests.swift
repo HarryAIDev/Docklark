@@ -42,7 +42,7 @@ private final class TerminalFixture {
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
             isARepeat: false, keyCode: code)!
-        XCTAssertTrue(window.routeShortcut(event, isKeyWindow: true))
+        if !window.routeShortcut(event, isKeyWindow: true) { session.terminal.keyDown(with: event) }
     }
     func local() async throws {
         session.startLocalShell(); try await wait { output.contains("DOCKLARK_READY>") }
@@ -122,20 +122,25 @@ final class TerminalLifecycleTests: XCTestCase {
                 let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
                 f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
             }
-            let file = f.directory.appendingPathComponent("vim.txt")
-            try "abcdef\n".write(to: file, atomically: true, encoding: .utf8)
-            f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
-            try await f.wait { f.output.contains("abcdef") }
-            try await Task.sleep(for: .milliseconds(120))
-            f.key(String(UnicodeScalar(NSEndFunctionKey)!), code: 119, flags: [.numericPad, .function])
-            f.type("aZ\u{1b}")
-            f.key(String(UnicodeScalar(NSHomeFunctionKey)!), code: 115, flags: [.numericPad, .function])
-            f.type("iY")
-            f.key(String(UnicodeScalar(NSEndFunctionKey)!), code: 119, flags: [.numericPad, .function])
-            f.type("X")
-            f.key(String(UnicodeScalar(NSHomeFunctionKey)!), code: 115, flags: [.numericPad, .function])
-            f.type("W\u{1b}:wq\r")
-            try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "WYabcdefZX\n" }
+            for path in 0..<3 {
+                let line = "    alpha beta 中文 gamma " + String(repeating: "delta ", count: 28) + "omega"
+                let file = f.directory.appendingPathComponent("vim-\(path).txt")
+                try (line + "\n").write(to: file, atomically: true, encoding: .utf8)
+                f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
+                try await f.wait { f.output.contains("alpha beta") }
+                try await Task.sleep(for: .milliseconds(120))
+                func navigation(home: Bool) {
+                    let scalar = path == 2 ? (home ? NSLeftArrowFunctionKey : NSRightArrowFunctionKey) : (home ? NSHomeFunctionKey : NSEndFunctionKey)
+                    let code: UInt16 = path == 0 ? (home ? 115 : 119) : (home ? 123 : 124)
+                    f.key(String(UnicodeScalar(scalar)!), code: code, flags: path == 2 ? .command : [.numericPad, .function])
+                }
+                f.type("3w")
+                navigation(home: false); f.type("aZ\u{1b}")
+                navigation(home: true); f.type("iY")
+                navigation(home: false); f.type("X")
+                navigation(home: true); f.type("W\u{1b}:wq\r")
+                try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "WY" + line + "ZX\n" }
+            }
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
     }
@@ -162,6 +167,29 @@ final class TerminalLifecycleTests: XCTestCase {
             try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "NEWbefore\n" }
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
+    }
+    func testRealPTYResizeAndLessExitRestoreTheShell() async throws {
+        let f = try fixture(); try await f.local()
+        for (index, size) in [NSSize(width: 620, height: 320), NSSize(width: 980, height: 540)].enumerated() {
+            f.window.setContentSize(size); f.window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            let file = f.directory.appendingPathComponent("size-\(index)")
+            f.type("stty size > \(SessionBridge.shellQuote(file.path))\r")
+            try await f.wait { FileManager.default.fileExists(atPath: file.path) }
+            let dimensions = f.session.terminal.terminalDimensions
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "\(dimensions.rows) \(dimensions.cols)")
+        }
+        let text = f.directory.appendingPathComponent("pager.txt")
+        try (0..<200).map { String(format: "line %03d 中文\n", $0) }.joined().write(to: text, atomically: true, encoding: .utf8)
+        f.type("/usr/bin/less -R \(SessionBridge.shellQuote(text.path))\r")
+        try await f.wait { f.output.contains("line 000") }
+        f.key(String(UnicodeScalar(NSPageDownFunctionKey)!), code: 121, flags: [.numericPad, .function])
+        try await f.wait { !f.output.contains("line 000") && f.output.contains("line 030") }
+        f.type("q")
+        try await f.wait { f.output.contains("DOCKLARK_READY>") }
+        let result = f.directory.appendingPathComponent("after-less")
+        f.type("printf OK > \(SessionBridge.shellQuote(result.path))\r")
+        try await f.wait { (try? String(contentsOf: result, encoding: .utf8)) == "OK" }
     }
     func testFailedProfileFallsBackThenManualSSHTracksTargetAndReconnects() async throws {
         let f = try fixture(), id = f.session.id, terminal = f.session.terminal

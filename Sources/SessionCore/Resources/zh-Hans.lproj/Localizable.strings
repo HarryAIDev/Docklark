@@ -327,7 +327,7 @@
 "resource_monitor_bar.monitor_5s" = "监控 · 5秒 ▾";
 "resource_monitor_bar.monitor_paused" = "监控 · 已暂停 ▾";
 "resource_monitor_bar.monitor_s" = "监控 · %1$@秒 ▾";
-"resource_monitor_bar.n_nmetrics_come_from_the_ssh_login_endpoint_they" = "\n\n指标来自 SSH 登录入口，不跟随终端内嵌套 ssh、sudo 或堡垒机菜单。";
+"resource_monitor_bar.metric_capacity" = "%1$@ · 已用 %2$@ / 总计 %3$@";
 "resource_monitor_bar.nresource_data_is_stale" = "\n资源数据已过期。";
 "resource_monitor_bar.nterminal_size" = "\n终端尺寸：%1$@";
 "resource_monitor_bar.overall_usage_across_logical_cpus_from_0_to_100.one" = "%1$@ 个逻辑 CPU 的整体使用率，范围 0～100%%。";

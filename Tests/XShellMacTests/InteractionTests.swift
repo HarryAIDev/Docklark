@@ -48,7 +48,7 @@ final class InteractionTests: XCTestCase {
         term.selectNone(); term.copyUserSelection()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "KEEP")
     }
-    func testMiddleButtonPastesOnceAndDoesNotAppendReturn() throws {
+    func testMiddleButtonPastesOnceAndDoesNotAppendReturn() async throws {
         let restore = preserveClipboard(); defer { restore() }
         let term = terminal(); var pasted: [String] = []
         term.canPaste = { true }; term.onPasteText = { pasted.append($0) }
@@ -59,8 +59,16 @@ final class InteractionTests: XCTestCase {
         let upCG = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseUp, mouseCursorPosition: .zero, mouseButton: .center))
         term.otherMouseUp(with: try XCTUnwrap(NSEvent(cgEvent: upCG)))
         XCTAssertEqual(pasted, ["pwd"])
+        term.feed(text: "\u{1b}[?1000h\u{1b}[?1006h")
+        try await Task.sleep(for: .milliseconds(60))
+        term.otherMouseDown(with: down); term.otherMouseUp(with: try XCTUnwrap(NSEvent(cgEvent: upCG)))
+        XCTAssertEqual(pasted, ["pwd"]) // The application owns the unmodified middle button.
+        cg.flags = .maskShift
+        term.otherMouseDown(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        term.otherMouseUp(with: try XCTUnwrap(NSEvent(cgEvent: upCG)))
+        XCTAssertEqual(pasted, ["pwd", "pwd"]) // Shift was released before the mouse button.
         term.canPaste = { false }; term.otherMouseDown(with: down)
-        XCTAssertEqual(pasted, ["pwd"])
+        XCTAssertEqual(pasted, ["pwd", "pwd"])
     }
     func testMultilinePasteRequiresApprovalAndRechecksSession() {
         let restore = preserveClipboard(); defer { restore() }

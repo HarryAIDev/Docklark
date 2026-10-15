@@ -92,6 +92,37 @@ final class KittyKeyboardAppKitReproductionTests {
         )!
     }
 
+    @Test func commandLineEndsUseCursorKeysInsteadOfWordMotion() async throws {
+        let (view, capture, window) = configuredView(flags: 0)
+        defer { window.orderOut(nil) }
+        for application in [false, true] {
+            view.feed(text: application ? "\u{1b}[?1h" : "\u{1b}[?1l")
+            try await Task.sleep(for: .milliseconds(60))
+            for (scalar, code, final) in [(NSLeftArrowFunctionKey, UInt16(123), "H"), (NSRightArrowFunctionKey, 124, "F")] {
+                capture.sent = []
+                let text = String(UnicodeScalar(scalar)!)
+                view.keyDown(with: keyEvent(modifiers: .command, characters: text, charactersIgnoringModifiers: text, keyCode: code))
+                #expect(capture.sent == Array(("\u{1b}" + (application ? "O" : "[") + final).utf8))
+                capture.sent = []
+                view.keyDown(with: keyEvent(modifiers: [.command, .shift], characters: text, charactersIgnoringModifiers: text, keyCode: code))
+                #expect(capture.sent == Array(("\u{1b}[1;2" + final).utf8))
+            }
+        }
+    }
+
+    @Test func enhancedCommandArrowRetainsNegotiatedKeyIdentity() async throws {
+        let (view, capture, window) = configuredView(flags: 3)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(60))
+        let text = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        capture.sent = []
+        view.keyDown(with: keyEvent(modifiers: .command, characters: text, charactersIgnoringModifiers: text, keyCode: 123))
+        #expect(capture.sent == Array("\u{1b}[1;9D".utf8))
+        capture.sent = []
+        view.keyUp(with: keyEvent(type: .keyUp, modifiers: .command, characters: text, charactersIgnoringModifiers: text, keyCode: 123))
+        #expect(capture.sent == Array("\u{1b}[1;9:3D".utf8))
+    }
+
     private func press(flags: Int,
                        modifiers: NSEvent.ModifierFlags = [.shift],
                        characters: String,

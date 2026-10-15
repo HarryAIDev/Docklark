@@ -6,6 +6,26 @@ import Testing
 
 @MainActor
 struct TerminalMouseEventTests {
+    @Test func hostCanReserveShiftAndDisableMotionReporting() async throws {
+        _ = NSApplication.shared
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let delegate = Delegate(); view.terminalDelegate = delegate
+        view.feed(text: "\u{1b}[?1003h\u{1b}[?1006h\u{1b}[>1s")
+        try await Task.sleep(for: .milliseconds(60))
+        let event = NSEvent.mouseEvent(with: .mouseMoved, location: CGPoint(x: 10, y: 10), modifierFlags: .shift,
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        #expect(view.reportsMouseInput(for: event))
+        view.shiftAlwaysSelectsText = true
+        #expect(!view.reportsMouseInput(for: event))
+        view.mouseMoved(with: event)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(delegate.writes.isEmpty)
+        view.shiftAlwaysSelectsText = false; view.allowMouseReporting = false
+        #expect(!view.reportsMouseInput(for: event))
+        view.mouseMoved(with: event)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(delegate.writes.isEmpty)
+    }
     private final class Delegate: TerminalViewDelegate {
         var writes: [[UInt8]] = []
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
