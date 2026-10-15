@@ -56,3 +56,17 @@ DOCKLARK_UI_LANGUAGE=zh-Hans XSHELL_UI_EVIDENCE="$PWD/build/verification-pty-res
 此次仅细化标签绘制，不改终端和传输逻辑。`WorkspaceInteractionTests` 共 14 项通过，开发构建与 `git diff --check` 通过。
 已检查原生窗口截图中的深浅主题、默认／蓝色标签、横向滚动裁剪、标签切换及嵌套分屏。修正前后截图和日志位于 `build/verification-tab-curves/`。
 此次未重跑全仓库及 SwiftTerm 测试，也未打包或替换已安装应用。
+
+## 缩放集成测试同步与 Bash 兼容性修正（2026-10-15）
+
+打包门禁中的 `testFilledColoredPromptHistorySurvivesInteractiveResizeAndInput` 曾间歇性失败：命令结果文件已经正确写入，但历史中的 `printf` 被分成 `pr` 与 `intf` 两行，最终历史匹配超时。单独运行同一用例也可复现，并非初始化引导用例之间的依赖。
+
+诊断时，准备提交命令的终端已是 77 列，SSH 内 Shell 却仍保留此前 40 列的输入行，光标也仍在上一行宽下的位置。原用例固定等待 60 ms，只能表达拖动事件间隔，不能证明异步尺寸通知与 Shell 重绘已经完成。
+
+逐个尺寸核对还定位到本机 Bash 3.2.57／Readline 的测试兼容性问题：在 35 列下，它实际发出了 `ESC [ CR [ 0 m`，把提示符尾部的颜色控制序列拆坏；即便仅保留前置颜色控制符，包装在 PS1 内的不可打印字符仍会干扰它对多行提示符的计算。因此 Bash 夹具改由 `PROMPT_COMMAND` 输出颜色，PS1 只包含相同的可见文字，保留彩色长提示符；zsh 继续验证混合内嵌配色。新增前景色与缩放前后属性一致性断言，确认没有把彩色用例退化为普通文本。
+
+同步点改为：每次尺寸变化后等待实际列数、物理提示符／输入行（含窄窗口换行）和光标一致，且最近一次输出更新后稳定 80 ms；输入草稿后等待完整回显；手势中回到较宽尺寸时再发送回车；继续保持手势激活，确认文件结果、完整历史及新提示符后，再继续后续缩放。完整历史、实际执行结果、视口内容、空白行和光标断言均保留，超时上限不变。连续尺寸事件合并仍由 `ResizeCoalescingTests` 的受控帧专项覆盖。应用及 SwiftTerm 的运行逻辑未修改，也没有增加用户终端内容日志。
+
+最终验证：修正后的真实 PTY 用例连续运行 5 次通过，每次包含本地 zsh、本地 Bash 和 SSH 回环 Bash；全量 AppKit XCTest 209 项通过；SessionCore XCTest 418 项中 413 项通过、5 项按原平台／显式启用条件跳过；SwiftTerm 尺寸合并与 PTY 缓冲区专项 16 项 Swift Testing 通过。Release 产品编译、`git diff --check` 均通过。日志位于 `build/resize-final-*.log`。
+
+本次未重新打包 DMG。现有 `scripts/version.sh` 要求包括 Tests 在内的构建输入已提交；提交本轮测试修正后，再运行 `bash scripts/build-and-run.sh --build-only`。日志中的连接编辑器布局约束警告仍存在，但全部相关用例通过，该警告不是本次打包门禁失败的原因。

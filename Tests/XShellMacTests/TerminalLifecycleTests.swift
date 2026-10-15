@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import XCTest
 import SessionCore
+@testable import SwiftTerm
 @testable import XShellMac
 
 @MainActor
@@ -264,11 +265,14 @@ final class TerminalLifecycleTests: XCTestCase {
             }
             if bash { f.type("HISTFILE=/dev/null /bin/bash --noprofile --norc\r") }
             let plain = "[root@lab-dashboard-test ~ 09:49:26]# "
-            let ps1 = bash
-                ? "\\[\\e[31m\\][\\[\\e[1;33m\\]root@lab-dashboard-test ~ 09:49:26\\[\\e[36m\\]]# \\[\\e[0m\\]"
-                : "%F{red}[%B%F{yellow}root@lab-dashboard-test ~ 09:49:26%b%F{cyan}]# %f"
+            // macOS bash 3.2/readline miscounts nonprinting SGRs when this
+            // prompt wraps, even emitting ESC [ CR [ 0 m at 35 columns.
+            // Color outside PS1 so readline measures only printable cells.
+            // The prompt remains colored; zsh also exercises mixed inline SGRs.
+            let ps1 = bash ? plain : "%F{red}[%B%F{yellow}root@lab-dashboard-test ~ 09:49:26%b%F{cyan}]# %f"
+            let colorCommand = bash ? "PROMPT_COMMAND=" + SessionBridge.shellQuote("printf '\\033[0;1;33m'") + "; " : ""
             let ready = f.directory.appendingPathComponent("colored-ready")
-            f.type("HISTFILE=/dev/null; cd \(SessionBridge.shellQuote(f.directory.path)); PS1=\(SessionBridge.shellQuote(ps1)); printf '\\nRESIZE_HISTORY_BEGIN\\n'; printf READY > colored-ready\r")
+            f.type("HISTFILE=/dev/null; cd \(SessionBridge.shellQuote(f.directory.path)); PS1=\(SessionBridge.shellQuote(ps1)); \(colorCommand)printf '\\nRESIZE_HISTORY_BEGIN\\n'; printf READY > colored-ready\r")
             try await f.wait { (try? String(contentsOf: ready, encoding: .utf8)) == "READY" }
             func historyTail() -> [String] {
                 let lines = f.output.components(separatedBy: "\n")
@@ -277,34 +281,66 @@ final class TerminalLifecycleTests: XCTestCase {
                 while tail.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { tail.removeLast() }
                 return tail
             }
+            var lastOutputAt = ContinuousClock.now
+            f.session.onOutputChanged = { lastOutputAt = .now }
+            func inputRowIsReady(_ input: String) -> Bool {
+                let terminal = f.session.terminal, screen = terminal.terminalStateSnapshot(), text = plain + input
+                let columns = Int(terminal.getEffectiveWidth(size: terminal.frame.size) / terminal.cellDimension.width)
+                // A correct intermediate row can appear before the final redraw
+                // bytes. Require a short quiet interval after the last update too.
+                guard columns > 0, terminal.terminalDimensions.cols == columns,
+                      lastOutputAt.duration(to: .now) >= .milliseconds(80) else { return false }
+                let rowCount = (text.count + columns - 1) / columns
+                let firstRow = screen.cursor.row - rowCount + 1
+                guard firstRow >= 0, screen.visibleRows.indices.contains(screen.cursor.row),
+                      screen.cursor.col == (text.count - 1) % columns + 1 else { return false }
+                return screen.visibleRows[firstRow...screen.cursor.row].map(\.text).joined() == text
+            }
             f.type(String(repeating: "\r", count: 60))
-            try await f.wait { historyTail().count == 61 }
+            try await f.wait { historyTail() == Array(repeating: plain, count: 61) && inputRowIsReady("") }
             let before = historyTail()
             XCTAssertEqual(before, Array(repeating: plain, count: 61))
+            let promptStyle = f.session.terminal.withTerminal { $0.buffer.lines[$0.buffer.yBase + $0.buffer.y][1].attribute }
+            XCTAssertEqual(promptStyle.fg, .ansi256(code: 3), "The fixture must still render a colored prompt")
             var observedColumns = Set<Int>()
             f.session.terminal.beginInteractiveResize()
             for width in Array(stride(from: 800.0, through: 280, by: -40)) + Array(stride(from: 280.0, through: 1280, by: 40)) {
                 f.window.setContentSize(NSSize(width: width, height: 500)); f.window.contentView?.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
+                // A frame/PTY/SSH repaint is asynchronous. Advance from observed
+                // grid and wrapped prompt state, not a machine-speed assumption.
+                try await f.wait { inputRowIsReady("") }
                 observedColumns.insert(f.session.terminal.terminalDimensions.cols)
             }
             f.session.terminal.endInteractiveResize()
             XCTAssertGreaterThan(observedColumns.count, 8, "Intermediate frame resizes must reach the terminal during the gesture")
-            try await Task.sleep(for: .milliseconds(200))
+            try await f.wait { inputRowIsReady("") && historyTail() == before }
             XCTAssertEqual(historyTail(), before, "bash=\(bash) remote=\(remote)")
             let draft = "printf '%s' resize-ok > resize-result"
+            let result = f.directory.appendingPathComponent("resize-result")
+            let expectedTail = Array(before.dropLast()) + [plain + draft, plain]
             f.type(draft)
+            try await f.wait { inputRowIsReady(draft) }
             f.session.terminal.beginInteractiveResize()
             for (index, width) in [900.0, 360, 700, 280, 1280].enumerated() {
                 f.window.setContentSize(NSSize(width: width, height: 500)); f.window.contentView?.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(60))
-                if index == 2 { f.type("\r") } // Execute while the resize gesture is still active.
+                try await f.wait { inputRowIsReady(index <= 2 ? draft : "") }
+                if index == 2 {
+                    // 60 ms is a drag cadence, not an SSH/readline acknowledgement.
+                    // The client can already be wide while the shell still paints the
+                    // previous narrow prompt. Execute only after that repaint finishes,
+                    // and keep the gesture active until the command is acknowledged.
+                    f.type("\r")
+                    try await f.wait {
+                        (try? String(contentsOf: result, encoding: .utf8)) == "resize-ok"
+                            && historyTail() == expectedTail && inputRowIsReady("")
+                    }
+                }
             }
             f.session.terminal.endInteractiveResize()
             try await Task.sleep(for: .milliseconds(150))
-            let result = f.directory.appendingPathComponent("resize-result")
             try await f.wait { (try? String(contentsOf: result, encoding: .utf8)) == "resize-ok" }
-            let expectedTail = Array(before.dropLast()) + [plain + draft, plain]
             try await f.wait { historyTail() == expectedTail }
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertEqual(historyTail(), expectedTail)
@@ -313,6 +349,7 @@ final class TerminalLifecycleTests: XCTestCase {
             XCTAssertEqual(Array(screen.visibleRows.prefix(occupiedRows).map(\.text)), Array(expectedTail.suffix(occupiedRows)))
             XCTAssertTrue(screen.visibleRows.dropFirst(occupiedRows).allSatisfy { $0.text.trimmingCharacters(in: .whitespaces).isEmpty })
             XCTAssertEqual(screen.cursor.col, plain.count)
+            XCTAssertEqual(f.session.terminal.withTerminal { $0.buffer.lines[$0.buffer.yBase + $0.buffer.y][1].attribute }, promptStyle)
             if let path = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] {
                 let directory = URL(fileURLWithPath: path)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
