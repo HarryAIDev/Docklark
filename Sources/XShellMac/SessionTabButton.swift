@@ -27,9 +27,10 @@ final class SessionTabButton: NSView {
         sessionID = tab.id; self.pane = pane; self.selected = selected; colorRGB = tab.appearance.color
         let preferences = pane.workspace?.viewPreferences ?? .shared
         showsStatus = preferences.shows(.status)
-        statusColor = selected ? .systemGreen : .secondaryLabelColor
+        let status = Self.status(for: tab.session?.state ?? .idle)
+        statusColor = status.color
         let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? L10n.text("common.new_tab")
-        fullTitle = [showsStatus ? (tab.session?.state.indicator ?? "○") : nil,
+        fullTitle = [showsStatus ? status.symbol : nil,
                      preferences.shows(.numbers) ? String(index + 1) : nil,
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
@@ -57,6 +58,14 @@ final class SessionTabButton: NSView {
         selectButton.toolTip = toolTip; updateColors()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    private static func status(for state: TerminalSessionState) -> (symbol: String, color: NSColor) {
+        switch state {
+        case .connected: ("●", .systemGreen)
+        case .local, .localFailed, .closed: ("●", .systemRed)
+        case .connecting, .switching, .closing: ("◐", .systemOrange)
+        case .idle: ("○", .secondaryLabelColor)
+        }
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColors() }
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {

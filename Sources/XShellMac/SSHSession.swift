@@ -10,28 +10,28 @@ import OSLog
 final class SSHSession: NSObject, TerminalViewDelegate {
     let id = UUID()
     let tabAppearance = WorkspaceTabAppearance()
-    let profile: ConnectionProfile
-    let configuration: SSHLaunchConfiguration
+    private(set) var profile: ConnectionProfile
+    private(set) var configuration: SSHLaunchConfiguration
     let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     let view = FileDropView(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
     weak var ownerWindow: NSWindow?
-    private var customName: String?
-    private var automaticName: String
+    private var tabName: SessionTabTitle
     var isLocked = false
-    private(set) var terminalTitle = ""
+    var terminalTitle: String { tabName.terminalTitle }
     var displayName: String {
-        get { customName ?? automaticName }
-        set { customName = newValue }
+        get { tabName.displayName }
+        set { tabName.customName = newValue; onChanged?() }
     }
     func tabTitle(showTerminalTitle: Bool) -> String {
-        customName ?? (showTerminalTitle && !terminalTitle.isEmpty ? terminalTitle : automaticName)
+        tabName.title(showTerminalTitle: showTerminalTitle)
     }
+    var reconnectTargetLabel: String { lastManualInvocation?.endpoint ?? "\(profile.name) · \(configuration.endpointLabel)" }
     func makeDuplicate() throws -> SSHSession {
         rememberLocalDirectory()
         let copy = try SSHSession(profile: profile, helperExecutable: helperExecutable,
                                   environment: environmentOverride, colors: terminal.colorSettings)
         copy.lastManualInvocation = lastManualInvocation; copy.localDirectory = localDirectory
-        copy.customName = customName; copy.automaticName = automaticName
+        copy.tabName = tabName
         copy.tabAppearance.colorOverride = tabAppearance.colorOverride
         copy.terminal.font = terminal.font
         return copy
@@ -130,7 +130,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
          colors: TerminalColorSettings = .shared) throws {
-        self.profile = profile; configuration = try profile.configuration(); automaticName = profile.name
+        let configuration = try profile.configuration()
+        self.profile = profile; self.configuration = configuration
+        tabName = SessionTabTitle(name: profile.name, target: .init(configuration: configuration))
         endpointLabel = configuration.endpointLabel
         self.helperExecutable = helperExecutable ?? Bundle.main.executableURL!.path
         environmentOverride = environment
@@ -237,13 +239,25 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func start() {
         guard !isRunning, !isClosing, state != .closed else { return }; startRemote()
     }
+    /// Reuse only a local tab. Validate before replacing any retry/authentication metadata.
+    @discardableResult
+    func connect(to profile: ConnectionProfile, startImmediately: Bool = true) throws -> Bool {
+        guard state == .local || state == .localFailed else { return false }
+        let configuration = try profile.configuration()
+        self.profile = profile; self.configuration = configuration; lastManualInvocation = nil
+        tabAppearance.connectionColor = profile.tabColorRGB
+        terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
+        if startImmediately { reconnect() }
+        else { onChanged?() }
+        return true
+    }
     func startLocalShell() {
         guard remoteProcess == nil, localProcess == nil, stopIntent != .close else { return }
+        endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
         do {
             let control = try prepareBridge()
             let env = try control.shellEnvironment(environment())
             let child = makeProcess(); localProcess = child
-            endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())"); automaticName = L10n.text("ssh_session.local_shell")
             transition(.local, L10n.text("ssh_session.local_shell"), newTarget: true)
             feed(Array(L10n.text("ssh_session.r_n_switched_to_local_shell_r_n").utf8))
             child.child.startProcess(executable: "/bin/zsh", args: ["-il"], environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: localDirectory)
@@ -265,7 +279,6 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 }
             }
             let child = makeProcess(); remoteProcess = child
-            automaticName = lastManualInvocation?.endpoint ?? profile.name
             endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
             transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             configureTransfer(); transferState = TransferPresentation(); destination = nil
@@ -300,6 +313,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard xs_process_matches_executable(pid, helperExecutable) == 1 else { bridge?.finish(client, exitCode: 1); return }
         if request.kind == "connected", request.ticket == inputGeneration, state == .connecting,
            let remote = remoteProcess, xs_process_descends_from(pid, remote.child.shellPid) == 1 {
+            let target: SessionTabTitle.Target?
+            if let invocation = lastManualInvocation { target = .init(invocation: invocation) }
+            else { target = .init(configuration: configuration) }
+            tabName.connected(name: lastManualInvocation?.endpoint ?? profile.name, target: target)
             transition(.connected, L10n.text("ssh_session.ssh_connected_see_the_terminal_for_the_current_target"))
             bridge?.finish(client, exitCode: 0); return
         }
@@ -354,7 +371,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func returnToLocal(exitCode: Int32) {
         stopIntent = .returnLocal
         if localProcess != nil {
-            automaticName = L10n.text("ssh_session.local_shell"); endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
+            endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
             transition(.local, L10n.text("ssh_session.local_shell"), newTarget: true)
             if let client = bridgeClient { bridgeClient = nil; bridge?.finish(client, exitCode: exitCode) }
         } else { startLocalShell() }
@@ -580,11 +597,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard canAcceptInput else { return }; enqueue(Array(data))
     }
     func setTerminalTitle(source: TerminalView, title: String) {
-        let visible = String(String.UnicodeScalarView(title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let clean = visible.isEmpty ? "" : WorkspaceMenuRules.displayTitle(visible)
-        guard clean != terminalTitle else { return }
-        terminalTitle = clean; onChanged?()
+        guard state == .connected, tabName.updateTerminalTitle(title) else { return }
+        onChanged?()
     }
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}

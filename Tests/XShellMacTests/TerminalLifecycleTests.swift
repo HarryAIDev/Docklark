@@ -6,7 +6,7 @@ import SessionCore
 @testable import XShellMac
 
 @MainActor
-private final class TerminalFixture {
+final class TerminalFixture {
     let directory: URL
     let session: SSHSession
     let window: DocklarkWindow

@@ -81,6 +81,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
         do {
+            if insertionIndex == nil, let current = selected,
+               try current.connect(to: profile, startImmediately: startImmediately && allowsConnections) {
+                if startImmediately && allowsConnections { recents.record(profile, catalog: store.value) }
+                refreshAll(); focusSelected(); searchController?.workspaceChanged(); onSessionChanged?()
+                return
+            }
             let next = try SSHSession(profile: profile, colors: colorSettings)
             let homeID = insertionIndex == nil ? selectedTabID.flatMap { storage[$0]?.home?.id } : nil
             if let homeID {
@@ -257,7 +263,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func reconnect(_ id: UUID) {
         guard let session = storage[id]?.session, !session.isClosing, allowsConnections else { return }
         if session.isRunning {
-            guard confirm(L10n.text("session_window_controller.reconnect", "\(session.displayName)"), L10n.text("session_window_controller.the_current_terminal_process_will_end_and_this_tab"), accept: L10n.text("common.reconnect")) else { return }
+            guard confirm(L10n.text("session_window_controller.reconnect", session.reconnectTargetLabel), L10n.text("session_window_controller.the_current_terminal_process_will_end_and_this_tab"), accept: L10n.text("common.reconnect")) else { return }
         }
         session.reconnect(); refreshAll()
     }

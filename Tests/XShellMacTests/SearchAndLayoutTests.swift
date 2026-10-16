@@ -161,7 +161,7 @@ final class SearchAndLayoutTests: XCTestCase {
         workspace.window?.appearance = NSAppearance(named: .aqua); try await settle()
         try capture(workspace.window, name: "search-highlights-light.png")
     }
-    func testSplitNestedMergeAndGreenSelectionForEachPane() async throws {
+    func testSplitNestedMergeKeepsIdleIndicatorsForEachPane() async throws {
         let workspace = try makeWorkspace()
         try setLayoutCanvas(workspace)
         let a = add("开发服务器", to: workspace, text: "OFFLINE DEMO · 开发环境\r\n$ pwd\r\n/home/dev\r\n"),
@@ -180,7 +180,8 @@ final class SearchAndLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(pane.view.bounds.width, CGFloat(WorkspaceSplitSizing.minimumWidth))
             XCTAssertGreaterThanOrEqual(pane.view.bounds.height, CGFloat(WorkspaceSplitSizing.minimumHeight))
             let button = try XCTUnwrap(pane.tabButtons.first { $0.sessionID == pane.state?.selected })
-            XCTAssertEqual(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemGreen)
+            XCTAssertTrue(button.attributedTitle.string.hasPrefix("○ "))
+            XCTAssertEqual(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
             XCTAssertNotNil(pane.selected?.terminal.window)
         }
         try capture(workspace.window, name: "nested-splits.png")

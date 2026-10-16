@@ -134,11 +134,11 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(first.tabBar.isHidden); XCTAssertEqual(one.commandController.preferredHeight, 72)
         XCTAssertEqual(first.terminalContainer.frame.height, before, accuracy: 2)
     }
-    func testTabDisplayPersistenceTitleSanitizationAndAccentAfterMove() async throws {
+    func testTabDisplayPersistenceIgnoresUnauthenticatedTitleAndAccentAfterMove() async throws {
         let one = try fixture(), a = try open(one), b = try open(one)
         a.setTerminalTitle(source: a.terminal, title: "\u{1B}远端标题\n")
         one.viewPreferences.setShown(.terminalTitle, true)
-        XCTAssertEqual(a.tabTitle(showTerminalTitle: true), "远端标题")
+        XCTAssertEqual(a.tabTitle(showTerminalTitle: true), a.profile.name)
         a.displayName = "人工名称"; XCTAssertEqual(a.tabTitle(showTerminalTitle: true), "人工名称")
         one.setTabColor(0xE57373, for: a.id); one.select(a.id)
         try await settle(one)
