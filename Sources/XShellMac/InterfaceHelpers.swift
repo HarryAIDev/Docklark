@@ -91,6 +91,14 @@ final class HorizontalBar: NSScrollView {
     let row: NSStackView
     var contextMenuProvider: (() -> NSMenu)?
     var scrollsVerticallyToHorizontally = false
+    var coordinatesButtonHover = false {
+        didSet {
+            updateHoverObservation()
+            if coordinatesButtonHover { reconcileButtonHover() } else { clearButtonHover() }
+        }
+    }
+    // Tests supply a stationary pointer without moving the user's real mouse.
+    var hoverLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }
     private let overlayScrolling: Bool
     // AppKit reapplies device-specific styles after attachment or input changes.
     // Compact tabs opt out so a legacy scroller cannot take their content height.
@@ -118,8 +126,55 @@ final class HorizontalBar: NSScrollView {
         row.widthAnchor.constraint(greaterThanOrEqualTo: contentView.widthAnchor).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    deinit { NotificationCenter.default.removeObserver(self) }
+    private var hoverButtons: [WorkspaceHoverButton] { row.arrangedSubviews.compactMap { $0 as? WorkspaceHoverButton } }
+    private func clearButtonHover() {
+        for button in hoverButtons { button.hoverFeedback.setHovered(false, animated: false) }
+    }
+    private func updateHoverObservation() {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+        guard coordinatesButtonHover, window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        contentView.postsBoundsChangedNotifications = true
+        contentView.postsFrameChangedNotifications = true; row.postsFrameChangedNotifications = true
+        center.addObserver(self, selector: #selector(hoverGeometryChanged), name: NSView.boundsDidChangeNotification, object: contentView)
+        for view in [contentView, row] {
+            center.addObserver(self, selector: #selector(hoverGeometryChanged), name: NSView.frameDidChangeNotification, object: view)
+        }
+    }
+    @objc private func hoverGeometryChanged(_ notification: Notification) { reconcileButtonHover() }
+    func reconcileButtonHover(animated: Bool = false) {
+        guard coordinatesButtonHover, let window, !isHiddenOrHasHiddenAncestor, let root = window.contentView else {
+            if coordinatesButtonHover { clearButtonHover() }; return
+        }
+        let location = hoverLocation(window)
+        let rootPoint = root.superview?.convert(location, from: nil) ?? location
+        var hit = root.hitTest(rootPoint)
+        var hovered: WorkspaceHoverButton?
+        while let current = hit {
+            if let button = current as? WorkspaceHoverButton, button.isDescendant(of: row),
+               button.isEnabled, button.hoverFeedback.enabled, !button.isHiddenOrHasHiddenAncestor,
+               button.visibleRect.contains(button.convert(location, from: nil)) {
+                hovered = button; break
+            }
+            hit = current.superview
+        }
+        // Clear old owners immediately; fading them out leaves a trail during scrolling.
+        for button in hoverButtons where button !== hovered { button.hoverFeedback.setHovered(false, animated: false) }
+        hovered?.hoverFeedback.setHovered(true, animated: animated)
+    }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if coordinatesButtonHover { clearButtonHover() }
+        NotificationCenter.default.removeObserver(self)
+        super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateHoverObservation(); reconcileButtonHover() }
+    override func viewDidHide() { super.viewDidHide(); updateHoverObservation(); if coordinatesButtonHover { clearButtonHover() } }
+    override func viewDidUnhide() { super.viewDidUnhide(); updateHoverObservation(); reconcileButtonHover() }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override func scrollWheel(with event: NSEvent) {
+        defer { reconcileButtonHover() }
         guard scrollsVerticallyToHorizontally, abs(event.scrollingDeltaX) < abs(event.scrollingDeltaY) else {
             super.scrollWheel(with: event); return
         }
@@ -130,8 +185,10 @@ final class HorizontalBar: NSScrollView {
         let limit = max(0, row.bounds.width - contentView.bounds.width)
         let x = min(limit, max(0, contentView.bounds.minX + delta))
         contentView.scroll(to: NSPoint(x: x, y: 0)); reflectScrolledClipView(contentView)
+        reconcileButtonHover()
     }
     func replace(_ views: [NSView]) {
+        if coordinatesButtonHover { clearButtonHover() }
         for view in row.arrangedSubviews { row.removeArrangedSubview(view); view.removeFromSuperview() }
         for view in views {
             view.setContentHuggingPriority(.required, for: .horizontal)
@@ -148,7 +205,11 @@ final class HorizontalBar: NSScrollView {
         row.addArrangedSubview(spacer)
         needsLayout = true
     }
-    override func layout() { super.layout(); if scrollsVerticallyToHorizontally { scrollHorizontally(by: 0) } }
+    override func layout() {
+        super.layout()
+        if scrollsVerticallyToHorizontally { scrollHorizontally(by: 0) }
+        reconcileButtonHover()
+    }
 }
 @MainActor
 final class FileDropView: NSView {

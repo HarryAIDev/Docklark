@@ -210,6 +210,67 @@ final class TerminalLifecycleTests: XCTestCase {
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
     }
+    func testAcceleratedArrowsEditLongLinesInRealZshAndVim() async throws {
+        let f = try fixture(); try await f.local()
+        func hold(_ scalar: Int, code: UInt16, repeats: [TimeInterval]) {
+            let text = String(UnicodeScalar(scalar)!)
+            for (index, time) in ([0] + repeats).enumerated() {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                    timestamp: time, windowNumber: f.window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: index > 0, keyCode: code)!
+                XCTAssertTrue(f.window.routeShortcut(event, isKeyWindow: true))
+            }
+            let release = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [.numericPad, .function],
+                timestamp: (repeats.last ?? 0) + 0.01, windowNumber: f.window.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+            XCTAssertTrue(f.window.routeKeyRelease(release, isKeyWindow: true))
+        }
+        func capture(_ name: String) async throws {
+            guard let path = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"] else { return }
+            let directory = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            f.session.terminal.suspendsRenderingWhenNotVisible = false
+            f.window.makeKeyAndOrderFront(nil); f.window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(180))
+            f.session.terminal.frameTick()
+            f.session.terminal.drawMetalFrameNow()
+            f.window.contentView?.displayIfNeeded()
+            let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-l", String(f.window.windowNumber), directory.appendingPathComponent(name + ".png").path]
+            try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
+        }
+        f.type("bindkey -e\r")
+        // Wait until ZLE has re-entered raw input before sending a line longer than MAX_CANON.
+        try await f.wait { f.output.components(separatedBy: "DOCKLARK_READY>").count >= 3 }
+        let payload = String(repeating: "0123456789", count: 160)
+        let prefix = "print -r -- '", shellFile = f.directory.appendingPathComponent("draft.txt")
+        f.type(prefix + payload + "'")
+        try await f.wait { f.output.contains("01234567890123456789") }
+        f.type("\u{01}")
+        hold(NSRightArrowFunctionKey, code: 124, repeats: [2, 3, 5, 20, 30, 50]) // 111 columns in total.
+        f.type("MARK")
+        try await capture("arrow-long-line-zsh")
+        f.type("\u{05} > \(SessionBridge.shellQuote(shellFile.path))\r")
+        let offset = 111 - prefix.count
+        let expected = String(payload.prefix(offset)) + "MARK" + String(payload.dropFirst(offset)) + "\n"
+        try await f.wait { (try? String(contentsOf: shellFile, encoding: .utf8)) == expected }
+        for insert in [false, true] {
+            let file = f.directory.appendingPathComponent("arrow-vim-\(insert).txt")
+            try (payload + "\n").write(to: file, atomically: true, encoding: .utf8)
+            f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
+            try await f.wait { f.session.terminal.withTerminal { $0.applicationCursor } }
+            try await Task.sleep(for: .milliseconds(120))
+            if insert { f.type("i") }
+            hold(NSRightArrowFunctionKey, code: 124, repeats: [2, 3, 5]) // 11 columns.
+            hold(NSLeftArrowFunctionKey, code: 123, repeats: [2]) // Back 3 columns.
+            f.type((insert ? "" : "i") + "MARK")
+            try await capture("arrow-long-line-vim-\(insert ? "insert" : "normal")")
+            f.type("\u{1b}:wq\r")
+            let edited = String(payload.prefix(8)) + "MARK" + String(payload.dropFirst(8)) + "\n"
+            try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == edited }
+            try await f.wait { !f.session.terminal.withTerminal { $0.applicationCursor } }
+        }
+    }
     func testRealVimInsertViaApplicationRoutingInLocalAndLoopbackSSH() async throws {
         for remote in [false, true] {
             let f = try fixture(); try await f.local()

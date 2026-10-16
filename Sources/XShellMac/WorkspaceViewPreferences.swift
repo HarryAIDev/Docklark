@@ -79,24 +79,44 @@ final class ButtonHoverFeedback {
         guard let view else { return }
         if let tracking { view.removeTrackingArea(tracking) }
         tracking = nil
-        guard enabled else { return }
+        guard enabled else { setHovered(false, animated: false); return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: view)
         view.addTrackingArea(area); tracking = area
+        coordinatingBar?.reconcileButtonHover()
     }
-    func setHovered(_ value: Bool) { isHovered = value; refresh() }
-    func refresh() {
+    private var coordinatingBar: HorizontalBar? {
+        var parent = view?.superview
+        while let current = parent {
+            if let bar = current as? HorizontalBar, bar.coordinatesButtonHover { return bar }
+            parent = current.superview
+        }
+        return nil
+    }
+    func pointerChanged(inside: Bool) {
+        if let bar = coordinatingBar { bar.reconcileButtonHover(animated: true) }
+        else { setHovered(inside) }
+    }
+    func setHovered(_ value: Bool, animated: Bool = true) {
+        guard isHovered != value || !animated else { return }
+        isHovered = value; refresh(animated: animated)
+    }
+    func refresh(animated: Bool = true) {
         guard let view else { return }
         let active = enabled && isHovered && (view as? NSControl)?.isEnabled != false
         guard active || hasAppliedStyle else { return }
         if active { view.wantsLayer = true; view.layer?.cornerRadius = 5; hasAppliedStyle = true }
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             let color = active ? NSColor.labelColor.withAlphaComponent(0.13).cgColor : NSColor.clear.cgColor
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let old = view.layer?.backgroundColor {
+            let old = view.layer?.presentation()?.backgroundColor ?? view.layer?.backgroundColor
+            view.layer?.removeAnimation(forKey: "Docklark.Hover")
+            if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let old {
                 let animation = CABasicAnimation(keyPath: "backgroundColor")
                 animation.fromValue = old; animation.toValue = color; animation.duration = 0.12
                 view.layer?.add(animation, forKey: "Docklark.Hover")
             }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
             view.layer?.backgroundColor = color
+            CATransaction.commit()
         }
     }
 }
@@ -106,8 +126,8 @@ class WorkspaceHoverPopUpButton: NSPopUpButton {
     lazy var hoverFeedback = ButtonHoverFeedback(self)
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
     override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
-    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
-    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
 }
 
@@ -117,8 +137,8 @@ class WorkspaceHoverButton: NSButton {
     lazy var hoverFeedback = ButtonHoverFeedback(self)
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
     override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
-    override func mouseEntered(with event: NSEvent) { hoverFeedback.setHovered(true) }
-    override func mouseExited(with event: NSEvent) { hoverFeedback.setHovered(false) }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override func mouseDown(with event: NSEvent) {

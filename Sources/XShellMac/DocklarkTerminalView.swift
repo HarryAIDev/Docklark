@@ -212,25 +212,37 @@ final class DocklarkTerminalView: TerminalView {
 /// NSWindow instead of patching/swizzling the dependency or installing global key hooks.
 @MainActor
 final class DocklarkWindow: NSWindow {
+    private let arrowKeys = TerminalArrowKeyRouting()
     private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
     private var navigationPresses: [UInt16: TerminalInterruptPress] = [:]
     func hasInterruptPress(_ keyCode: UInt16) -> Bool { interruptPresses[keyCode] != nil }
     func hasNavigationPress(_ keyCode: UInt16) -> Bool { navigationPresses[keyCode] != nil }
+    func hasArrowPress(_ keyCode: UInt16) -> Bool { arrowKeys.owns(keyCode) }
+    func cancelArrowKeys(for terminal: DocklarkTerminalView? = nil) { arrowKeys.invalidate(for: terminal) }
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let previous = firstResponder
         let changed = super.makeFirstResponder(responder)
-        if changed, previous !== firstResponder { (previous as? DocklarkTerminalView)?.cancelMouseGestures() }
+        if changed, previous !== firstResponder {
+            (previous as? DocklarkTerminalView)?.cancelMouseGestures()
+            arrowKeys.invalidate()
+        }
         return changed
     }
     override func resignKey() {
+        arrowKeys.invalidate()
         (firstResponder as? DocklarkTerminalView)?.cancelMouseGestures()
         interruptPresses.removeAll()
         for (code, press) in navigationPresses { press.terminal?.navigationKeyPresses.removeValue(forKey: code) }
         navigationPresses.removeAll()
         super.resignKey()
     }
+    override func close() {
+        arrowKeys.invalidate()
+        super.close()
+    }
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged { arrowKeys.resetAcceleration() }
         if event.type == .keyDown, routeShortcut(event, isKeyWindow: isKeyWindow) { return }
         if event.type == .keyUp, routeKeyRelease(event, isKeyWindow: isKeyWindow) { return }
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
@@ -252,6 +264,7 @@ final class DocklarkWindow: NSWindow {
     }
     func routeKeyRelease(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
         guard event.type == .keyUp else { return false }
+        if arrowKeys.keyUp(event, in: self, isKeyWindow: isKeyWindow) { return true }
         if let press = navigationPresses.removeValue(forKey: event.keyCode) {
             if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
                let terminal = press.terminal, terminal.window === self,
@@ -277,6 +290,7 @@ final class DocklarkWindow: NSWindow {
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
     /// routing branches testable without requesting focus from a headless CI WindowServer.
     func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
+        if arrowKeys.keyDown(event, in: self, isKeyWindow: isKeyWindow) { return true }
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil else { return false }
         let controlC = TerminalInterruptRouting.isControlC(event)
         let commandC = TerminalInterruptRouting.isCommandC(event)

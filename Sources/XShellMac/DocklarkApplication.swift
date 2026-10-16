@@ -11,12 +11,12 @@ final class DocklarkApplication: NSApplication {
     }
 
     /// AppKit can swallow keyUp while Command is held. Deliver only releases
-    /// whose press was already owned by our terminal interrupt route.
+    /// whose press was already owned by our terminal interrupt or arrow route.
     @discardableResult
     static func routeTerminalInterruptRelease(_ event: NSEvent, window: DocklarkWindow?, isKeyWindow: Bool) -> Bool {
         guard event.type == .keyUp, let window, isKeyWindow,
               event.window == nil || event.window === window,
-              window.hasInterruptPress(event.keyCode) else { return false }
+              window.hasInterruptPress(event.keyCode) || window.hasArrowPress(event.keyCode) else { return false }
         return window.routeKeyRelease(event, isKeyWindow: isKeyWindow)
     }
 

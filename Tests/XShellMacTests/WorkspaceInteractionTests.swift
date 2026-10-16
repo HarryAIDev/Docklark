@@ -172,6 +172,70 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertNotEqual(copy.id, command.id); XCTAssertEqual(copy.text, command.text); XCTAssertEqual(copy.mode, command.mode)
         XCTAssertEqual(controller.makeCommandMenu(nil).items.count, 2)
     }
+    func testQuickCommandScrollReconcilesStationaryPointerAndClearsHoverAnimations() async throws {
+        let workspace = try fixture(), session = try open(workspace)
+        for index in 0..<35 {
+            XCTAssertTrue(workspace.store.upsert(QuickCommand(name: String(format: "命令 %02d", index), text: "echo \(index)")))
+        }
+        workspace.window?.setContentSize(NSSize(width: 850, height: 600)); try await settle(workspace)
+        workspace.focusSelected()
+        let bar = try XCTUnwrap(descendants(workspace.commandController.view).compactMap { $0 as? HorizontalBar }.first)
+        let buttons = bar.row.arrangedSubviews.compactMap { $0 as? WorkspaceHoverButton }
+        let first = try XCTUnwrap(buttons.first)
+        let point = first.convert(NSPoint(x: first.bounds.midX, y: first.bounds.midY), to: nil)
+        bar.hoverLocation = { _ in point }
+        first.mouseEntered(with: NSEvent())
+        XCTAssertTrue(first.hoverFeedback.isHovered)
+        for index in 1...10 {
+            let origin = buttons[index].frame.minX - first.frame.minX
+            // Direct clip movement exercises the notification used by native momentum/scroller updates.
+            bar.contentView.setBoundsOrigin(NSPoint(x: origin, y: 0))
+            XCTAssertTrue(buttons[index].hoverFeedback.isHovered, "button \(index)")
+            XCTAssertEqual(buttons.filter { $0.hoverFeedback.isHovered }.count, 1)
+            XCTAssertNil(first.layer?.animation(forKey: "Docklark.Hover"))
+            XCTAssertEqual(first.layer?.backgroundColor?.alpha ?? 0, 0)
+            // Delayed tracking events and tracking-area reconstruction must not revive old owners.
+            first.mouseEntered(with: NSEvent()); buttons[index].updateTrackingAreas()
+            XCTAssertTrue(buttons[index].hoverFeedback.isHovered)
+            XCTAssertEqual(buttons.filter { $0.hoverFeedback.isHovered }.count, 1)
+        }
+        XCTAssertTrue(workspace.window?.firstResponder === session.terminal)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            workspace.window?.appearance = NSAppearance(named: theme)
+            bar.reconcileButtonHover()
+            try captureFixture(workspace, name: "quick-command-scroll-\(theme == .aqua ? "light" : "dark")")
+        }
+        bar.hoverLocation = { _ in NSPoint(x: -100, y: -100) }
+        buttons[10].mouseExited(with: NSEvent())
+        XCTAssertFalse(buttons.contains { $0.hoverFeedback.isHovered })
+    }
+
+    func testQuickCommandHoverRespectsOcclusionReplacementHidingAndRemoval() async throws {
+        let workspace = try fixture(); _ = try open(workspace)
+        XCTAssertTrue(workspace.store.upsert(QuickCommand(name: "悬停测试", text: "echo hover")))
+        try await settle(workspace)
+        let controller = workspace.commandController
+        let bar = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? HorizontalBar }.first)
+        let old = try XCTUnwrap(bar.row.arrangedSubviews.first as? WorkspaceHoverButton)
+        let point = old.convert(NSPoint(x: old.bounds.midX, y: old.bounds.midY), to: nil)
+        bar.hoverLocation = { _ in point }; bar.reconcileButtonHover()
+        XCTAssertTrue(old.hoverFeedback.isHovered)
+        let root = try XCTUnwrap(workspace.window?.contentView)
+        let cover = NSView(frame: root.convert(old.bounds, from: old)); root.addSubview(cover)
+        bar.reconcileButtonHover(); XCTAssertFalse(old.hoverFeedback.isHovered)
+        cover.removeFromSuperview(); bar.reconcileButtonHover(); XCTAssertTrue(old.hoverFeedback.isHovered)
+        controller.reloadCatalog(); try await settle(workspace)
+        XCTAssertFalse(old.hoverFeedback.isHovered); XCTAssertEqual(old.layer?.backgroundColor?.alpha ?? 0, 0)
+        let replacement = try XCTUnwrap(bar.row.arrangedSubviews.first as? WorkspaceHoverButton)
+        XCTAssertTrue(replacement.hoverFeedback.isHovered)
+        controller.view.isHidden = true
+        XCTAssertFalse(replacement.hoverFeedback.isHovered)
+        controller.view.isHidden = false; try await settle(workspace)
+        XCTAssertTrue(replacement.hoverFeedback.isHovered)
+        bar.removeFromSuperview()
+        XCTAssertFalse(replacement.hoverFeedback.isHovered)
+        XCTAssertNil(replacement.layer?.animation(forKey: "Docklark.Hover"))
+    }
     func testSortAndArrangeRetainSessionsAndActiveSelection() async throws {
         let workspace = try fixture(), a = try open(workspace, name: "主机 10", host: "b.invalid")
         let b = try open(workspace, name: "主机 2", host: "a.invalid"), c = try open(workspace, name: "主机 2", host: "a.invalid")

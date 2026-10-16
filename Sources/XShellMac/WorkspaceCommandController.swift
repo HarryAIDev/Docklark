@@ -62,6 +62,7 @@ final class WorkspaceCommandController: NSObject {
         manage.hoverFeedback.enabled = true
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
         quickBar.scrollsVerticallyToHorizontally = true
+        quickBar.coordinatesButtonHover = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
         let tools = NSStackView(views: [groups, quickBar, manage])
         toolsRow = tools

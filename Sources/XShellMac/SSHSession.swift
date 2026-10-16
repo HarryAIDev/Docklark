@@ -193,6 +193,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
         if newTarget {
+            (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
             inputGeneration = UUID(); clearWriter()
             // Cancel a partial escape and leave a dead application's alternate
             // screen/key modes, preserving the primary buffer and scrollback.
