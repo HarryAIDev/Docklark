@@ -39,7 +39,8 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         self.workspace = workspace
         super.init(nibName: nil, bundle: nil)
         view = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
-        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
         scroll.documentView = document; pin(scroll, to: view)
         document.onLayout = { [weak self] in self?.layoutContents() }
         titleLabel.font = .systemFont(ofSize: 23, weight: .semibold); titleLabel.textColor = .secondaryLabelColor
@@ -81,7 +82,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         emptyLabel.isHidden = !tiles.isEmpty; updateSuggestions(); layoutContents()
     }
     private func layoutContents() {
-        let width = scroll.contentSize.width
+        let width = max(272, scroll.contentSize.width)
         guard width > 0 else { return }
         let contentWidth = min(650, max(240, width - 56))
         let left = max(16, (width - contentWidth) / 2)
@@ -101,7 +102,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         }
         emptyLabel.frame = NSRect(x: left, y: top + 126, width: contentWidth, height: 24)
     }
-    func focus() { view.window?.makeFirstResponder(addressField) }
+    func focus() { view.window?.makeFirstResponder(addressField); addressField.scrollToVisible(addressField.bounds) }
     func controlTextDidChange(_ obj: Notification) { updateSuggestions() }
     private func suggestionTitle(_ profile: ConnectionProfile) -> String { "\(profile.name)  ·  \(profile.username)@\(profile.host):\(profile.port)" }
     private func matches(_ profile: ConnectionProfile, text: String) -> Bool {

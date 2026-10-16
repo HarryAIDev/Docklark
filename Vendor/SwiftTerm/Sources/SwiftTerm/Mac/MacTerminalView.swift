@@ -1528,7 +1528,13 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let size = withTerminal { terminal in
             (cols: terminal.cols, rows: terminal.rows)
         }
-        return NSRect (x: 0, y: 0, width: cellDimension.width * CGFloat(size.cols) + reservedScrollerWidth, height: cellDimension.height * CGFloat(size.rows))
+        return getOptimalFrameSize(cols: size.cols, rows: size.rows)
+    }
+
+    /// Computes a grid's frame without resizing the terminal or changing its buffers.
+    public func getOptimalFrameSize(cols: Int, rows: Int) -> NSRect {
+        NSRect(x: 0, y: 0, width: cellDimension.width * CGFloat(max(1, cols)) + reservedScrollerWidth,
+               height: cellDimension.height * CGFloat(max(1, rows)))
     }
 
     func getEffectiveWidth (size: CGSize) -> CGFloat

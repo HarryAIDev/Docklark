@@ -24,6 +24,14 @@ final class ResourceMonitorBar: NSView {
     let preferences: ResourceMonitorPreferences
     var onPreferencesChanged: (() -> Void)?
     var onRefresh: (() -> Void)?
+    var onContentWidthChanged: (() -> Void)?
+    var scrollsAllMetrics = false
+    var scrollingContentWidth: CGFloat {
+        let fields = [stateField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField]
+        return ceil(38 + min(320, max(56, connectionField.intrinsicContentSize.width)) +
+            fields.reduce(0) { $0 + $1.intrinsicContentSize.width } + CGFloat(fields.count + 2) * 8 +
+            detailsButton.intrinsicContentSize.width + settingsButton.intrinsicContentSize.width)
+    }
     private var lastPresentation = ResourceMonitorPresentation()
     private var endpoint: String?
     private var connectionMinimum: NSLayoutConstraint!
@@ -96,6 +104,13 @@ final class ResourceMonitorBar: NSView {
     private func updateVisibleMetrics() {
         guard bounds.width > 0 else { return }
         let optional = [uptimeField, loadField, swapField, connectionStateField, memoryField, cpuField]
+        if scrollsAllMetrics {
+            metrics.spacing = 8
+            connectionMinimum.constant = min(320, max(56, connectionField.intrinsicContentSize.width))
+            connectionMaximum.constant = 320
+            for field in optional { field.isHidden = false }
+            return
+        }
         let spacing: CGFloat = bounds.width < 420 ? 4 : 8
         metrics.spacing = spacing
         let minimum: CGFloat = bounds.width < 420 ? 32 : 56
@@ -123,6 +138,7 @@ final class ResourceMonitorBar: NSView {
         if settingsButton.title != title { settingsButton.title = title }
     }
     func updateConnection(endpoint: String?, status: String, state: TerminalSessionState, dimensions: String?) {
+        defer { onContentWidthChanged?() }
         self.endpoint = endpoint; connectionStatus = status; self.dimensions = dimensions; connectionState = state
         connectionField.stringValue = endpoint ?? L10n.text("common.not_connected")
         connectionStateField.stringValue = state == .connected ? L10n.text("resource_monitor_bar.connected") : String(status.split(separator: "；").first ?? "").prefix(16).description
@@ -179,6 +195,7 @@ final class ResourceMonitorBar: NSView {
         update(lastPresentation, endpoint: endpoint); onPreferencesChanged?()
     }
     func update(_ presentation: ResourceMonitorPresentation, endpoint: String?) {
+        defer { onContentWidthChanged?() }
         lastPresentation = presentation; self.endpoint = endpoint
         defer { updateDetails() }
         updateSettingsTitle()

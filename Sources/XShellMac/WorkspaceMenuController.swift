@@ -197,7 +197,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let workspace = workspace(for: binding.scope)
         let session = workspace?.selected
         switch command {
-        case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .openLogs, .exportLogs, .about, .opacity, .bringAllToFront:
+        case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .openLogs, .exportLogs, .about, .opacity, .bringAllToFront, .terminalHistory:
             return true
         case .closeTab:
             item.title = workspace == nil ? L10n.text("common.close_window") : binding.command.title
@@ -273,6 +273,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .reportIssue: NSWorkspace.shared.open(URL(string: "https://github.com/13361663234/xshell_for_mac/issues")!)
         case .configurationFolder: NSWorkspace.shared.activateFileViewerSelecting([store.file.url])
         case .opacity: WindowOpacitySettings.shared.showSettings()
+        case .terminalHistory: TerminalHistorySettings.shared.showSettings()
         case .newConnection: workspace?.createConnection()
         case .newTab:
             if let workspace { workspace.addHomeTab() } else { newWindow() }

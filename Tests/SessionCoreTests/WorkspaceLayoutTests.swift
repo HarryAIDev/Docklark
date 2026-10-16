@@ -2,6 +2,20 @@ import XCTest
 @testable import SessionCore
 
 final class WorkspaceLayoutTests: XCTestCase {
+    func testDynamicPaneMinimumsDriveNestedSizesAndArrangementEligibility() {
+        var layout = WorkspaceLayout(); let pane = layout.activePane, a = UUID(), b = UUID()
+        layout.insert(a, in: pane); layout.insert(b, in: pane)
+        XCTAssertTrue(layout.move(b, to: pane, edge: .right))
+        let other = layout.activePane
+        let minimums: [UUID: (width: Double, height: Double)] = [pane: (130, 105), other: (180, 125)]
+        let minimum = layout.root.minimumSize(paneMinimums: minimums)
+        XCTAssertEqual(minimum.width, 311); XCTAssertEqual(minimum.height, 125)
+        XCTAssertFalse(layout.arrange(.columns, width: 310, height: 125, paneMinimums: minimums))
+        XCTAssertTrue(layout.arrange(.columns, width: 311, height: 125, paneMinimums: minimums))
+        XCTAssertTrue(layout.arrange(.grid, width: 180, height: 231, paneMinimums: minimums))
+        XCTAssertEqual(layout.root.minimumSize(paneMinimums: minimums).height, 231)
+        XCTAssertEqual(Set(layout.tabs), Set([a, b]))
+    }
     func testReorderingPreservesSelectionAndRejectsDuplicates() {
         var layout = WorkspaceLayout(); let pane = layout.activePane
         let ids = (0..<4).map { _ in UUID() }

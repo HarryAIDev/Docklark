@@ -38,6 +38,7 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
              .command(.splitRight), .command(.splitBottom), .command(.detachTab), .submenu(.tabArrangement)]
         case .window:
             [.command(.newWindow), .command(.closeWindow), .separator,
+             .command(.terminalHistory), .separator,
              .command(.minimize), .command(.zoom), .command(.bringAllToFront), .submenu(.workspaces)]
         case .help:
             [.command(.help), .command(.website), .command(.reportIssue), .separator,
@@ -88,7 +89,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     case commands, configurationFolder
     case newTab, closeTab, renameTab, previousTab, nextTab, splitRight, splitBottom, detachTab
     case duplicateTab, lockTab, closeOtherTabs, closeRightTabs, closeGroup, closeAllTabs
-    case newWindow, closeWindow, minimize, zoom, bringAllToFront
+    case newWindow, closeWindow, minimize, zoom, bringAllToFront, terminalHistory
     case help, website, reportIssue, openLogs, exportLogs, about
 
     public var title: String {
@@ -132,6 +133,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .splitBottom: L10n.text("workspace_menu_definition.split_horizontally")
         case .detachTab: L10n.text("workspace_menu_definition.move_tab_to_new_window")
         case .newWindow: L10n.text("workspace_menu_definition.new_window")
+        case .terminalHistory: L10n.text("terminal_history.title")
         case .closeWindow: L10n.text("common.close_window")
         case .minimize: L10n.text("workspace_menu_definition.minimize")
         case .zoom: L10n.text("workspace_menu_definition.zoom")

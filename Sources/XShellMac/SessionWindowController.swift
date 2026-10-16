@@ -20,7 +20,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private(set) var searchController: TerminalSearchController?
     private(set) var closeAfterExit = false
     private var isClosed = false
-    private let favoriteBar = HorizontalBar()
+    private let favoriteBar = HorizontalBar(overlayScrolling: true)
+    private var updatingMinimumSize = false
     let layoutContainer = NSView()
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
@@ -48,7 +49,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = L10n.text("session_window_controller.docklark_ssh_workspace"); window.minSize = NSSize(width: 850, height: 500)
+        window.title = L10n.text("session_window_controller.docklark_ssh_workspace")
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
         window.contentViewController = contentController
@@ -135,6 +136,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let toolbar = commandToolbarHost
         toolbar.identifier = NSUserInterfaceItemIdentifier("Docklark.ToolbarHost")
         let composer = commandController.view
+        favoriteBar.scrollsVerticallyToHorizontally = true; favoriteBar.coordinatesButtonHover = true
         favoriteBar.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
         commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
         let stack = NSStackView(views: [favoriteBar, toolbar, layoutContainer, composer])
@@ -169,7 +171,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             case .split(let id, let horizontal, let ratio, let first, let second):
                 let split = WorkspaceSplitController(horizontal: horizontal, ratio: ratio,
                     first: build(first), second: build(second),
-                    firstMinimum: first.minimumSize, secondMinimum: second.minimumSize)
+                    firstMinimum: first.minimumSize(paneMinimums: paneMinimums), secondMinimum: second.minimumSize(paneMinimums: paneMinimums))
                 split.onRatioChanged = { [weak self] ratio in self?.layout.setRatio(ratio, for: id) }
                 return split
             }
@@ -241,6 +243,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus() }
     private func refreshStatus() {
+        updateMinimumSize()
         panes.values.forEach { $0.refreshStatus() }
         let s = selected
         commandToolbar?.refresh()
@@ -355,10 +358,36 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if hidesFocusedComposer { focusSelected() }
     }
     private func updateMinimumSize() {
+        guard !updatingMinimumSize else { return }
+        updatingMinimumSize = true; defer { updatingMinimumSize = false }
+        panes.values.forEach { $0.updateTerminalMinimum() }
         let chrome = (viewPreferences.isVisible(.favorites) ? 32.0 : 0) +
             (viewPreferences.isVisible(.toolbar) ? 34.0 : 0) + commandController.preferredHeight
-        let minimum = layout.root.minimumSize
-        window?.contentMinSize = NSSize(width: max(850, minimum.width), height: max(470, minimum.height + chrome))
+        let minimums = paneMinimums
+        let minimum = layout.root.minimumSize(paneMinimums: minimums)
+        let size = NSSize(width: ceil(minimum.width), height: ceil(minimum.height + chrome))
+        if let window, window.contentMinSize != size {
+            window.contentMinSize = size
+            if let current = window.contentView?.bounds.size, current.width < size.width || current.height < size.height {
+                window.setContentSize(NSSize(width: max(current.width, size.width), height: max(current.height, size.height)))
+            }
+        }
+        func update(_ node: WorkspaceNode, controller: NSViewController?) {
+            guard case .split(_, _, _, let first, let second) = node,
+                  let split = controller as? WorkspaceSplitController, split.splitViewItems.count == 2 else { return }
+            split.updateMinimums(first: first.minimumSize(paneMinimums: minimums), second: second.minimumSize(paneMinimums: minimums))
+            update(first, controller: split.splitViewItems[0].viewController)
+            update(second, controller: split.splitViewItems[1].viewController)
+        }
+        update(layout.root, controller: layoutController)
+    }
+    func minimumPaneSize(for tab: WorkspaceTabContent?) -> (width: Double, height: Double) {
+        let terminal = WorkspaceTerminalSizing.minimum(for: tab?.session?.terminal)
+        let rows = (viewPreferences.isVisible(.tabs) ? 30.0 : 0) + 3 + (viewPreferences.isVisible(.monitor) ? 38.0 : 0)
+        return (Double(terminal.width), Double(terminal.height) + rows)
+    }
+    var paneMinimums: [UUID: (width: Double, height: Double)] {
+        Dictionary(uniqueKeysWithValues: layout.panes.map { ($0.id, minimumPaneSize(for: $0.selected.flatMap { storage[$0] })) })
     }
     func focusComposer() {
         viewPreferences.setVisible(.composer, true); window?.makeFirstResponder(commandController.composer)
@@ -407,12 +436,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func canArrange(_ arrangement: WorkspaceArrangement) -> Bool {
         guard acceptsSessionMoves else { return false }
         var next = layout
-        return next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height)
+        return next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height, paneMinimums: paneMinimums)
     }
     func arrange(_ arrangement: WorkspaceArrangement) {
         guard acceptsSessionMoves else { return }
         var next = layout
-        guard next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height) else { return }
+        guard next.arrange(arrangement, width: layoutContainer.bounds.width, height: layoutContainer.bounds.height, paneMinimums: paneMinimums) else { return }
         applyMovedLayout(next); focusSelected()
     }
     func sortTabs(in paneID: UUID, byHost: Bool) {

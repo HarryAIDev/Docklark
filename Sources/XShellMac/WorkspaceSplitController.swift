@@ -8,8 +8,8 @@ final class WorkspaceSplitController: NSSplitViewController {
     private var positioning = false
     private var lastAvailable: CGFloat = 0
     private var dividerHandle: SplitDividerHandle?
-    private let firstMinimum: CGFloat
-    private let secondMinimum: CGFloat
+    private var firstMinimum: CGFloat
+    private var secondMinimum: CGFloat
     var onRatioChanged: ((Double) -> Void)?
 
     init(horizontal: Bool, ratio: Double, first: NSViewController, second: NSViewController,
@@ -27,6 +27,15 @@ final class WorkspaceSplitController: NSSplitViewController {
                                                name: NSSplitView.didResizeSubviewsNotification, object: splitView)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    func updateMinimums(first: (width: Double, height: Double), second: (width: Double, height: Double)) {
+        let a = CGFloat(splitView.isVertical ? first.width : first.height), b = CGFloat(splitView.isVertical ? second.width : second.height)
+        guard a != firstMinimum || b != secondMinimum else { return }
+        positioning = true
+        firstMinimum = a; secondMinimum = b
+        splitViewItems[0].minimumThickness = a; splitViewItems[1].minimumThickness = b
+        dividerHandle?.updateMinimums(first: a, second: b)
+        positioning = false; restoreRatioForSize()
+    }
     private var available: CGFloat { (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) - splitView.dividerThickness }
     private func installDividerHandle() {
         splitView.arrangesAllSubviews = false
@@ -96,8 +105,8 @@ final class WorkspaceSplitSurface: NSSplitView {
 @MainActor
 final class SplitDividerHandle: NSView {
     private weak var split: NSSplitView?
-    private let firstMinimum: CGFloat
-    private let secondMinimum: CGFloat
+    private var firstMinimum: CGFloat
+    private var secondMinimum: CGFloat
     private struct Drag {
         let original: CGFloat
         let start: NSPoint
@@ -111,6 +120,7 @@ final class SplitDividerHandle: NSView {
         setAccessibilityLabel(L10n.text("workspace_split_controller.adjust_split_ratio_double_click_to_balance_use_arrow")); setAccessibilityEnabled(true)
     }
     required init?(coder: NSCoder) { fatalError("Use init(split:)") }
+    func updateMinimums(first: CGFloat, second: CGFloat) { firstMinimum = first; secondMinimum = second }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: split?.isVertical == true ? .resizeLeftRight : .resizeUpDown) }

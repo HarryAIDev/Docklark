@@ -146,6 +146,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             self?.view.layer?.backgroundColor = color.cgColor; self?.onChanged?()
         }
         terminal.terminalDelegate = self
+        terminal.onHistoryChanged = { [weak self] in self?.onOutputChanged?() }
         terminal.notifyUpdateChanges = true
         terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
         terminal.canUpload = { [weak self] in self?.canUpload == true }

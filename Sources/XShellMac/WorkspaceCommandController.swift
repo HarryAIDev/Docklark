@@ -14,6 +14,8 @@ final class WorkspaceCommandController: NSObject {
     private let quickBar = HorizontalBar(height: 30, overlayScrolling: true)
     private var toolsRow: NSStackView!
     private var inputRow: NSStackView!
+    private(set) var toolsOverflow: HorizontalOverflowView!
+    private(set) var inputOverflow: HorizontalOverflowView!
     private var rootStack: NSStackView!
     private var heightConstraint: NSLayoutConstraint!
     let temporaryScopeButton = WorkspaceHoverButton(title: L10n.text("workspace.temporary_target"), target: nil, action: nil)
@@ -61,6 +63,8 @@ final class WorkspaceCommandController: NSObject {
         let manage = ActionButton(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() }
         manage.hoverFeedback.enabled = true
         quickBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        quickBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 108).isActive = true
+        manage.setContentCompressionResistancePriority(.required, for: .horizontal)
         quickBar.scrollsVerticallyToHorizontally = true
         quickBar.coordinatesButtonHover = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
@@ -85,8 +89,11 @@ final class WorkspaceCommandController: NSObject {
         let scroll = NSScrollView(); scroll.documentView = composer; scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
         scroll.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         sendButton.bezelStyle = .rounded; sendButton.target = self; sendButton.action = #selector(submit)
         sendButton.setContentHuggingPriority(.required, for: .horizontal)
+        sendButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        targetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         scopePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -98,10 +105,14 @@ final class WorkspaceCommandController: NSObject {
         input.identifier = NSUserInterfaceItemIdentifier("Docklark.ComposerInputRow")
         input.orientation = .horizontal; input.alignment = .centerY; input.distribution = .fill
         input.detachesHiddenViews = true; input.spacing = 6
-        let root = NSStackView(views: [tools, input]); root.orientation = .vertical; root.alignment = .leading
+        tools.setClippingResistancePriority(.required, for: .horizontal)
+        input.setClippingResistancePriority(.required, for: .horizontal)
+        toolsOverflow = HorizontalOverflowView(content: tools, height: 30)
+        inputOverflow = HorizontalOverflowView(content: input, height: 28)
+        let root = NSStackView(views: [toolsOverflow!, inputOverflow!]); root.orientation = .vertical; root.alignment = .leading
         rootStack = root; root.detachesHiddenViews = true
         root.spacing = 4; root.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        for row in [tools, input] { row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true }
+        for row in [toolsOverflow!, inputOverflow!] { row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true }
         pin(root, to: view)
         heightConstraint = view.heightAnchor.constraint(equalToConstant: 72); heightConstraint.isActive = true
         applyVisibility()
@@ -110,6 +121,7 @@ final class WorkspaceCommandController: NSObject {
         guard let preferences = workspace?.viewPreferences, toolsRow != nil else { return }
         toolsRow.isHidden = !preferences.isVisible(.quickCommands)
         inputRow.isHidden = !preferences.isVisible(.composer)
+        toolsOverflow.isHidden = toolsRow.isHidden; inputOverflow.isHidden = inputRow.isHidden
         view.isHidden = toolsRow.isHidden && inputRow.isHidden
         heightConstraint.constant = preferredHeight
         rootStack.spacing = toolsRow.isHidden || inputRow.isHidden ? 0 : 4

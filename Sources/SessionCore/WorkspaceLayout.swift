@@ -36,13 +36,15 @@ public indirect enum WorkspaceNode: Equatable, Sendable {
         }
     }
     public var minimumSize: (width: Double, height: Double) {
+        minimumSize(paneMinimums: [:])
+    }
+    public func minimumSize(paneMinimums: [UUID: (width: Double, height: Double)]) -> (width: Double, height: Double) {
         switch self {
-        case .pane: (WorkspaceSplitSizing.minimumWidth, WorkspaceSplitSizing.minimumHeight)
+        case .pane(let pane): return paneMinimums[pane.id] ?? (WorkspaceSplitSizing.minimumWidth, WorkspaceSplitSizing.minimumHeight)
         case .split(_, let horizontal, _, let first, let second):
-            horizontal ? (first.minimumSize.width + second.minimumSize.width + 1,
-                          max(first.minimumSize.height, second.minimumSize.height))
-                       : (max(first.minimumSize.width, second.minimumSize.width),
-                          first.minimumSize.height + second.minimumSize.height + 1)
+            let a = first.minimumSize(paneMinimums: paneMinimums), b = second.minimumSize(paneMinimums: paneMinimums)
+            return horizontal ? (a.width + b.width + 1, max(a.height, b.height))
+                              : (max(a.width, b.width), a.height + b.height + 1)
         }
     }
     fileprivate func replacing(_ id: UUID, with replacement: WorkspaceNode) -> WorkspaceNode {
@@ -142,7 +144,8 @@ public struct WorkspaceLayout: Equatable, Sendable {
 
     /// Rebuild only the split tree. Pane IDs, tabs, selection and active pane survive.
     @discardableResult
-    public mutating func arrange(_ arrangement: WorkspaceArrangement, width: Double, height: Double) -> Bool {
+    public mutating func arrange(_ arrangement: WorkspaceArrangement, width: Double, height: Double,
+                                 paneMinimums: [UUID: (width: Double, height: Double)] = [:]) -> Bool {
         guard panes.count > 1, width.isFinite, height.isFinite, width > 0, height > 0 else { return false }
         let groups = panes
         func joined(_ nodes: [WorkspaceNode], horizontal: Bool) -> WorkspaceNode {
@@ -159,23 +162,26 @@ public struct WorkspaceLayout: Equatable, Sendable {
         case .columns, .rows:
             next = joined(groups.map(WorkspaceNode.pane), horizontal: arrangement == .columns)
         case .grid:
+            func grid(columns: Int) -> WorkspaceNode {
+                var rows: [WorkspaceNode] = []
+                for start in stride(from: 0, to: groups.count, by: columns) {
+                    rows.append(joined(groups[start..<min(start + columns, groups.count)].map(WorkspaceNode.pane), horizontal: true))
+                }
+                return joined(rows, horizontal: false)
+            }
             let columns = (1...groups.count).filter { columns in
-                let rows = (groups.count + columns - 1) / columns
-                return Double(columns) * WorkspaceSplitSizing.minimumWidth + Double(columns - 1) <= width &&
-                    Double(rows) * WorkspaceSplitSizing.minimumHeight + Double(rows - 1) <= height
+                let minimum = grid(columns: columns).minimumSize(paneMinimums: paneMinimums)
+                return minimum.width <= width && minimum.height <= height
             }.min { a, b in
                 let ar = (groups.count + a - 1) / a, br = (groups.count + b - 1) / b
                 let aScore = abs(a - ar), bScore = abs(b - br)
                 return aScore == bScore ? a > b : aScore < bScore
             }
             guard let columns else { return false }
-            var rows: [WorkspaceNode] = []
-            for start in stride(from: 0, to: groups.count, by: columns) {
-                rows.append(joined(groups[start..<min(start + columns, groups.count)].map(WorkspaceNode.pane), horizontal: true))
-            }
-            next = joined(rows, horizontal: false)
+            next = grid(columns: columns)
         }
-        guard next.minimumSize.width <= width, next.minimumSize.height <= height else { return false }
+        let minimum = next.minimumSize(paneMinimums: paneMinimums)
+        guard minimum.width <= width, minimum.height <= height else { return false }
         root = next; return true
     }
 }

@@ -60,9 +60,13 @@ final class SessionMoveCoordinator {
         if let edge {
             if source === destination, let origin = source.layout.containing(id), origin.id == pane, origin.tabs.count == 1 { return false }
             guard let view = destination.panes[pane]?.view else { return false }
-            let width = WorkspaceSplitSizing.minimumWidth, height = WorkspaceSplitSizing.minimumHeight
-            if edge.horizontal { return view.bounds.width >= width * 2 + 1 && view.bounds.height >= height }
-            return view.bounds.height >= height * 2 + 1 && view.bounds.width >= width
+            let current = destination.layout.pane(pane)
+            let remainingID = source === destination && current?.selected == id
+                ? current?.tabs.first(where: { $0 != id }) : current?.selected
+            let a = destination.minimumPaneSize(for: remainingID.flatMap { destination.tab($0) })
+            let b = destination.minimumPaneSize(for: source.tab(id))
+            if edge.horizontal { return view.bounds.width >= a.width + b.width + 1 && view.bounds.height >= max(a.height, b.height) }
+            return view.bounds.height >= a.height + b.height + 1 && view.bounds.width >= max(a.width, b.width)
         }
         return true
     }

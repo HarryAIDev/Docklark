@@ -127,7 +127,7 @@ final class HorizontalBar: NSScrollView {
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     deinit { NotificationCenter.default.removeObserver(self) }
-    private var hoverButtons: [WorkspaceHoverButton] { row.arrangedSubviews.compactMap { $0 as? WorkspaceHoverButton } }
+    private var hoverButtons: [NSView & WorkspaceHoverTarget] { row.arrangedSubviews.compactMap { $0 as? (NSView & WorkspaceHoverTarget) } }
     private func clearButtonHover() {
         for button in hoverButtons { button.hoverFeedback.setHovered(false, animated: false) }
     }
@@ -151,10 +151,15 @@ final class HorizontalBar: NSScrollView {
         let location = hoverLocation(window)
         let rootPoint = root.superview?.convert(location, from: nil) ?? location
         var hit = root.hitTest(rootPoint)
-        var hovered: WorkspaceHoverButton?
+        // Overlay scrollers cover much of a short row. Keep its hover feedback
+        // underneath that overlay; actual clicks/drags still go to the scroller.
+        if let scroller = hit as? NSScroller, scroller.superview === self, scrollerStyle == .overlay {
+            hit = row.hitTest(row.superview?.convert(location, from: nil) ?? location)
+        }
+        var hovered: (NSView & WorkspaceHoverTarget)?
         while let current = hit {
-            if let button = current as? WorkspaceHoverButton, button.isDescendant(of: row),
-               button.isEnabled, button.hoverFeedback.enabled, !button.isHiddenOrHasHiddenAncestor,
+            if let button = current as? (NSView & WorkspaceHoverTarget), button.isDescendant(of: row),
+               (button as? NSControl)?.isEnabled != false, button.hoverFeedback.enabled, !button.isHiddenOrHasHiddenAncestor,
                button.visibleRect.contains(button.convert(location, from: nil)) {
                 hovered = button; break
             }
@@ -175,6 +180,9 @@ final class HorizontalBar: NSScrollView {
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override func scrollWheel(with event: NSEvent) {
         defer { reconcileButtonHover() }
+        if let overflow = enclosingScrollView as? HorizontalOverflowView, overflow.canScroll(with: event) {
+            overflow.scrollWheel(with: event); return
+        }
         guard scrollsVerticallyToHorizontally, abs(event.scrollingDeltaX) < abs(event.scrollingDeltaY) else {
             super.scrollWheel(with: event); return
         }

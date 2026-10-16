@@ -32,15 +32,23 @@ final class DocklarkTerminalView: TerminalView {
     var paletteIDOverride: String? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
     private(set) var appliedPalette: TerminalPalette?
     var onAppearanceChanged: ((NSColor) -> Void)?
+    var historySettings = TerminalHistorySettings.shared {
+        didSet { oldValue.unregister(self); historySettings.register(self) }
+    }
+    var onHistoryChanged: (() -> Void)?
 
     override init(frame: NSRect) {
-        super.init(frame: frame, options: TerminalOptions(reflowCursorLine: false))
+        super.init(frame: frame, options: TerminalOptions(scrollback: TerminalHistorySettings.shared.lines, reflowCursorLine: false))
         shiftAlwaysSelectsText = true
         colorSettings.register(self)
+        historySettings.register(self)
         NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)
         applyTerminalAppearance()
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    func applyHistoryLimit(_ lines: Int) {
+        changeScrollback(lines); clearSearchHighlights(); onHistoryChanged?()
+    }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyTerminalAppearance()
@@ -227,6 +235,7 @@ final class DocklarkWindow: NSWindow {
             (previous as? DocklarkTerminalView)?.cancelMouseGestures()
             arrowKeys.invalidate()
         }
+        if changed { HorizontalOverflowView.reveal(firstResponder) }
         return changed
     }
     override func resignKey() {

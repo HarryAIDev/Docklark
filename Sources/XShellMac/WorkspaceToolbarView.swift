@@ -12,6 +12,7 @@ final class WorkspaceToolbarView: NSView {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("Docklark.CommandToolbar")
         let bar = HorizontalBar(height: 34, overlayScrolling: true)
+        bar.scrollsVerticallyToHorizontally = true; bar.coordinatesButtonHover = true
         bar.contextMenuProvider = { [weak workspace] in workspace?.viewPreferences.visibilityMenu() ?? NSMenu() }
         var views: [NSView] = []
         for (index, group) in WorkspaceToolbarDefinition.groups.enumerated() {

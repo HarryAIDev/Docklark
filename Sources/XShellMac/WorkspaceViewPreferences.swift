@@ -68,11 +68,17 @@ final class WorkspaceContextView: NSView {
 
 /// Shared hover treatment for icon buttons and popup buttons; never changes focus.
 @MainActor
+protocol WorkspaceHoverTarget: AnyObject {
+    var hoverFeedback: ButtonHoverFeedback { get }
+}
+
+@MainActor
 final class ButtonHoverFeedback {
     private weak var view: NSView?
     private var tracking: NSTrackingArea?
     private(set) var isHovered = false
     private var hasAppliedStyle = false
+    var onStyleChanged: ((Bool) -> Void)?
     var enabled = true { didSet { updateTracking(); refresh() } }
     init(_ view: NSView) { self.view = view }
     func updateTracking() {
@@ -103,6 +109,7 @@ final class ButtonHoverFeedback {
     func refresh(animated: Bool = true) {
         guard let view else { return }
         let active = enabled && isHovered && (view as? NSControl)?.isEnabled != false
+        if let onStyleChanged { onStyleChanged(active); return }
         guard active || hasAppliedStyle else { return }
         if active { view.wantsLayer = true; view.layer?.cornerRadius = 5; hasAppliedStyle = true }
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -122,8 +129,12 @@ final class ButtonHoverFeedback {
 }
 
 @MainActor
-class WorkspaceHoverPopUpButton: NSPopUpButton {
+class WorkspaceHoverPopUpButton: NSPopUpButton, WorkspaceHoverTarget {
     lazy var hoverFeedback = ButtonHoverFeedback(self)
+    override func scrollWheel(with event: NSEvent) {
+        if let row = enclosingScrollView as? HorizontalOverflowView, row.canScrollHorizontally { row.scrollWheel(with: event) }
+        else { super.scrollWheel(with: event) }
+    }
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
     override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
     override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
@@ -132,9 +143,13 @@ class WorkspaceHoverPopUpButton: NSPopUpButton {
 }
 
 @MainActor
-class WorkspaceHoverButton: NSButton {
+class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget {
     var contextMenuProvider: (() -> NSMenu)?
     lazy var hoverFeedback = ButtonHoverFeedback(self)
+    override func scrollWheel(with event: NSEvent) {
+        if let row = enclosingScrollView as? HorizontalOverflowView, row.canScrollHorizontally { row.scrollWheel(with: event) }
+        else { super.scrollWheel(with: event) }
+    }
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
     override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
     override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }

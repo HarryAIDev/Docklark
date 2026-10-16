@@ -19,6 +19,8 @@ final class SessionPaneController: NSViewController {
     let accentStrip = NSView()
     let monitorBar = ResourceMonitorBar()
     private let monitorHost = NSView()
+    private(set) var monitorOverflow: HorizontalOverflowView!
+    private var terminalMinimumHeight: NSLayoutConstraint!
     let resourceMonitor = ResourceMonitor()
     private var systemSleeping = false
     var state: WorkspacePane? { workspace?.layout.pane(id) }
@@ -52,11 +54,17 @@ final class SessionPaneController: NSViewController {
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
+        tabBar.scrollsVerticallyToHorizontally = true; tabBar.coordinatesButtonHover = true
         tabBar.row.alignment = .bottom
         tabBar.row.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 0, right: 6)
         accentStrip.wantsLayer = true
         accentStrip.identifier = NSUserInterfaceItemIdentifier("Docklark.TabAccent")
-        monitorBar.translatesAutoresizingMaskIntoConstraints = false; monitorHost.addSubview(monitorBar)
+        monitorBar.scrollsAllMetrics = true
+        monitorOverflow = HorizontalOverflowView(content: monitorBar, height: 30, minimumWidth: monitorBar.scrollingContentWidth)
+        monitorHost.addSubview(monitorOverflow)
+        monitorBar.onContentWidthChanged = { [weak self] in
+            guard let self else { return }; self.monitorOverflow.minimumContentWidth = self.monitorBar.scrollingContentWidth
+        }
         let stack = NSStackView(views: [tabBar, accentStrip, terminalContainer, monitorHost])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
         stack.distribution = .fill
@@ -64,15 +72,20 @@ final class SessionPaneController: NSViewController {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         terminalContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        terminalMinimumHeight = terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: WorkspaceTerminalSizing.minimum(for: selected?.terminal).height)
         NSLayoutConstraint.activate([
             accentStrip.heightAnchor.constraint(equalToConstant: 3),
-            terminalContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
+            terminalMinimumHeight,
             monitorHost.heightAnchor.constraint(equalToConstant: 38),
-            monitorBar.leadingAnchor.constraint(equalTo: monitorHost.leadingAnchor, constant: 8),
-            monitorBar.trailingAnchor.constraint(equalTo: monitorHost.trailingAnchor, constant: -8),
-            monitorBar.topAnchor.constraint(equalTo: monitorHost.topAnchor, constant: 3)
+            monitorOverflow.leadingAnchor.constraint(equalTo: monitorHost.leadingAnchor, constant: 8),
+            monitorOverflow.trailingAnchor.constraint(equalTo: monitorHost.trailingAnchor, constant: -8),
+            monitorOverflow.topAnchor.constraint(equalTo: monitorHost.topAnchor, constant: 3)
         ])
         pin(stack, to: view); applyVisibility()
+    }
+    func updateTerminalMinimum() {
+        let height = WorkspaceTerminalSizing.minimum(for: selected?.terminal).height
+        if terminalMinimumHeight.constant != height { terminalMinimumHeight.constant = height }
     }
     func applyVisibility() {
         guard let preferences = workspace?.viewPreferences else { return }

@@ -1043,3 +1043,7 @@
 "onboarding.error" = "Error";
 "onboarding.english_detail" = "English (US)";
 "onboarding.chinese_detail" = "Simplified Chinese";
+"terminal_history.title" = "Terminal Scrollback Lines…";
+"terminal_history.lines" = "History lines";
+"terminal_history.note" = "Applies immediately to all open and future terminals. Default: 10,000; range: 1–100,000. Reducing the limit removes the oldest excess output. Discarded history cannot be recovered.";
+"terminal_history.invalid" = "Enter a whole number from 1 to 100,000.";

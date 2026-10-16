@@ -221,14 +221,18 @@ final class SearchAndLayoutTests: XCTestCase {
         try await settle(workspace)
         let pane = workspace.layout.activePane
         XCTAssertTrue(SessionMoveCoordinator.shared.move(b.id, from: workspace, to: workspace, pane: pane, edge: .right))
+        workspace.window?.setContentSize(NSSize(width: 1000, height: (workspace.window?.contentMinSize.height ?? 0) + 20))
         try await settle(workspace)
         let before = workspace.layout
         XCTAssertFalse(SessionMoveCoordinator.shared.move(c.id, from: workspace, to: workspace, pane: pane, edge: .bottom))
         XCTAssertEqual(workspace.layout, before)
         let split = try XCTUnwrap(descendants(workspace.layoutContainer).compactMap { $0 as? NSSplitView }.first)
-        split.setPosition(790, ofDividerAt: 0); try await settle(workspace)
-        XCTAssertLessThan(split.arrangedSubviews[0].frame.width, 790)
-        for view in split.arrangedSubviews { XCTAssertGreaterThanOrEqual(view.frame.width, CGFloat(WorkspaceSplitSizing.minimumWidth)) }
+        let available = split.bounds.width - split.dividerThickness
+        split.setPosition(available, ofDividerAt: 0); try await settle(workspace)
+        XCTAssertLessThan(split.arrangedSubviews[0].frame.width, available)
+        for pane in workspace.panes.values {
+            XCTAssertGreaterThanOrEqual(pane.view.frame.width, try XCTUnwrap(workspace.paneMinimums[pane.id]).width)
+        }
         XCTAssertTrue(workspace.session(a.id) === a)
         XCTAssertTrue(workspace.session(b.id) === b)
         XCTAssertTrue(workspace.session(c.id) === c)
@@ -260,6 +264,7 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertFalse(SessionMoveCoordinator.shared.move(a.id, from: workspace, to: workspace, pane: UUID()))
         XCTAssertEqual(workspace.layout, before)
         XCTAssertTrue(SessionMoveCoordinator.shared.move(b.id, from: workspace, to: workspace, pane: before.activePane, edge: .right))
+        if let window = workspace.window { window.setContentSize(window.contentMinSize) }
         try await settle(workspace)
         let left = workspace.layout.containing(a.id)!.id, right = workspace.layout.containing(b.id)!.id
         XCTAssertFalse(SessionMoveCoordinator.shared.canDrop(a.id, from: workspace, to: workspace, pane: right, edge: .right))

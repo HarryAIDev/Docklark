@@ -10,7 +10,7 @@ final class WorkspaceTabAppearance {
 }
 
 @MainActor
-final class SessionTabButton: NSView {
+final class SessionTabButton: NSView, WorkspaceHoverTarget {
     let sessionID: UUID
     weak var pane: SessionPaneController?
     let closeButton: NSButton
@@ -23,6 +23,8 @@ final class SessionTabButton: NSView {
     private let fullTitle: String
     private let showsStatus: Bool
     private let statusColor: NSColor
+    lazy var hoverFeedback = ButtonHoverFeedback(self)
+    private var isHovered = false
     init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
         sessionID = tab.id; self.pane = pane; self.selected = selected; colorRGB = tab.appearance.color
         let preferences = pane.workspace?.viewPreferences ?? .shared
@@ -35,6 +37,11 @@ final class SessionTabButton: NSView {
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
+        hoverFeedback.onStyleChanged = { [weak self] active in
+            guard let self, self.isHovered != active else { return }
+            self.isHovered = active; self.updateColors()
+        }
+        hoverFeedback.enabled = !selected
         translatesAutoresizingMaskIntoConstraints = false
         selectButton.tab = self; selectButton.title = ""; selectButton.isBordered = false; selectButton.setButtonType(.toggle)
         selectButton.state = selected ? .on : .off; selectButton.target = self; selectButton.action = #selector(selectTab)
@@ -58,6 +65,9 @@ final class SessionTabButton: NSView {
         selectButton.toolTip = toolTip; updateColors()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
+    override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
     private static func status(for state: TerminalSessionState) -> (symbol: String, color: NSColor) {
         switch state {
         case .connected: ("●", .systemGreen)
@@ -72,6 +82,7 @@ final class SessionTabButton: NSView {
             let normal = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .gray
             let chosen = SearchColorSettings.color(colorRGB ?? WorkspaceTabAppearance.defaultRGB)
             fillColor = selected ? chosen : (colorRGB == nil ? normal : normal.blended(withFraction: 0.2, of: chosen) ?? normal)
+            if !selected && isHovered { fillColor = fillColor.blended(withFraction: 0.13, of: .labelColor) ?? fillColor }
             let foreground = SearchColorSettings.color(RGBColor.contrastingForeground(fillColor.rgbValue ?? 0))
             let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingMiddle
             let text = NSMutableAttributedString(string: fullTitle, attributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: paragraph])
