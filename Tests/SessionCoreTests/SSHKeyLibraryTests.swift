@@ -85,4 +85,43 @@ final class SSHKeyLibraryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), data)
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".docklark-export-") })
     }
+
+    func testFingerprintDisplayUsesPublicCommentAndPreservesStoredBytes() throws {
+        let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+        let library = SSHKeyLibrary(directory: root.appendingPathComponent("Keys"))
+        for comment in ["QA 中文 comment", #"literal \344\270\255"#, "emoji 🙂 (RSA)", "two  spaces", ""] {
+            let key = try library.generate(name: "test", algorithm: .ed25519, comment: comment, passphrase: "")
+            let folder = library.privateKeyURL(key).deletingLastPathComponent()
+            let urls = ["key", "key.pub", "metadata.json"].map { folder.appendingPathComponent($0) }
+            let before = try urls.map { try Data(contentsOf: $0) }
+            let persisted = try XCTUnwrap(library.records().first { $0.id == key.id })
+            let prefix = key.fingerprint.split(separator: " ").prefix(2).joined(separator: " ")
+            let expected = "\(prefix) \(comment.isEmpty ? "no comment" : comment) (ED25519)"
+            XCTAssertEqual(persisted.displayFingerprint(publicKey: try library.publicKey(persisted)), expected)
+            XCTAssertEqual(persisted.fingerprint, key.fingerprint)
+            XCTAssertEqual(try urls.map { try Data(contentsOf: $0) }, before)
+        }
+    }
+
+    func testFingerprintDisplayFallsBackForInvalidOrMissingPublicKey() throws {
+        let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+        let library = SSHKeyLibrary(directory: root.appendingPathComponent("Keys"))
+        let key = try library.generate(name: "test", algorithm: .ed25519, comment: "原始注释", passphrase: "")
+        let publicKey = try library.publicKey(key)
+        for value in [nil, "invalid", "ssh-ed25519 !!! comment", publicKey + "extra\n", publicKey.replacingOccurrences(of: "ssh-ed25519", with: "ssh-rsa")] {
+            XCTAssertEqual(key.displayFingerprint(publicKey: value), key.fingerprint)
+        }
+        let malformed = SSHKeyRecord(id: UUID(), name: "old", fingerprint: "old\n\u{1b}metadata", hasPrivateKey: false, createdAt: Date())
+        XCTAssertEqual(malformed.displayFingerprint(publicKey: publicKey), #"old\n\u{1B}metadata"#)
+    }
+
+    func testFingerprintDisplayKeepsLiteralEscapesAndEscapesActualControls() throws {
+        let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+        let library = SSHKeyLibrary(directory: root.appendingPathComponent("Keys"))
+        let key = try library.generate(name: "test", algorithm: .ed25519, comment: "test", passphrase: "")
+        let prefix = (try library.publicKey(key)).split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
+        let display = key.displayFingerprint(publicKey: prefix + " literal \\344\\270\\255\t中文\u{1b} 👩‍💻\n")
+        XCTAssertTrue(display.contains(#"literal \344\270\255\t中文\u{1B} 👩‍💻"#))
+        XCTAssertFalse(display.contains("\t")); XCTAssertFalse(display.contains("\u{1b}"))
+    }
 }

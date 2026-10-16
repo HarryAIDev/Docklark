@@ -47,7 +47,7 @@ final class WorkspaceCommandController: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(recipientsDidChange),
                                                name: Self.recipientsChanged, object: nil)
     }
-    func stop() { NotificationCenter.default.removeObserver(self) }
+    func stop() { NotificationCenter.default.removeObserver(self); composer.resetUndoHistory() }
     @objc private func recipientsDidChange() { refresh() }
 
     private func buildInterface() {
@@ -72,7 +72,7 @@ final class WorkspaceCommandController: NSObject {
         toolsRow = tools
         tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         tools.spacing = 6; tools.orientation = .horizontal; tools.alignment = .centerY; tools.distribution = .fill
-        composer.minSize = .zero; composer.isRichText = false
+        composer.minSize = .zero; composer.isRichText = false; composer.allowsUndo = true
         composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
         composer.isVerticallyResizable = true; composer.isHorizontallyResizable = false; composer.autoresizingMask = [.width]
@@ -150,7 +150,7 @@ final class WorkspaceCommandController: NSObject {
                                    selected: request?.selected ?? selectedSessionIDs, candidates: candidates, activePane: workspace.layout.activePane)
     }
     private func clearDraft() {
-        composer.string = ""; stagedDanger = false; stagedPlan = nil; stagedRequest = nil
+        composer.replaceDraft(with: ""); stagedDanger = false; stagedPlan = nil; stagedRequest = nil
     }
     @objc func cancelTemporaryCommand() { clearDraft(); lastPlan = nil; refresh() }
     func setScope(_ value: CommandSendScope) {
@@ -322,7 +322,7 @@ final class WorkspaceCommandController: NSObject {
     private func useCommand(_ command: QuickCommand, request: ScopeRequest?) {
         guard let plan = makePlan(request), plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
         if command.mode == .preview {
-            stagedRequest = request; composer.string = command.text; stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
+            stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
             workspace?.focusComposer(); refresh()
         } else { _ = deliver(command.text, execute: command.mode == .execute, dangerous: command.dangerous, plan: plan, request: request) }
     }

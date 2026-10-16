@@ -82,15 +82,27 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         controller.setSelectedSessions(Set(sessions.map(\.id))); controller.setScope(.selectedSessions)
         var confirmations = 0
         controller.approveDelivery = { _, _ in confirmations += 1; return false }
-        controller.composer.string = "printf SENT > composer-sent"
+        controller.composer.replaceDraft(with: "printf SENT > composer-sent")
+        controller.composer.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        controller.composer.breakUndoCoalescing()
+        XCTAssertTrue(try XCTUnwrap(controller.composer.undoManager).canUndo)
         controller.sendComposer()
         XCTAssertEqual(confirmations, 0)
         XCTAssertTrue(controller.composer.string.isEmpty)
+        XCTAssertFalse(try XCTUnwrap(controller.composer.undoManager).canUndo)
+        XCTAssertFalse(try XCTUnwrap(controller.composer.undoManager).canRedo)
         try await wait { homes.allSatisfy { FileManager.default.fileExists(atPath: $0.appendingPathComponent("composer-sent").path) } }
         for home in homes { XCTAssertEqual(try String(contentsOf: home.appendingPathComponent("composer-sent"), encoding: .utf8), "SENT") }
         controller.useCommand(QuickCommand(name: "危险标记测试", text: "printf BLOCKED > must-not-exist", mode: .execute, dangerous: true))
         XCTAssertEqual(confirmations, 1)
         for home in homes { XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("must-not-exist").path)) }
+        controller.useCommand(QuickCommand(name: "取消后保留编辑", text: "printf BLOCKED > must-not-exist", mode: .preview, dangerous: true))
+        controller.composer.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        controller.composer.breakUndoCoalescing()
+        let draft = controller.composer.string
+        controller.sendComposer()
+        XCTAssertEqual(confirmations, 2); XCTAssertEqual(controller.composer.string, draft)
+        XCTAssertTrue(try XCTUnwrap(controller.composer.undoManager).canUndo)
         controller.setScope(.activeSession); window.select(sessions[0].id)
         window.viewPreferences.setVisible(.composer, false)
         controller.useCommand(QuickCommand(name: "临时预览", text: "printf TEMP > temporary-target", mode: .preview),
@@ -108,9 +120,13 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: homes[1].appendingPathComponent("ordinary-target").path))
         controller.useCommand(QuickCommand(name: "已失效预览", text: "echo NEVER", mode: .preview),
                               scope: .selectedSessions, selected: [sessions[1].id])
+        XCTAssertFalse(try XCTUnwrap(controller.composer.undoManager).canUndo)
+        controller.composer.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        controller.composer.breakUndoCoalescing()
         sessions[1].close(); try await wait { sessions[1].state == .closed }
         XCTAssertTrue(controller.composer.string.isEmpty); XCTAssertFalse(controller.hasTemporaryScope)
-        XCTAssertEqual(confirmations, 1)
+        XCTAssertFalse(try XCTUnwrap(controller.composer.undoManager).canUndo)
+        XCTAssertEqual(confirmations, 2)
     }
 
     private func wait(_ predicate: () -> Bool) async throws {

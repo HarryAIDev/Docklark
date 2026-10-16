@@ -147,6 +147,23 @@ final class WorkspaceMenuControllerTests: XCTestCase {
             XCTAssertEqual(item.action, NSSelectorFromString(try XCTUnwrap(command.responderAction)))
         }
     }
+    func testNativeUndoAndRedoMenuActionsEditOnlyTheFocusedComposer() throws {
+        let f = try Fixture(); defer { f.dispose() }
+        let editor = f.workspace.commandController.composer
+        f.workspace.window?.makeKeyAndOrderFront(nil)
+        f.workspace.window?.makeFirstResponder(editor)
+        editor.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.breakUndoCoalescing()
+        let undo = try f.item(.undo, section: .edit), redo = try f.item(.redo, section: .edit)
+        XCTAssertTrue(f.workspace.window?.firstResponder === editor)
+        XCTAssertNil(undo.target); XCTAssertTrue(editor.validateMenuItem(undo))
+        XCTAssertTrue(try XCTUnwrap(f.workspace.window?.firstResponder).tryToPerform(try XCTUnwrap(undo.action), with: undo))
+        XCTAssertTrue(editor.string.isEmpty)
+        XCTAssertFalse(editor.validateMenuItem(undo)); XCTAssertTrue(editor.validateMenuItem(redo))
+        XCTAssertTrue(try XCTUnwrap(f.workspace.window?.firstResponder).tryToPerform(try XCTUnwrap(redo.action), with: redo))
+        XCTAssertEqual(editor.string, "中文")
+        XCTAssertFalse(f.workspace.hasRunningSession)
+    }
     func testCloseHomeTabUsesExistingWorkspaceLifecycle() throws {
         let f = try Fixture(); defer { f.dispose() }
         f.workspace.addHomeTab(); XCTAssertEqual(f.workspace.layout.tabs.count, 2)

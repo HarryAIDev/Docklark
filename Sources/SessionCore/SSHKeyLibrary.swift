@@ -12,6 +12,40 @@ public struct SSHKeyRecord: Codable, Equatable, Identifiable, Sendable {
     public let fingerprint: String
     public let hasPrivateKey: Bool
     public let createdAt: Date
+
+    /// ssh-keygen escapes non-ASCII comments in the C locale, but leaves literal
+    /// backslashes unchanged. Only the public key can disambiguate those comments.
+    public func displayFingerprint(publicKey: String? = nil) -> String {
+        let fallback = Self.singleLine(fingerprint)
+        let fields = fingerprint.split(whereSeparator: \.isWhitespace)
+        guard fields.count >= 3, let bits = Int(fields[0]), bits > 0,
+              fields[1].hasPrefix("SHA256:"), fields[1].count > 7,
+              let algorithm = fields.last, algorithm.count > 2, algorithm.first == "(", algorithm.last == ")",
+              algorithm.dropFirst().dropLast().allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+              let publicKey else { return fallback }
+        let line = publicKey.trimmingCharacters(in: .newlines)
+        guard !line.contains("\n"), !line.contains("\r") else { return fallback }
+        let parts = line.split(maxSplits: 2, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard parts.count >= 2, let blob = Data(base64Encoded: String(parts[1])), blob.count >= 4 else { return fallback }
+        let typeSize = blob.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard typeSize > 0, typeSize <= blob.count - 4,
+              String(data: blob.dropFirst(4).prefix(Int(typeSize)), encoding: .utf8) == String(parts[0]) else { return fallback }
+        let comment = parts.count == 3 ? Self.singleLine(String(parts[2])) : "no comment"
+        return "\(fields[0]) \(fields[1]) \(comment) \(algorithm)"
+    }
+
+    private static func singleLine(_ text: String) -> String {
+        text.unicodeScalars.map { scalar -> String in
+            switch scalar.value {
+            case 9: "\\t"
+            case 10: "\\n"
+            case 13: "\\r"
+            case 0...31, 127...159, 0x2028...0x202E, 0x2066...0x2069:
+                "\\u{\(String(scalar.value, radix: 16).uppercased())}"
+            default: String(scalar)
+            }
+        }.joined()
+    }
 }
 
 /// Keys are separate from connection JSON. Each key occupies an immutable UUID directory.

@@ -6,10 +6,14 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
     private let library: SSHKeyLibrary
     private let referencedPaths: [String]
     var referenceProvider: (() -> [String])?
+    // Tests replace dialogs while exercising the real filesystem and UI actions.
+    var confirmDeletion: ((SSHKeyRecord) -> Bool)?
+    var messagePresenter: ((String, String) -> Void)?
     private let table = NSTableView()
     private let status = label(L10n.text("ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in"), small: true)
     private let progress = NSProgressIndicator()
     private var records: [SSHKeyRecord] = []
+    private var fingerprintDisplays: [UUID: String] = [:]
     private var buttons: [NSButton] = []
     private var busy = false
     private var modal = false
@@ -53,7 +57,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
             footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
         ])
-        reload(); window.center()
+        refresh(); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     func runSelection() -> String? {
@@ -63,12 +67,42 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         return selectedPath
     }
     private var selected: SSHKeyRecord? { records.indices.contains(table.selectedRow) ? records[table.selectedRow] : nil }
-    func refresh() { if !busy { reload(select: selected?.id) } }
-    private func reload(select id: UUID? = nil) {
+    func refresh() {
+        guard !busy else { return }
+        if let error = reload(select: selected?.id) {
+            showFailure(L10n.text("ssh_key_manager_controller.unable_to_read_key_library"), error.localizedDescription)
+        } else {
+            status.stringValue = L10n.text("ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in")
+        }
+    }
+    private func reload(select id: UUID? = nil) -> Error? {
         do {
-            records = try library.records(); table.reloadData()
+            let next = try library.records()
+            let displays = Dictionary(uniqueKeysWithValues: next.map { record in
+                (record.id, record.displayFingerprint(publicKey: try? library.publicKey(record)))
+            })
+            records = next; fingerprintDisplays = displays; table.reloadData()
             if let id, let index = records.firstIndex(where: { $0.id == id }) { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
-        } catch { message(L10n.text("ssh_key_manager_controller.unable_to_read_key_library"), error.localizedDescription) }
+            return nil
+        } catch { return error }
+    }
+    private func showFailure(_ title: String, _ detail: String, statusText: String? = nil) {
+        status.stringValue = statusText ?? title
+        if let messagePresenter { messagePresenter(title, detail) } else { message(title, detail) }
+    }
+    func finishKeyOperation(_ outcome: Result<SSHKeyRecord, Error>) {
+        switch outcome {
+        case .success(let record):
+            if let error = reload(select: record.id) {
+                showFailure(L10n.text("ssh_key_manager_controller.operation_completed_refresh_failed"), error.localizedDescription)
+            } else {
+                status.stringValue = L10n.text("ssh_key_manager_controller.completed", record.name)
+            }
+        case .failure(let error):
+            showFailure(L10n.text("ssh_key_manager_controller.key_operation_failed"), error.localizedDescription,
+                        statusText: L10n.text("ssh_key_manager_controller.operation_incomplete"))
+        }
+        busy = false; buttons.forEach { $0.isEnabled = true }; progress.stopAnimation(nil)
     }
     func numberOfRows(in tableView: NSTableView) -> Int { records.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -76,7 +110,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         let text: String
         switch tableColumn?.identifier.rawValue {
         case "type": text = key.hasPrivateKey ? L10n.text("ssh_key_manager_controller.public_private_key") : L10n.text("ssh_key_manager_controller.public_key_only")
-        case "fingerprint": text = key.fingerprint
+        case "fingerprint": text = fingerprintDisplays[key.id] ?? key.displayFingerprint()
         default: text = key.name
         }
         let field = label(text); field.toolTip = text; return field
@@ -89,11 +123,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
             // Also deliver while the key picker is inside NSApp.runModal(for:).
             RunLoop.main.perform(inModes: [.default, .modalPanel, .eventTracking]) { [self] in
                 MainActor.assumeIsolated {
-                    switch outcome {
-                    case .success(let record): reload(select: record.id); status.stringValue = L10n.text("ssh_key_manager_controller.completed", "\(record.name)")
-                    case .failure(let error): status.stringValue = L10n.text("ssh_key_manager_controller.operation_incomplete"); message(L10n.text("ssh_key_manager_controller.key_operation_failed"), error.localizedDescription)
-                    }
-                    busy = false; buttons.forEach { $0.isEnabled = true }; progress.stopAnimation(nil)
+                    finishKeyOperation(outcome)
                 }
             }
         }
@@ -146,16 +176,18 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
             text.font = .monospacedSystemFont(ofSize: 12, weight: .regular); text.string = publicKey
             let scroll = NSScrollView(frame: text.frame); scroll.hasVerticalScroller = true; scroll.documentView = text
             let alert = NSAlert(); alert.messageText = selected.name
-            alert.informativeText = L10n.text("ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server", "\(selected.fingerprint)")
+            alert.informativeText = L10n.text("ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server", selected.displayFingerprint(publicKey: publicKey))
             alert.accessoryView = scroll; alert.addButton(withTitle: L10n.text("common.close")); alert.addButton(withTitle: L10n.text("ssh_key_manager_controller.copy_public_key"))
-            if alert.runModal() == .alertSecondButtonReturn { copy(publicKey) }
-        } catch { message(L10n.text("ssh_key_manager_controller.unable_to_read_public_key"), error.localizedDescription) }
+            if alert.runModal() == .alertSecondButtonReturn {
+                copy(publicKey); status.stringValue = L10n.text("ssh_key_manager_controller.public_key_copied")
+            }
+        } catch { showFailure(L10n.text("ssh_key_manager_controller.unable_to_read_public_key"), error.localizedDescription) }
     }
     private func copy(_ value: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string) }
     private func copyPublicKey() {
         guard !busy, let selected else { return }
         do { copy(try library.publicKey(selected)); status.stringValue = L10n.text("ssh_key_manager_controller.public_key_copied") }
-        catch { message(L10n.text("ssh_key_manager_controller.copy_failed"), error.localizedDescription) }
+        catch { showFailure(L10n.text("ssh_key_manager_controller.copy_failed"), error.localizedDescription) }
     }
     private func exportKey() {
         guard !busy, let selected else { return }
@@ -171,17 +203,28 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         // Do not permit an export to overwrite any managed key or its metadata.
         let target = url.standardizedFileURL.resolvingSymlinksInPath().path
         let root = library.directory.standardizedFileURL.resolvingSymlinksInPath().path
-        guard !target.hasPrefix(root + "/"), target != root else { message(L10n.text("ssh_key_manager_controller.choose_a_location_outside_the_key_library")); return }
+        guard !target.hasPrefix(root + "/"), target != root else {
+            showFailure(L10n.text("ssh_key_manager_controller.choose_a_location_outside_the_key_library"), ""); return
+        }
         do {
             let data = try privateKey ? library.privateKeyData(selected) : Data(library.publicKey(selected).utf8)
             try SSHKeyLibrary.exportData(data, to: url)
             status.stringValue = L10n.text("ssh_key_manager_controller.exported", "\(privateKey ? L10n.text("common.private_key") : L10n.text("ssh_key_manager_controller.public_key"))")
-        } catch { message(L10n.text("common.export_failed"), error.localizedDescription) }
+        } catch { showFailure(L10n.text("common.export_failed"), error.localizedDescription) }
     }
     private func remove() {
-        guard !busy, let selected, confirm(L10n.text("ssh_key_manager_controller.delete_key", "\(selected.name)"), L10n.text("ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be"), accept: L10n.text("common.delete")) else { return }
-        do { try library.remove(selected, referencedPaths: referenceProvider?() ?? referencedPaths); reload() }
-        catch { message(L10n.text("ssh_key_manager_controller.key_not_deleted"), error.localizedDescription) }
+        guard !busy, let selected else { return }
+        let approved = confirmDeletion?(selected) ?? confirm(L10n.text("ssh_key_manager_controller.delete_key", selected.name),
+            L10n.text("ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be"), accept: L10n.text("common.delete"))
+        guard approved else { return }
+        do {
+            try library.remove(selected, referencedPaths: referenceProvider?() ?? referencedPaths)
+            if let error = reload() {
+                showFailure(L10n.text("ssh_key_manager_controller.deleted_refresh_failed"), error.localizedDescription)
+            } else {
+                status.stringValue = L10n.text("ssh_key_manager_controller.deleted", selected.name)
+            }
+        } catch { showFailure(L10n.text("ssh_key_manager_controller.key_not_deleted"), error.localizedDescription) }
     }
     private func choose() {
         guard !busy, let selected, selected.hasPrivateKey else { message(L10n.text("ssh_key_manager_controller.select_an_entry_with_a_private_key")); return }

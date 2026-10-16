@@ -568,6 +568,8 @@
 "ssh_key_manager_controller.copy_public_key" = "Copy Public Key";
 "ssh_key_manager_controller.decryption_passphrase" = "Decryption Passphrase";
 "ssh_key_manager_controller.delete_key" = "Delete Key “%1$@”?";
+"ssh_key_manager_controller.deleted" = "Deleted: %1$@";
+"ssh_key_manager_controller.deleted_refresh_failed" = "Key Deleted, but the List Could Not Be Refreshed";
 "ssh_key_manager_controller.export" = "Export “%1$@”";
 "ssh_key_manager_controller.export_a_copy_of_this_private_key" = "Export a Copy of This Private Key?";
 "ssh_key_manager_controller.export_private_key" = "Export Private Key…";
@@ -592,6 +594,7 @@
 "ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server" = "%1$@\n\nProvide the public key below to your server administrator, or add it to the target user's ~/.ssh/authorized_keys file. Do not upload the private key. This window does not modify the remote server automatically.";
 "ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be" = "Only the local copy managed by Docklark will be deleted. The original imported file and server public keys are unchanged. This action cannot be undone.";
 "ssh_key_manager_controller.operation_incomplete" = "Operation Incomplete";
+"ssh_key_manager_controller.operation_completed_refresh_failed" = "Operation Completed, but the List Could Not Be Refreshed";
 "ssh_key_manager_controller.passphrase" = "Passphrase";
 "ssh_key_manager_controller.passphrases_do_not_match" = "Passphrases Do Not Match";
 "ssh_key_manager_controller.properties_public_key" = "Properties / Public Key…";

@@ -568,6 +568,8 @@
 "ssh_key_manager_controller.copy_public_key" = "复制公钥";
 "ssh_key_manager_controller.decryption_passphrase" = "解密口令";
 "ssh_key_manager_controller.delete_key" = "删除密钥“%1$@”？";
+"ssh_key_manager_controller.deleted" = "已删除：%1$@";
+"ssh_key_manager_controller.deleted_refresh_failed" = "密钥已删除，但刷新列表失败";
 "ssh_key_manager_controller.export" = "导出“%1$@”";
 "ssh_key_manager_controller.export_a_copy_of_this_private_key" = "确认导出私钥副本？";
 "ssh_key_manager_controller.export_private_key" = "导出私钥…";
@@ -592,6 +594,7 @@
 "ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server" = "%1$@\n\n把下方公钥交给服务器管理员，或添加到目标用户的 ~/.ssh/authorized_keys。不要上传私钥。此窗口不会自动修改远端服务器。";
 "ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be" = "只删除 Docklark 管理的本机副本，不删除原导入文件或服务器公钥。此操作不可撤销。";
 "ssh_key_manager_controller.operation_incomplete" = "操作未完成";
+"ssh_key_manager_controller.operation_completed_refresh_failed" = "操作已完成，但刷新列表失败";
 "ssh_key_manager_controller.passphrase" = "加密口令";
 "ssh_key_manager_controller.passphrases_do_not_match" = "两次口令不一致";
 "ssh_key_manager_controller.properties_public_key" = "属性 / 公钥…";

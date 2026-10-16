@@ -2,8 +2,37 @@ import AppKit
 
 @MainActor
 final class CommandComposerView: NSTextView {
+    private let draftUndoManager = UndoManager()
+    override var undoManager: UndoManager? { draftUndoManager }
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Bool)?
+    func resetUndoHistory() {
+        breakUndoCoalescing()
+        draftUndoManager.removeAllActions()
+    }
+    /// Programmatic changes start a new draft; undo must not restore another target's text.
+    func replaceDraft(with text: String) {
+        resetUndoHistory()
+        string = text
+        setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+    }
+    // NSWindow's default undo actions use its own manager. Keep the native
+    // responder-chain selectors, but route them to this draft's isolated history.
+    @objc func undo(_ sender: Any?) {
+        breakUndoCoalescing()
+        if allowsUndo && isEditable && draftUndoManager.canUndo { draftUndoManager.undo() }
+    }
+    @objc func redo(_ sender: Any?) {
+        breakUndoCoalescing()
+        if allowsUndo && isEditable && draftUndoManager.canRedo { draftUndoManager.redo() }
+    }
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(undo(_:)): return allowsUndo && isEditable && draftUndoManager.canUndo
+        case #selector(redo(_:)): return allowsUndo && isEditable && draftUndoManager.canRedo
+        default: return super.validateMenuItem(menuItem)
+        }
+    }
     /// Whitespace is still a draft. Never intercept editing or IME composition.
     var canForwardInterrupt: Bool { string.isEmpty && !hasMarkedText() }
     override func keyDown(with event: NSEvent) {
