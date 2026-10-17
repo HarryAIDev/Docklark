@@ -13,6 +13,19 @@ final class SFTPFileTable: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         contextMenu?(row(at: convert(event.locationInWindow, from: nil)))
     }
+    override func drawBackground(inClipRect rect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            super.drawBackground(inClipRect: rect)
+            // Keep unused space quiet, including after a live light/dark switch.
+            let end = numberOfRows > 0 ? self.rect(ofRow: numberOfRows - 1).maxY : 0
+            let top = max(rect.minY, end)
+            NSColor.textBackgroundColor.setFill()
+            NSRect(x: rect.minX, y: top, width: rect.width, height: max(0, rect.maxY - top)).fill()
+        }
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance(); needsDisplay = true
+    }
 }
 
 @MainActor
@@ -28,7 +41,23 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var visible: [SFTPEntry] = []
     private var listingRevision = UUID()
     private var navigationButtons: [NSButton] = []
-    private var mutationButtons: [NSButton] = []
+    private var createButton: NSButton?
+    private var renameButton: NSButton?
+    private var deleteButton: NSButton?
+    private var transferButton: NSButton?
+    private var chooseButton: NSButton?
+    private let addressBar = SFTPAddressBackground()
+    private(set) var directoryButton: ActionButton!
+    private var hasListing = false
+    private var listingError: String?
+    private(set) var remoteHome: String?
+    var shortcutsStore: SFTPDirectoryShortcutsStore
+    var directoryScope: SFTPDirectoryScope?
+    var localLocations: () -> [SFTPDirectoryLocation] = { SFTPDirectoryLocation.localLocations() }
+    var isSessionCurrent: () -> Bool = { true }
+    var transferAvailable = true { didSet { updateControls() } }
+    var chooseUploadAvailable = true { didSet { updateControls() } }
+    var onChooseUpload: (() -> Void)?
     private(set) var directory: String
     var showsHidden = false { didSet { filter() } }
     var available = true { didSet { updateControls() } }
@@ -42,33 +71,60 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onRename: ((SFTPEntry) -> Void)?
     var onDelete: (([SFTPEntry]) -> Void)?
 
-    init(remote: Bool, path: String, dragIdentity: UUID) {
+    init(remote: Bool, path: String, dragIdentity: UUID, shortcutsStore: SFTPDirectoryShortcutsStore? = nil) {
         self.remote = remote; directory = path; self.dragIdentity = dragIdentity
+        self.shortcutsStore = shortcutsStore ?? SFTPDirectoryShortcutsStore(persists: false)
+        directoryScope = remote ? nil : .local
         super.init(frame: .zero)
         let title = label(remote ? L10n.text("sftp_file_pane.remote_sftp") : L10n.text("sftp_file_pane.local_mac"))
         title.font = .systemFont(ofSize: 13, weight: .semibold)
-        pathField.stringValue = path; pathField.placeholderString = remote ? L10n.text("sftp_file_pane.remote_absolute_path") : L10n.text("sftp_file_pane.local_folder")
+        let transfer = ActionButton(remote ? L10n.text("sftp_file_pane.download_selected") : L10n.text("sftp_file_pane.upload_selected")) { [weak self] in
+            guard let self, self.canInteract, self.transferAvailable, self.hasTransferableSelection else { return }
+            self.onTransfer?(self.selectedEntries)
+        }
+        transferButton = transfer
+        let heading = NSStackView(views: [title, NSView(), transfer]); heading.spacing = 8
+        pathField.stringValue = path; pathField.toolTip = path
+        pathField.placeholderString = remote ? L10n.text("sftp_file_pane.remote_absolute_path") : L10n.text("sftp_file_pane.local_folder")
         pathField.target = self; pathField.action = #selector(go)
+        pathField.isBordered = false; pathField.drawsBackground = false; pathField.font = .systemFont(ofSize: 12)
+        pathField.cell?.usesSingleLineMode = true; pathField.lineBreakMode = .byTruncatingMiddle
+        pathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         pathField.setAccessibilityLabel(remote ? L10n.text("sftp_file_pane.remote_folder_path") : L10n.text("sftp_file_pane.local_folder_path"))
-        let up = ActionButton(L10n.text("sftp_file_pane.parent")) { [weak self] in
+        let up = navigationButton(L10n.text("sftp_file_pane.parent"), symbol: "chevron.up") { [weak self] in
             guard let self else { return }; self.navigate(SFTPPath.parent(self.directory))
         }
-        let home = ActionButton(L10n.text("sftp_file_pane.home")) { [weak self] in
+        let home = navigationButton(L10n.text("sftp_file_pane.home"), symbol: "house") { [weak self] in
             guard let self else { return }; self.navigate(self.remote ? "." : NSHomeDirectory())
         }
-        let refresh = ActionButton(L10n.text("sftp_file_pane.refresh")) { [weak self] in
+        let refresh = navigationButton(L10n.text("sftp_file_pane.refresh"), symbol: "arrow.clockwise") { [weak self] in
             guard let self else { return }; self.navigate(self.directory)
         }
-        navigationButtons = [up, home, refresh]
-        let navigation = NSStackView(views: [up, home, pathField, refresh]); navigation.spacing = 4
+        directoryButton = navigationButton(L10n.text("sftp.locations.menu"), symbol: "chevron.down") { [weak self] in
+            guard let self, self.canInteract else { return }
+            self.makeDirectoryMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: self.addressBar)
+        }
+        let folderIcon = NSImageView(image: SFTPDirectoryLocation.image(for: .folder))
+        folderIcon.setAccessibilityElement(false)
+        folderIcon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        folderIcon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        let address = NSStackView(views: [folderIcon, pathField, directoryButton]); address.spacing = 6
+        pin(address, to: addressBar, inset: 4)
+        addressBar.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        addressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        navigationButtons = [up, home, refresh, directoryButton]
+        let navigation = NSStackView(views: [up, home, refresh, addressBar]); navigation.spacing = 5
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
         scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true; scroll.borderType = .bezelBorder; scroll.documentView = table
+        scroll.autohidesScrollers = true; scroll.borderType = .lineBorder; scroll.documentView = table
         table.delegate = self; table.dataSource = self; table.usesAlternatingRowBackgroundColors = true
-        table.allowsMultipleSelection = true; table.rowHeight = 25; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, name, width) in [("name", L10n.text("common.name"), 230.0), ("size", L10n.text("sftp_file_pane.size"), 80.0), ("kind", L10n.text("common.type"), 70.0), ("date", L10n.text("common.modified"), 140.0)] {
+        table.style = .fullWidth
+        table.allowsMultipleSelection = true; table.rowHeight = 27; table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        for (id, name, width) in [("name", L10n.text("common.name"), 230.0), ("size", L10n.text("sftp_file_pane.size"), 74.0), ("kind", L10n.text("common.type"), 65.0), ("date", L10n.text("common.modified"), 138.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = name; column.width = width
-            column.minWidth = id == "name" ? 130 : 60; table.addTableColumn(column)
+            column.minWidth = id == "name" ? 130 : width
+            column.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            table.addTableColumn(column)
         }
         table.target = self; table.doubleAction = #selector(openSelection)
         table.contextMenu = { [weak self] row in self?.makeContextMenu(row: row) ?? NSMenu() }
@@ -76,39 +132,65 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.registerForDraggedTypes(remote ? [.fileURL] : [Self.remoteDrag])
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.setDraggingSourceOperationMask(remote ? [] : .copy, forLocal: false)
-        let transfer = ActionButton(remote ? L10n.text("sftp_file_pane.download_selected") : L10n.text("sftp_file_pane.upload_selected")) { [weak self] in
-            guard let self, self.available, !self.busy else { return }; self.onTransfer?(self.selectedEntries)
+        let create = ActionButton(L10n.text("sftp_file_pane.new_folder")) { [weak self] in
+            guard let self, self.canMutate else { return }; self.onCreateDirectory?()
         }
-        let create = ActionButton(L10n.text("sftp_file_pane.new_folder")) { [weak self] in self?.onCreateDirectory?() }
         let rename = ActionButton(L10n.text("sftp_file_pane.rename")) { [weak self] in
-            guard let self, self.selectedEntries.count == 1, let item = self.selectedEntries.first else { return }
+            guard let self, self.canMutate, self.selectedEntries.count == 1, let item = self.selectedEntries.first else { return }
             self.onRename?(item)
         }
         let delete = ActionButton(L10n.text("common.delete_2")) { [weak self] in
-            guard let self, !self.selectedEntries.isEmpty else { return }; self.onDelete?(self.selectedEntries)
+            guard let self, self.canMutate, !self.selectedEntries.isEmpty else { return }; self.onDelete?(self.selectedEntries)
         }
-        mutationButtons = [create, rename, delete]
-        navigationButtons.append(transfer)
-        let actions = NSStackView(views: [transfer, create, rename, delete]); actions.spacing = 4
+        createButton = create; renameButton = rename; deleteButton = delete
+        var actionViews: [NSView] = []
+        if !remote {
+            let choose = ActionButton(L10n.text("sftp.locations.choose_upload")) { [weak self] in
+                guard let self, self.canInteract, self.chooseUploadAvailable else { return }; self.onChooseUpload?()
+            }
+            choose.toolTip = L10n.text("sftp_browser_window_controller.choose_files_folders_to_upload")
+            choose.setAccessibilityLabel(choose.toolTip)
+            chooseButton = choose; actionViews.append(choose)
+        }
+        actionViews += [NSView(), create, rename, delete]
+        let actions = NSStackView(views: actionViews); actions.spacing = 6
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingMiddle
-        let root = NSStackView(views: [title, navigation, scroll, actions, status])
-        root.orientation = .vertical; root.alignment = .leading; root.spacing = 7
-        pin(root, to: self, inset: 8)
-        for child in [navigation, scroll, actions, status] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+        let root = NSStackView(views: [heading, navigation, scroll, actions, status])
+        root.orientation = .vertical; root.alignment = .leading; root.spacing = 9
+        pin(root, to: self, inset: 10)
+        for child in [heading, navigation, scroll, actions, status] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
         updateControls()
+    }
+    private func navigationButton(_ title: String, symbol: String, action: @escaping () -> Void) -> ActionButton {
+        let button = ActionButton(title, action: action)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        button.imagePosition = .imageOnly; button.isBordered = false; button.hoverFeedback.enabled = true
+        button.toolTip = title; button.setAccessibilityLabel(title)
+        button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return button
     }
     required init?(coder: NSCoder) { fatalError("Use init(remote:path:dragIdentity:)") }
     var selectedEntries: [SFTPEntry] { table.selectedRowIndexes.compactMap { visible.indices.contains($0) ? visible[$0] : nil } }
-    func show(path: String, entries: [SFTPEntry]) {
+    private var canInteract: Bool { available && !busy && isSessionCurrent() }
+    private var canMutate: Bool { canInteract && hasListing && mayMutate }
+    private var hasTransferableSelection: Bool {
+        !selectedEntries.isEmpty && selectedEntries.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
+    }
+    func show(path: String, entries: [SFTPEntry], isHome: Bool = false) {
         icons.reset()
-        directory = path; pathField.stringValue = path; self.entries = entries; filter(); busy = false
+        if (!hasListing || directory != path), let scope = directoryScope { shortcutsStore.recordVisit(path, in: scope) }
+        if remote && isHome { remoteHome = path }
+        directory = path; pathField.stringValue = path; pathField.toolTip = path
+        self.entries = entries; hasListing = true; listingError = nil
+        filter(); busy = false; updateStatus()
     }
     func showError(_ text: String) {
         // Never display an unverified destination beside the previous directory's entries.
-        busy = false; pathField.stringValue = directory
-        status.stringValue = text; status.toolTip = text
+        listingError = text; busy = false; pathField.stringValue = directory; pathField.toolTip = directory
+        updateStatus()
     }
     private func filter() {
         listingRevision = UUID()
@@ -116,16 +198,89 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
             if ($0.attributes.kind == .directory) != ($1.attributes.kind == .directory) { return $0.attributes.kind == .directory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
-        table.deselectAll(nil); table.reloadData()
-        status.stringValue = L10n.plural("sftp_file_pane.items", count: visible.count) + (showsHidden ? L10n.text("sftp_file_pane.including_hidden_files") : "")
+        table.deselectAll(nil); table.reloadData(); updateStatus(); updateControls()
+    }
+    private func updateStatus() {
+        if busy { status.stringValue = L10n.text("sftp_file_pane.loading_folder") }
+        else if let listingError { status.stringValue = listingError }
+        else {
+            status.stringValue = L10n.plural("sftp_file_pane.items", count: visible.count)
+                + (selectedEntries.isEmpty ? "" : L10n.text("sftp.locations.selected", String(selectedEntries.count)))
+                + (showsHidden ? L10n.text("sftp_file_pane.including_hidden_files") : "")
+        }
+        status.toolTip = status.stringValue
     }
     private func updateControls() {
-        pathField.isEnabled = available && !busy
-        navigationButtons.forEach { $0.isEnabled = available && !busy }
-        mutationButtons.forEach { $0.isEnabled = available && !busy && mayMutate }
-        if busy { status.stringValue = L10n.text("sftp_file_pane.loading_folder") }
+        pathField.isEnabled = canInteract
+        navigationButtons.forEach { $0.isEnabled = canInteract }
+        transferButton?.isEnabled = canInteract && transferAvailable && hasTransferableSelection
+        chooseButton?.isEnabled = canInteract && chooseUploadAvailable
+        createButton?.isEnabled = canMutate
+        renameButton?.isEnabled = canMutate && selectedEntries.count == 1
+        deleteButton?.isEnabled = canMutate && !selectedEntries.isEmpty
+        updateStatus()
     }
-    private func navigate(_ path: String) { guard available, !busy else { return }; onNavigate?(path) }
+    func tableViewSelectionDidChange(_ notification: Notification) { updateControls() }
+    private func navigate(_ path: String) { guard canInteract else { return }; onNavigate?(path) }
+
+    func makeDirectoryMenu() -> NSMenu {
+        let menu = NSMenu(); menu.autoenablesItems = false
+        menu.minimumWidth = max(260, min(360, addressBar.bounds.width))
+        let revision = listingRevision, scope = directoryScope, current = directory
+        let store = shortcutsStore
+        let saved = scope.map { store.shortcuts(for: $0) } ?? SFTPDirectoryShortcuts()
+        func action(_ title: String, enabled: Bool = true, run: @escaping (SFTPFilePane) -> Void) -> NSMenuItem {
+            let item = ActionMenuItem(title) { [weak self] in
+                guard let self, self.canInteract, self.listingRevision == revision,
+                      self.directoryScope == scope, self.directory == current else { return }
+                run(self)
+            }
+            item.isEnabled = canInteract && enabled
+            return item
+        }
+        func section(_ title: String) {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            let heading = NSMenuItem(title: title, action: nil, keyEquivalent: ""); heading.isEnabled = false
+            menu.addItem(heading)
+        }
+        func location(_ title: String, path: String, icon: SFTPDirectoryLocation.Icon = .folder, matches: String? = nil) {
+            let item = action(SFTPPath.display(title)) { $0.navigate(path) }
+            item.image = SFTPDirectoryLocation.image(for: icon, localPath: remote ? nil : path)
+            item.preferredImageVisibility = .visible
+            item.toolTip = path; item.representedObject = path
+            item.state = hasListing && current == (matches ?? path) ? .on : .off
+            menu.addItem(item)
+        }
+        if remote { section(L10n.text("sftp.locations.common")) }
+        let locations = remote
+            ? [SFTPDirectoryLocation(title: L10n.text("sftp_file_pane.home"), path: ".", icon: .home),
+               SFTPDirectoryLocation(title: L10n.text("sftp.locations.root"), path: "/", icon: .server)]
+            : localLocations()
+        for entry in locations { location(entry.title, path: entry.path, icon: entry.icon, matches: entry.path == "." ? remoteHome : nil) }
+        section(L10n.text("sftp.locations.favorites"))
+        if saved.favorites.isEmpty { menu.addItem(action(L10n.text("sftp.locations.no_favorites"), enabled: false) { _ in }) }
+        for path in saved.favorites { location(path, path: path) }
+        section(L10n.text("sftp.locations.recent"))
+        if saved.recent.isEmpty { menu.addItem(action(L10n.text("sftp.locations.no_recent"), enabled: false) { _ in }) }
+        for path in saved.recent { location(path, path: path) }
+        menu.addItem(.separator())
+        let favorite = saved.favorites.contains(current)
+        menu.addItem(action(L10n.text(favorite ? "sftp.locations.unfavorite" : "sftp.locations.favorite"), enabled: hasListing && scope != nil) { _ in
+            guard let scope else { return }; store.setFavorite(current, in: scope, saved: !favorite)
+        })
+        let remove = action(L10n.text("sftp.locations.remove_favorite"), enabled: !saved.favorites.isEmpty) { _ in }
+        let removalMenu = NSMenu(); removalMenu.autoenablesItems = false
+        for path in saved.favorites {
+            removalMenu.addItem(action(SFTPPath.display(path)) { _ in
+                guard let scope else { return }; store.setFavorite(path, in: scope, saved: false)
+            })
+        }
+        remove.submenu = removalMenu; menu.addItem(remove)
+        menu.addItem(action(L10n.text("sftp.locations.clear_recent"), enabled: !saved.recent.isEmpty) { _ in
+            guard let scope else { return }; store.clearRecent(in: scope)
+        })
+        return menu
+    }
     func makeContextMenu(row: Int) -> NSMenu {
         if visible.indices.contains(row) {
             if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
@@ -134,15 +289,15 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let menu = NSMenu(); menu.autoenablesItems = false
         func item(_ title: String, enabled: Bool, mutation: Bool = false, action: @escaping (SFTPFilePane) -> Void) {
             let entry = ActionMenuItem(title) { [weak self] in
-                guard let self, self.available, !self.busy, self.directory == directory,
-                      self.listingRevision == revision, !mutation || self.mayMutate else { return }
+                guard let self, self.canInteract, self.directory == directory,
+                      self.listingRevision == revision, !mutation || self.canMutate else { return }
                 action(self)
             }
-            entry.isEnabled = available && !busy && enabled && (!mutation || mayMutate)
+            entry.isEnabled = canInteract && enabled && (!mutation || canMutate)
             menu.addItem(entry)
         }
         let transferable = !selected.isEmpty && selected.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
-        item(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), enabled: transferable) { $0.onTransfer?(selected) }
+        item(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), enabled: transferable && transferAvailable) { if $0.transferAvailable { $0.onTransfer?(selected) } }
         item(L10n.text("sftp_file_pane.open_folder"), enabled: selected.count == 1 && selected.first?.attributes.kind == .directory) { pane in
             guard let entry = selected.first, let path = try? SFTPPath.join(directory, entry.name) else { return }
             pane.navigate(path)
@@ -162,10 +317,10 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
     @objc private func go() { navigate(pathField.stringValue) }
     @objc private func openSelection() {
-        guard available, !busy, table.clickedRow >= 0, visible.indices.contains(table.clickedRow) else { return }
+        guard canInteract, table.clickedRow >= 0, visible.indices.contains(table.clickedRow) else { return }
         let entry = visible[table.clickedRow]
         if entry.attributes.kind == .directory, let path = try? SFTPPath.join(directory, entry.name) { navigate(path) }
-        else if entry.attributes.kind == .file { onTransfer?([entry]) }
+        else if entry.attributes.kind == .file { if transferAvailable { onTransfer?([entry]) } }
         else { message(L10n.text("sftp_file_pane.unsupported_file_type"), L10n.text("sftp_file_pane.symbolic_links_are_not_followed_and_device_files_are")) }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
@@ -191,14 +346,14 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
             } else { field.stringValue = "—" }
         default: break
         }
-        field.toolTip = SFTPPath.display(item.name); return field
+        field.toolTip = field.stringValue; return field
     }
     static func bytes(_ count: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .file) }
     private static func kind(_ kind: SFTPFileKind) -> String {
         switch kind { case .file: L10n.text("common.file"); case .directory: L10n.text("sftp_file_pane.folder"); case .symbolicLink: L10n.text("sftp_file_pane.symbolic_link"); case .other: L10n.text("sftp_file_pane.other") }
     }
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard available, !busy, visible.indices.contains(row) else { return nil }
+        guard canInteract, visible.indices.contains(row) else { return nil }
         let entry = visible[row], item = NSPasteboardItem()
         guard entry.attributes.kind == .file || entry.attributes.kind == .directory else { return nil }
         if remote {
@@ -221,13 +376,13 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard available, !busy else { return [] }
+        guard canInteract else { return [] }
         tableView.setDropRow(-1, dropOperation: .above) // Always the displayed directory, never a guessed hovered row.
         return (remote ? !localURLs(info).isEmpty : !remotePaths(info).isEmpty) ? .copy : []
     }
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
-        guard available, !busy else { return false }
+        guard canInteract else { return false }
         if remote { let urls = localURLs(info); guard !urls.isEmpty else { return false }; onUpload?(urls) }
         else { let paths = remotePaths(info); guard !paths.isEmpty else { return false }; onDownload?(paths) }
         return true

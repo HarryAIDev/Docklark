@@ -59,6 +59,7 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             entry.submenu = workspaceMenus.makeMenu(section, scope: WorkspaceMenuScope(system: true)); menu.addItem(entry)
         }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkSFTPPreview") as? Bool == true {
+            appearance.apply(.light)
             let browser = SFTPBrowserWindowController(session: sftpSession)
             sftpBrowser = browser; browser.showOfflinePreview(); NSApp.activate(ignoringOtherApps: true); return
         }

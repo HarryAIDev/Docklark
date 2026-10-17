@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build an isolated offline Debug app for native pointer/keyboard acceptance.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" ) ]]; then
-    printf 'Usage: %s [--home|--onboarding]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" ) ]]; then
+    printf 'Usage: %s [--home|--onboarding|--sftp]\n' "$0" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -30,6 +30,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>DocklarkOfflinePreview</key><true/>
 </dict></plist>
 PLIST
+if [[ "${1:-}" == "--sftp" ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkSFTPPreview bool true' "$app/Contents/Info.plist"
+fi
 if [[ "${1:-}" == "--home" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :DocklarkHomePreview bool true' "$app/Contents/Info.plist"
 fi

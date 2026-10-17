@@ -1050,3 +1050,31 @@
 "terminal_history.lines" = "历史记录行数";
 "terminal_history.note" = "立即作用于所有已打开及新建的终端。默认 10,000 行，可设置 1～100,000 行。减小上限会移除超限的最旧输出；已被淘汰的历史无法恢复。";
 "terminal_history.invalid" = "请输入 1～100,000 之间的整数。";
+
+// SFTP directory shortcuts and browser layout.
+"sftp.browser.connection" = "SSH 入口：%1$@ · 独立 SFTP";
+"sftp.browser.connection_info" = "关于此 SFTP 连接";
+"sftp.browser.empty" = "暂无传输任务";
+"sftp.browser.empty_hint" = "选中文件后点击上传或下载，也可在两侧之间拖拽文件。";
+"sftp.browser.summary" = "共 %1$@ 项 · 传输 %2$@ · 等待 %3$@ · 完成 %4$@ · 失败 %5$@";
+"sftp.browser.transfers" = "传输任务";
+"sftp.locations.choose_upload" = "选择文件…";
+"sftp.locations.clear_recent" = "清空最近访问";
+"sftp.locations.common" = "常用位置";
+"sftp.locations.desktop" = "桌面";
+"sftp.locations.documents" = "文稿";
+"sftp.locations.downloads" = "下载";
+"sftp.locations.favorite" = "收藏当前目录";
+"sftp.locations.favorites" = "收藏目录";
+"sftp.locations.menu" = "快捷目录";
+"sftp.locations.movies" = "影片";
+"sftp.locations.music" = "音乐";
+"sftp.locations.no_favorites" = "暂无收藏目录";
+"sftp.locations.no_recent" = "暂无访问记录";
+"sftp.locations.pictures" = "图片";
+"sftp.locations.recent" = "最近访问";
+"sftp.locations.remove_favorite" = "移除收藏";
+"sftp.locations.root" = "根目录";
+"sftp.locations.selected" = " · 已选 %1$@ 项";
+"sftp.locations.unfavorite" = "取消收藏当前目录";
+"sftp.locations.computer" = "此电脑";

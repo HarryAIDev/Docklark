@@ -1050,3 +1050,31 @@
 "terminal_history.lines" = "History lines";
 "terminal_history.note" = "Applies immediately to all open and future terminals. Default: 10,000; range: 1–100,000. Reducing the limit removes the oldest excess output. Discarded history cannot be recovered.";
 "terminal_history.invalid" = "Enter a whole number from 1 to 100,000.";
+
+// SFTP directory shortcuts and browser layout.
+"sftp.browser.connection" = "SSH: %1$@ · Dedicated SFTP";
+"sftp.browser.connection_info" = "About This SFTP Connection";
+"sftp.browser.empty" = "No transfers yet";
+"sftp.browser.empty_hint" = "Select files to upload or download, or drag them between panes.";
+"sftp.browser.summary" = "%1$@ total · %2$@ active · %3$@ waiting · %4$@ done · %5$@ failed";
+"sftp.browser.transfers" = "Transfers";
+"sftp.locations.choose_upload" = "Choose Files…";
+"sftp.locations.clear_recent" = "Clear Recent Folders";
+"sftp.locations.common" = "Common locations";
+"sftp.locations.desktop" = "Desktop";
+"sftp.locations.documents" = "Documents";
+"sftp.locations.downloads" = "Downloads";
+"sftp.locations.favorite" = "Favorite Current Folder";
+"sftp.locations.favorites" = "Favorite folders";
+"sftp.locations.menu" = "Quick folders";
+"sftp.locations.movies" = "Movies";
+"sftp.locations.music" = "Music";
+"sftp.locations.no_favorites" = "No favorite folders yet";
+"sftp.locations.no_recent" = "No recent folders yet";
+"sftp.locations.pictures" = "Pictures";
+"sftp.locations.recent" = "Recent folders";
+"sftp.locations.remove_favorite" = "Remove Favorite";
+"sftp.locations.root" = "Root Directory";
+"sftp.locations.selected" = " · %1$@ selected";
+"sftp.locations.unfavorite" = "Unfavorite Current Folder";
+"sftp.locations.computer" = "This Computer";

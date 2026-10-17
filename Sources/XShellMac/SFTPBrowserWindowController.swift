@@ -123,6 +123,12 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private let banner = NSTextField(wrappingLabelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let progressBar = NSProgressIndicator()
+    private let queueSummary = NSTextField(labelWithString: "")
+    private let queueEmpty = NSStackView()
+    private var cancelButton: NSButton?
+    private var retryButton: NSButton?
+    private var clearButton: NSButton?
+    private var refreshButton: NSButton?
     private var jobs: [SFTPBrowserJob] = []
     private var selectedJobIDs = Set<UUID>()
     private var updatingQueue = false
@@ -152,9 +158,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let stored = defaults.integer(forKey: "Docklark.SFTP.MaxConcurrentFiles")
         maxConcurrentFiles = (1...5).contains(stored) ? stored : 3
         self.session = session; generation = session.inputGeneration; entryLabel = session.endpointLabel
-        let identity = UUID()
-        localPane = SFTPFilePane(remote: false, path: NSHomeDirectory(), dragIdentity: identity)
-        remotePane = SFTPFilePane(remote: true, path: ".", dragIdentity: identity)
+        let identity = UUID(), shortcuts = SFTPDirectoryShortcutsStore(defaults: defaults)
+        localPane = SFTPFilePane(remote: false, path: NSHomeDirectory(), dragIdentity: identity, shortcutsStore: shortcuts)
+        remotePane = SFTPFilePane(remote: true, path: ".", dragIdentity: identity, shortcutsStore: shortcuts)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
@@ -162,7 +168,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
         window.contentViewController = contentController
-        build(); bind(localPane); bind(remotePane); window.center()
+        build(); bind(localPane); bind(remotePane); updateBrowserControls(); window.center()
+        window.initialFirstResponder = localPane.table
     }
     required init?(coder: NSCoder) { fatalError("Use init(session:)") }
     #if DEBUG
@@ -172,8 +179,41 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             SFTPEntry(name: "server-logs.tar.gz", attributes: .init(size: 240_000_000, permissions: 0o100600)),
             SFTPEntry(name: "release.zip", attributes: .init(size: 180_000_000, permissions: 0o100600)),
             SFTPEntry(name: "配置备份.tar", attributes: .init(size: 96_000_000, permissions: 0o100600))]
+        let shortcuts = SFTPDirectoryShortcutsStore(persists: false)
+        for pane in [localPane, remotePane] {
+            pane.shortcutsStore = shortcuts; pane.isSessionCurrent = { true }
+            pane.onNavigate = { [weak pane] path in
+                guard let pane else { return }
+                let home = pane.remote ? "/home/demo" : "/Users/demo"
+                let isHome = path.isEmpty || path == "." || (!pane.remote && path == NSHomeDirectory())
+                pane.show(path: isHome ? home : path, entries: entries, isHome: isHome)
+            }
+        }
+        refreshButton?.isEnabled = false
+        remotePane.directoryScope = .remote(host: "preview.invalid", port: 22, username: "demo")
+        localPane.localLocations = {
+            [SFTPDirectoryLocation(title: L10n.text("sftp.locations.computer"), path: "/Volumes", icon: .computer),
+             SFTPDirectoryLocation(title: "Macintosh HD", path: "/", icon: .volume),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.desktop"), path: "/Users/demo/Desktop", icon: .standardFolder(.desktopDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.downloads"), path: "/Users/demo/Downloads", icon: .standardFolder(.downloadsDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.documents"), path: "/Users/demo/Documents", icon: .standardFolder(.documentDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.pictures"), path: "/Users/demo/Pictures", icon: .standardFolder(.picturesDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.music"), path: "/Users/demo/Music", icon: .standardFolder(.musicDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp.locations.movies"), path: "/Users/demo/Movies", icon: .standardFolder(.moviesDirectory)),
+             SFTPDirectoryLocation(title: L10n.text("sftp_file_pane.home"), path: "/Users/demo", icon: .home)]
+        }
+        localPane.show(path: "/Users/demo/Downloads", entries: entries)
         localPane.show(path: "/Users/demo/Desktop", entries: entries)
+        remotePane.show(path: "/home/demo", entries: entries, isHome: true)
         remotePane.show(path: "/srv/releases", entries: entries)
+        shortcuts.setFavorite("/Users/demo/Desktop", in: .local, saved: true)
+        if let scope = remotePane.directoryScope {
+            shortcuts.setFavorite("/srv/releases", in: scope, saved: true)
+            shortcuts.setFavorite("/var/log", in: scope, saved: true)
+        }
+        localPane.transferAvailable = true; remotePane.transferAvailable = true
+        localPane.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        remotePane.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         localPane.mayMutate = false; remotePane.mayMutate = false
         window?.title = L10n.text("sftp_browser_window_controller.file_transfer_offline_preview_docklark")
         banner.stringValue = L10n.text("sftp_browser_window_controller.offline_preview_with_sample_transfer_queue_data_no_server")
@@ -215,8 +255,23 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func build() {
         guard let content = window?.contentView else { return }
-        banner.stringValue = L10n.text("sftp_browser_window_controller.ssh_endpoint_dedicated_sftp_channel_does_not_follow_cd", "\(entryLabel)")
+        let connectionInfo = L10n.text("sftp_browser_window_controller.ssh_endpoint_dedicated_sftp_channel_does_not_follow_cd", entryLabel)
+        banner.stringValue = L10n.text("sftp.browser.connection", entryLabel)
         banner.font = .systemFont(ofSize: 12); banner.textColor = .secondaryLabelColor
+        banner.maximumNumberOfLines = 2; banner.lineBreakMode = .byTruncatingMiddle; banner.toolTip = connectionInfo
+        banner.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let info = ActionButton(L10n.text("sftp.browser.connection_info")) {
+            message(L10n.text("sftp.browser.connection_info"), connectionInfo)
+        }
+        info.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: info.title)
+        info.imagePosition = .imageOnly; info.isBordered = false; info.hoverFeedback.enabled = true
+        info.toolTip = connectionInfo; info.setAccessibilityLabel(info.title)
+        info.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        let hidden = NSButton(checkboxWithTitle: L10n.text("sftp_browser_window_controller.show_hidden_files"), target: self, action: #selector(toggleHidden(_:)))
+        hidden.font = .systemFont(ofSize: 11)
+        let refresh = ActionButton(L10n.text("sftp_browser_window_controller.refresh_both_panes")) { [weak self] in self?.refreshBoth() }
+        refreshButton = refresh
+        let header = NSStackView(views: [banner, info, NSView(), hidden, refresh]); header.spacing = 8
         fileSplit.splitView.isVertical = true; fileSplit.splitView.dividerStyle = .thin
         for pane in [localPane, remotePane] {
             let controller = NSViewController(); controller.view = pane
@@ -225,41 +280,65 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
         contentController.addChild(fileSplit)
         let split = fileSplit.view
-        let hidden = NSButton(checkboxWithTitle: L10n.text("sftp_browser_window_controller.show_hidden_files"), target: self, action: #selector(toggleHidden(_:)))
-        let choose = ActionButton(L10n.text("sftp_browser_window_controller.choose_files_folders_to_upload")) { [weak self] in self?.chooseUpload() }
-        let refresh = ActionButton(L10n.text("sftp_browser_window_controller.refresh_both_panes")) { [weak self] in self?.refreshBoth() }
         let cancel = ActionButton(L10n.text("sftp_browser_window_controller.cancel_selected")) { [weak self] in self?.cancelSelected() }
         let retry = ActionButton(L10n.text("sftp_browser_window_controller.retry_selected")) { [weak self] in self?.retrySelected() }
         let clear = ActionButton(L10n.text("sftp_browser_window_controller.clear_finished")) { [weak self] in
             self?.jobs.removeAll { $0.state != .running && $0.state != .waiting }; self?.updateQueue()
         }
-        concurrencyButton.addItems(withTitles: (1...5).map { L10n.text("sftp_browser_window_controller.concurrent_transfers", "\($0)") })
+        cancelButton = cancel; retryButton = retry; clearButton = clear
+        concurrencyButton.addItems(withTitles: (1...5).map { L10n.text("sftp_browser_window_controller.concurrent_transfers", String($0)) })
         concurrencyButton.selectItem(at: maxConcurrentFiles - 1)
         concurrencyButton.controlSize = .small; concurrencyButton.font = .systemFont(ofSize: 11)
         concurrencyButton.target = self; concurrencyButton.action = #selector(changeConcurrency)
         concurrencyButton.toolTip = L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers_files_inside_folders_share_this")
         concurrencyButton.setAccessibilityLabel(L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers"))
-        let actions = NSStackView(views: [choose, refresh, hidden, concurrencyButton, cancel, retry, clear]); actions.spacing = 6
-        let queueScroll = NSScrollView(); queueScroll.documentView = queue; queueScroll.hasVerticalScroller = true
-        queueScroll.borderType = .bezelBorder; queueScroll.autohidesScrollers = true
-        queue.delegate = self; queue.dataSource = self; queue.allowsMultipleSelection = true; queue.rowHeight = 24
+        let queueTitle = label(L10n.text("sftp.browser.transfers")); queueTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        queueSummary.font = .systemFont(ofSize: 11); queueSummary.textColor = .secondaryLabelColor
+        queueSummary.lineBreakMode = .byTruncatingTail
+        queueSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let actions = NSStackView(views: [queueTitle, queueSummary, NSView(), concurrencyButton, cancel, retry, clear]); actions.spacing = 8
+        let queueScroll = NSScrollView(); queueScroll.documentView = queue
+        queueScroll.hasVerticalScroller = true; queueScroll.hasHorizontalScroller = true
+        queueScroll.borderType = .lineBorder; queueScroll.autohidesScrollers = true
+        queue.delegate = self; queue.dataSource = self; queue.allowsMultipleSelection = true; queue.rowHeight = 36
+        queue.style = .fullWidth
         queue.usesAlternatingRowBackgroundColors = true; queue.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, title, width) in [("name", L10n.text("sftp_browser_window_controller.task"), 270.0), ("state", L10n.text("sftp_browser_window_controller.status"), 80.0), ("progress", L10n.text("sftp_browser_window_controller.progress_size"), 190.0), ("speed", L10n.text("sftp_browser_window_controller.average_speed"), 100.0), ("detail", L10n.text("sftp_browser_window_controller.path_result"), 470.0)] {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = title; column.width = width; queue.addTableColumn(column)
+        for (id, title, width) in [("name", L10n.text("sftp_browser_window_controller.task"), 215.0), ("state", L10n.text("sftp_browser_window_controller.status"), 100.0), ("progress", L10n.text("sftp_browser_window_controller.progress_size"), 190.0), ("speed", L10n.text("sftp_browser_window_controller.average_speed"), 100.0), ("detail", L10n.text("sftp_browser_window_controller.path_result"), 330.0)] {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = title; column.width = width
+            column.minWidth = id == "detail" ? 180 : width
+            column.resizingMask = id == "detail" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            queue.addTableColumn(column)
         }
         queue.setAccessibilityLabel(L10n.text("sftp_browser_window_controller.file_transfer_queue"))
+        let queueArea = NSView(); pin(queueScroll, to: queueArea)
+        let emptyTitle = label(L10n.text("sftp.browser.empty")); emptyTitle.font = .systemFont(ofSize: 13, weight: .medium)
+        let emptyHint = label(L10n.text("sftp.browser.empty_hint")); emptyHint.textColor = .secondaryLabelColor
+        queueEmpty.orientation = .vertical; queueEmpty.alignment = .centerX; queueEmpty.spacing = 6
+        queueEmpty.addArrangedSubview(emptyTitle); queueEmpty.addArrangedSubview(emptyHint)
+        queueEmpty.translatesAutoresizingMaskIntoConstraints = false; queueArea.addSubview(queueEmpty)
+        NSLayoutConstraint.activate([
+            queueEmpty.centerXAnchor.constraint(equalTo: queueArea.centerXAnchor),
+            queueEmpty.centerYAnchor.constraint(equalTo: queueArea.centerYAnchor, constant: 10),
+            queueEmpty.widthAnchor.constraint(lessThanOrEqualTo: queueArea.widthAnchor, constant: -24)
+        ])
         progressBar.isIndeterminate = false; progressBar.minValue = 0; progressBar.maxValue = 1; progressBar.style = .bar
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.maximumNumberOfLines = 2
-        detail.stringValue = L10n.text("sftp_browser_window_controller.drag_or_double_click_regular_files_to_queue_a")
-        let root = NSStackView(views: [banner, split, actions, queueScroll, progressBar, detail])
+        let separator = NSBox(); separator.boxType = .separator
+        let root = NSStackView(views: [header, split, separator, actions, queueArea, progressBar, detail])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
-        pin(root, to: content, inset: 10)
-        for child in [banner, split, actions, queueScroll, progressBar, detail] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        queueScroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
+        pin(root, to: content, inset: 12)
+        for child in [header, split, separator, actions, queueArea, progressBar, detail] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        queueArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        queueArea.heightAnchor.constraint(lessThanOrEqualToConstant: 170).isActive = true
+        let queueHeight = queueArea.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.23)
+        queueHeight.priority = .defaultHigh; queueHeight.isActive = true
         split.heightAnchor.constraint(greaterThanOrEqualToConstant: 310).isActive = true
+        updateQueue()
     }
     private func bind(_ pane: SFTPFilePane) {
         let remote = pane.remote
+        pane.isSessionCurrent = { [weak self] in self?.isAvailable == true }
+        pane.onChooseUpload = { [weak self] in self?.chooseUpload() }
         pane.onNavigate = { [weak self] path in self?.navigate(remote: remote, path: path) }
         pane.onTransfer = { [weak self] entries in
             guard let self else { return }
@@ -296,6 +375,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         self.endpoint = endpoint
+        remotePane.directoryScope = SFTPDirectoryScope(endpoint: endpoint)
         navigate(remote: true, path: path)
     }
     private func navigate(remote: Bool, path: String) {
@@ -312,7 +392,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             "replaces_pending": String(listingTokens[remote] != nil)])
         listingTokens[remote]?.1.cancel(); listingTokens[remote] = (id, token)
         pane.busy = true
-        if remote { remoteReady = false; connectionError = nil; remotePane.mayMutate = false } else { localReady = false }
+        if remote { remoteReady = false; connectionError = nil } else { localReady = false }
+        updateBrowserControls()
         Task.detached(priority: .userInitiated) { [weak self] in
             let result: Result<(String, [SFTPEntry]), Error>
             do {
@@ -335,16 +416,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 switch result {
                 case .success(let listing):
                     trace.finish("displayed", fields: ["entries": String(listing.1.count)])
-                    pane.show(path: listing.0, entries: listing.1)
+                    pane.show(path: listing.0, entries: listing.1, isHome: remote && requested == ".")
                     if remote {
                         self.remoteReady = true; self.connectionError = nil
-                        self.remotePane.mayMutate = !self.hasActiveJobs && self.mutationToken == nil
                     } else { self.localReady = true }
                 case .failure(let error):
                     let reason = SFTPPath.display(error.localizedDescription)
                     if remote { self.connectionError = reason }
                     pane.showError(reason + (remote ? L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is") : ""))
                 }
+                self.updateBrowserControls()
             }
         }
     }
@@ -427,8 +508,21 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
     private func updateMutationAvailability() {
-        let allowed = !hasActiveJobs && mutationToken == nil
-        localPane.mayMutate = allowed; remotePane.mayMutate = allowed && remoteReady
+        let allowed = isAvailable && !hasActiveJobs && mutationToken == nil
+        localPane.mayMutate = allowed && localReady; remotePane.mayMutate = allowed && remoteReady
+    }
+    private func updateBrowserControls() {
+        let ready = isAvailable && remoteReady && localReady && !localPane.busy && !remotePane.busy
+        localPane.transferAvailable = ready; remotePane.transferAvailable = ready
+        localPane.chooseUploadAvailable = isAvailable && remoteReady && !remotePane.busy
+        updateMutationAvailability()
+    }
+    private func updateQueueActions() {
+        let selected = queue.selectedRowIndexes.compactMap { jobs.indices.contains($0) ? jobs[$0] : nil }
+        cancelButton?.isEnabled = isAvailable && selected.contains { ($0.state == .waiting || $0.state == .running) && !$0.cancellation.isCancelled }
+        retryButton?.isEnabled = isAvailable && selected.contains { $0.state == .failed || $0.state == .cancelled }
+        clearButton?.isEnabled = jobs.contains { $0.state != .running && $0.state != .waiting }
+        concurrencyButton.isEnabled = isAvailable
     }
     private func receive(_ progress: SFTPProgress, for id: UUID) {
         guard !closed, let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .running else { return }
@@ -457,7 +551,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     }
     private func cancelSelected() {
         RuntimeLog.shared.debug("sftp_ui", "cancel_selected", fields: ["generation": generation.uuidString, "items": String(queue.selectedRowIndexes.count)])
-        for index in queue.selectedRowIndexes where jobs.indices.contains(index) {
+        guard isAvailable else { return }
+        for index in queue.selectedRowIndexes where jobs.indices.contains(index) && (jobs[index].state == .waiting || jobs[index].state == .running) {
             jobs[index].cancellation.cancel(); scheduler?.cancel(jobs[index].id)
             if jobs[index].state == .waiting && !submittedJobs.contains(jobs[index].id) { jobs[index].state = .cancelled }
         }
@@ -488,6 +583,14 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let selection = IndexSet(jobs.indices.filter { selectedJobIDs.contains(jobs[$0].id) })
         queue.reloadData(); queue.selectRowIndexes(selection, byExtendingSelection: false)
         selectedJobIDs = Set(selection.map { jobs[$0].id }); updatingQueue = false
+        queueEmpty.isHidden = !jobs.isEmpty
+        queue.usesAlternatingRowBackgroundColors = !jobs.isEmpty
+        progressBar.isHidden = jobs.isEmpty
+        queueSummary.stringValue = L10n.text("sftp.browser.summary", String(jobs.count),
+            String(jobs.filter { $0.state == .running }.count), String(jobs.filter { $0.state == .waiting }.count),
+            String(jobs.filter { $0.state == .completed }.count), String(jobs.filter { $0.state == .failed }.count))
+        queueSummary.toolTip = queueSummary.stringValue
+        updateQueueActions()
         let progressing = jobs.compactMap(\.progress)
         let bytes = progressing.reduce(0.0) { $0 + Double($1.completedBytes) }
         let total = progressing.reduce(0.0) { $0 + Double($1.totalBytes) }
@@ -514,28 +617,48 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !updatingQueue else { return }
         selectedJobIDs = Set(queue.selectedRowIndexes.compactMap { jobs.indices.contains($0) ? jobs[$0].id : nil })
+        updateQueueActions()
     }
     func numberOfRows(in tableView: NSTableView) -> Int { jobs.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard jobs.indices.contains(row) else { return nil }
-        let job = jobs[row], field = NSTextField(labelWithString: "")
-        field.font = .systemFont(ofSize: 11); field.lineBreakMode = .byTruncatingMiddle
+        let job = jobs[row]
+        var text = ""
         switch tableColumn?.identifier.rawValue {
-        case "name": field.stringValue = SFTPPath.display(job.request.name)
-        case "state": field.stringValue = job.state.title
+        case "name": text = SFTPPath.display(job.request.name)
+        case "state":
+            let cell = (tableView.makeView(withIdentifier: SFTPStatusCell.reuseIdentifier, owner: nil) as? SFTPStatusCell) ?? SFTPStatusCell(frame: .zero)
+            let style: (String, NSColor)
+            switch job.state {
+            case .waiting: style = ("clock", .secondaryLabelColor)
+            case .running: style = ("arrow.up.arrow.down", .controlAccentColor)
+            case .completed: style = ("checkmark.circle.fill", .systemGreen)
+            case .failed: style = ("exclamationmark.triangle.fill", .systemRed)
+            case .cancelled: style = ("xmark.circle", .secondaryLabelColor)
+            }
+            cell.configure(title: job.state.title, symbol: style.0, color: style.1); return cell
         case "progress":
             if let progress = job.progress {
                 let percent = job.state == .completed ? 100 : Int(progress.fraction * 100)
-                field.stringValue = "\(percent)% · \(SFTPFilePane.bytes(progress.completedBytes))/\(SFTPFilePane.bytes(progress.totalBytes))"
-            } else { field.stringValue = job.state == .running ? L10n.text("sftp_browser_window_controller.preparing") : (job.state == .completed ? "100%" : "—") }
+                text = "\(percent)% · \(SFTPFilePane.bytes(progress.completedBytes))/\(SFTPFilePane.bytes(progress.totalBytes))"
+            } else { text = job.state == .running ? L10n.text("sftp_browser_window_controller.preparing") : (job.state == .completed ? "100%" : "—") }
         case "speed":
             if let speed = job.averageSpeed(at: ProcessInfo.processInfo.systemUptime) {
-                field.stringValue = speed == 0 ? "0 B/s" : SFTPFilePane.bytes(speed) + "/s"
-            } else { field.stringValue = "—" }
-        case "detail": field.stringValue = job.detail.isEmpty ? SFTPPath.display(job.request.description) : job.detail
+                text = speed == 0 ? "0 B/s" : SFTPFilePane.bytes(speed) + "/s"
+            } else { text = "—" }
+        case "detail": text = job.detail.isEmpty ? SFTPPath.display(job.request.description) : job.detail
         default: break
         }
-        field.toolTip = SFTPPath.display(job.request.description) + (job.detail.isEmpty ? "" : "\n" + job.detail); return field
+        if tableColumn?.identifier.rawValue == "progress" {
+            let cell = (tableView.makeView(withIdentifier: SFTPProgressCell.reuseIdentifier, owner: nil) as? SFTPProgressCell) ?? SFTPProgressCell(frame: .zero)
+            cell.configure(title: text, fraction: job.state == .completed ? 1 : job.progress?.fraction)
+            return cell
+        }
+        let identifier = NSUserInterfaceItemIdentifier("SFTP.Queue." + (tableColumn?.identifier.rawValue ?? "text"))
+        let cell = (tableView.makeView(withIdentifier: identifier, owner: nil) as? SFTPQueueTextCell) ?? SFTPQueueTextCell(frame: .zero)
+        cell.identifier = identifier
+        cell.configure(text: text, tooltip: SFTPPath.display(job.request.description) + (job.detail.isEmpty ? "" : "\n" + job.detail))
+        return cell
     }
     private func askName(_ title: String, initial: String = "") -> String? {
         let input = NSTextField(string: initial); input.frame.size = NSSize(width: 360, height: 26)
