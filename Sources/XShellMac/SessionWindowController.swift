@@ -38,6 +38,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     var selectedTabID: UUID? { layout.pane(layout.activePane)?.selected }
     var selected: SSHSession? { selectedTabID.flatMap { storage[$0]?.session } }
     var hasRunningSession: Bool { sessions.contains { $0.isRunning } }
+    var unreadCount: Int { sessions.filter { $0.activity.state.hasUnreadOutput }.count }
+    var activityWindowIsForeground: (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
     var acceptsSessionMoves: Bool { !isClosed && !closeAfterExit && window?.attachedSheet == nil && NSApp.modalWindow == nil }
 
     init(store: CatalogStore, allowsConnections: Bool = true, recents: RecentConnectionsStore = .shared, showsStartPage: Bool = true,
@@ -61,6 +63,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         opacitySettings.register(window)
         NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged(_:)), name: CatalogStore.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(viewPreferencesChanged(_:)), name: WorkspaceViewPreferences.changed, object: viewPreferences)
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(activityVisibilityChanged(_:)), name: name, object: nil)
+        }
         applyViewPreferences()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
@@ -116,6 +121,18 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             guard let self, let session else { return }; self.activateSearchResult(session.id); self.showSearch()
         }
         session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
+        session.activity.isViewed = { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return self.isViewing(session.id)
+        }
+        session.activity.onUnreadChanged = { [weak self, weak session] in
+            guard let self, let session, self.acceptsCommandRouting, self.storage[session.id]?.session === session else { return }
+            self.refreshActivityIndicators()
+        }
+        session.activity.onTrafficChanged = { [weak self, weak session] in
+            guard let self, let session, self.acceptsCommandRouting, self.storage[session.id]?.session === session else { return }
+            for pane in self.panes.values where pane.state?.selected == session.id { pane.refreshTraffic() }
+        }
         session.onChanged = { [weak self, weak session] in
             guard let self, let session, self.storage[session.id]?.session === session else { return }
             let presentation = "\(session.state)|\(session.tabTitle(showTerminalTitle: self.viewPreferences.shows(.terminalTitle)))|\(session.endpointLabel)"
@@ -238,18 +255,38 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard storage[id] != nil else { return }
         let changed = selectedTabID != id
         layout.select(id); onFocused?(); refreshAll()
+        if let paneID = layout.containing(id)?.id { panes[paneID]?.revealSelectedTab() }
         if focusTerminal { focusSelected() }
         if changed { searchController?.workspaceChanged() }
     }
-    private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus() }
+    private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus(); markVisibleSessionsRead() }
     private func refreshStatus() {
         updateMinimumSize()
         panes.values.forEach { $0.refreshStatus() }
-        let s = selected
         commandToolbar?.refresh()
-        window?.title = s.map { "\($0.displayName) · Docklark" } ?? L10n.text("session_window_controller.docklark_ssh_workspace")
+        updateWindowTitle()
         NotificationCenter.default.post(name: WorkspaceCommandController.recipientsChanged, object: self)
     }
+    func isViewing(_ id: UUID) -> Bool {
+        guard acceptsCommandRouting, let window, window.isVisible, !window.isMiniaturized, activityWindowIsForeground(window),
+              let pane = layout.containing(id), pane.selected == id, let controller = panes[pane.id] else { return false }
+        let container = controller.terminalContainer
+        return container.window === window && !container.isHiddenOrHasHiddenAncestor && !container.visibleRect.isEmpty
+    }
+    func markVisibleSessionsRead() {
+        for session in sessions where isViewing(session.id) { session.activity.markRead() }
+    }
+    private func refreshActivityIndicators() {
+        for pane in panes.values { pane.refreshActivityIndicators() }
+        updateWindowTitle()
+    }
+    private func updateWindowTitle() {
+        let base = selected.map { "\($0.displayName) · Docklark" } ?? L10n.text("session_window_controller.docklark_ssh_workspace")
+        let count = unreadCount
+        let title = base + (count > 0 ? " " + L10n.plural("activity.window_updates", count: count) : "")
+        if window?.title != title { window?.title = title }
+    }
+    @objc private func activityVisibilityChanged(_ note: Notification) { markVisibleSessionsRead() }
     func showSearch() {
         guard !sessions.isEmpty else { return }
         if searchController == nil { searchController = TerminalSearchController(workspace: self) }
@@ -316,6 +353,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
                 searchController?.sessionWillLeave(id)
                 old.terminal.clearSearchHighlights(); old.view.removeFromSuperview(); runningState.removeValue(forKey: id)
                 old.onChanged = nil; old.onFinished = nil; old.onOutputChanged = nil
+                old.activity.isViewed = { false }; old.activity.onUnreadChanged = nil; old.activity.onTrafficChanged = nil
             }
             entry.home?.view.removeFromSuperview()
         }
@@ -333,7 +371,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         else { focusSelected() }
     }
     func stopSession() { sessions.forEach { $0.close() } }
-    func windowDidBecomeKey(_ notification: Notification) { onFocused?() }
+    func windowDidBecomeKey(_ notification: Notification) { onFocused?(); markVisibleSessionsRead() }
+    func windowDidDeminiaturize(_ notification: Notification) { markVisibleSessionsRead() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { markVisibleSessionsRead() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasRunningSession else { return true }
         if closeAfterExit { return false }

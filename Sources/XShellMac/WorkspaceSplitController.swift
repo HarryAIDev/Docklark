@@ -23,6 +23,9 @@ final class WorkspaceSplitController: NSSplitViewController {
             let item = NSSplitViewItem(viewController: controller)
             item.minimumThickness = minimum; item.canCollapse = false; addSplitViewItem(item)
         }
+        // Pin the custom surface to AppKit's controller wrapper. Autoresizing masks
+        // can retain a stale trailing margin after compact chrome changes its size.
+        if splitView !== view { pin(splitView, to: view) }
         NotificationCenter.default.addObserver(self, selector: #selector(dividerChanged),
                                                name: NSSplitView.didResizeSubviewsNotification, object: splitView)
     }

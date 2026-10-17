@@ -76,6 +76,11 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var transferFraction: Double { transferState.fraction }
     var onChanged: (() -> Void)?
     var onOutputChanged: (() -> Void)?
+    lazy var activity = SessionActivityController(generation: inputGeneration)
+    var statusPresentation: SessionStatusPresentation {
+        let size = terminal.terminalDimensions
+        return SessionStatusPresentation(state: state, columns: size.cols, rows: size.rows)
+    }
     var onFinished: (() -> Void)?
     var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && (!state.isRemote || !transfer.isBusy) }
@@ -192,12 +197,23 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func feed(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
         terminal.feed(byteArray: bytes[...]); onOutputChanged?()
+        activity.recordOutput(generation: inputGeneration)
     }
+    #if DEBUG
+    /// Only separately stamped offline preview bundles can inject sample terminal output.
+    func receivePreviewOutput(_ text: String) {
+        guard Bundle.main.object(forInfoDictionaryKey: "DocklarkOfflinePreview") as? Bool == true,
+              !isRunning, state != .closed, !text.isEmpty else { return }
+        activity.recordReceived(generation: inputGeneration); feed(Array(text.utf8))
+    }
+    #endif
     private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
         if newTarget {
             (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
             inputGeneration = UUID(); clearWriter()
+            activity.resetTransport(generation: inputGeneration)
             // Cancel a partial escape and leave a dead application's alternate
             // screen/key modes, preserving the primary buffer and scrollback.
             terminal.feed(text: "\u{18}\u{1b}[?1047l\u{1b}[<999u\u{1b}[?2004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l")
@@ -388,10 +404,14 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
+        guard !bytes.isEmpty else { return }
         if remoteProcess?.id == id, state.isRemote, !disconnecting {
+            activity.recordReceived(generation: inputGeneration)
             if state == .connected { transfer.consume(Array(bytes)) } else { feed(Array(bytes)) }
         }
-        else if localProcess?.id == id, state == .local { feed(Array(bytes)) }
+        else if localProcess?.id == id, state == .local {
+            activity.recordReceived(generation: inputGeneration); feed(Array(bytes))
+        }
     }
     private func ended(_ id: UUID, exitCode: Int32?, error: String?) {
         if remoteProcess?.id == id {
@@ -431,14 +451,15 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func pumpWriter() {
         guard !writing, !outgoing.isEmpty, let process, state.acceptsInput, !disconnecting else { return }
         writing = true
-        let bytes = outgoing[0], ticket = generation
+        let bytes = outgoing[0], ticket = generation, activityGeneration = inputGeneration
         process.send(data: bytes[...]) { [weak self] result in
             Task { @MainActor in
                 guard let self, self.generation == ticket else { return }
                 if !self.outgoing.isEmpty { self.queuedBytes -= self.outgoing.removeFirst().count }
                 self.writing = false
                 switch result {
-                case .success: self.pumpWriter()
+                case .success:
+                    self.activity.recordSent(generation: activityGeneration); self.pumpWriter()
                 case .failure:
                     self.interruptTransfer(L10n.text("ssh_session.unable_to_write_to_the_terminal_the_connection_was"))
                     if self.state.isRemote { self.disconnect() } else { self.close() }

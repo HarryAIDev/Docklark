@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build an isolated offline Debug app for native pointer/keyboard acceptance.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" ) ]]; then
-    printf 'Usage: %s [--home|--onboarding|--sftp]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" ) ]]; then
+    printf 'Usage: %s [--home|--onboarding|--sftp|--activity]\n' "$0" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -11,6 +11,7 @@ xcrun swift build --arch arm64 --product XShellMac
 bin_dir="$(xcrun swift build --arch arm64 --show-bin-path)"
 app="$root/build/preview.noindex/Docklark Preview.app"
 if [[ "${1:-}" == "--onboarding" ]]; then app="$root/build/preview.noindex/Docklark Onboarding Preview.app"; fi
+if [[ "${1:-}" == "--activity" ]]; then app="$root/build/preview.noindex/Docklark Activity Preview.app"; fi
 # Remove only the obsolete resource layout left by earlier development previews.
 if [[ -d "$app/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/XShellMac_SessionCore.bundle"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -35,6 +36,11 @@ if [[ "${1:-}" == "--sftp" ]]; then
 fi
 if [[ "${1:-}" == "--home" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :DocklarkHomePreview bool true' "$app/Contents/Info.plist"
+fi
+if [[ "${1:-}" == "--activity" ]]; then
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.activity-preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Activity Preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkActivityPreview bool true' "$app/Contents/Info.plist"
 fi
 if [[ "${1:-}" == "--onboarding" ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.onboarding-preview' "$app/Contents/Info.plist"

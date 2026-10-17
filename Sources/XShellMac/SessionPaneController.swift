@@ -6,6 +6,12 @@ final class SessionPaneView: NSView {
     weak var controller: SessionPaneController?
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); controller?.refreshMonitoring() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); controller?.updateAccent() }
+    override func layout() { super.layout(); controller?.layoutNavigation() }
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = frame.size != newSize
+        super.setFrameSize(newSize)
+        if changed { controller?.updateCompactNavigation(); needsLayout = true }
+    }
 }
 
 @MainActor
@@ -13,6 +19,13 @@ final class SessionPaneController: NSViewController {
     let id: UUID
     weak var workspace: SessionWindowController?
     let tabBar = HorizontalBar(height: 30, overlayScrolling: true, row: SessionTabRow())
+    let tabStrip = NSView()
+    let scrollLeftButton = TabNavigationButton(frame: .zero)
+    let scrollRightButton = TabNavigationButton(frame: .zero)
+    let tabListButton = TabNavigationButton(frame: .zero)
+    let statusAccessory = SessionStatusAccessoryView(frame: .zero)
+    private var tabToReveal: UUID?
+    private var lastTabViewportWidth: CGFloat = 0
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
@@ -57,18 +70,55 @@ final class SessionPaneController: NSViewController {
         tabBar.scrollsVerticallyToHorizontally = true; tabBar.coordinatesButtonHover = true
         tabBar.row.alignment = .bottom
         tabBar.row.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 0, right: 6)
+        let navigation = NSStackView(); navigation.spacing = 0; navigation.alignment = .centerY
+        for (button, symbol, key, identifier) in [
+            (scrollLeftButton, "chevron.left", "activity.scroll_left", "Docklark.Tabs.ScrollLeft"),
+            (scrollRightButton, "chevron.right", "activity.scroll_right", "Docklark.Tabs.ScrollRight"),
+            (tabListButton, "chevron.down", "activity.pane_tabs", "Docklark.Tabs.List")
+        ] {
+            button.title = ""; button.bezelStyle = .smallSquare; button.isBordered = false; button.imagePosition = .imageOnly
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: L10n.text(key))
+            button.toolTip = L10n.text(key); button.setAccessibilityLabel(L10n.text(key))
+            button.identifier = NSUserInterfaceItemIdentifier(identifier)
+            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            navigation.addArrangedSubview(button)
+        }
+        scrollLeftButton.handler = { [weak self] in self?.scrollTabs(direction: -1) }
+        scrollRightButton.handler = { [weak self] in self?.scrollTabs(direction: 1) }
+        tabListButton.handler = { [weak self] in
+            guard let self, let workspace = self.workspace else { return }
+            WorkspaceSessionMenu.make(workspace: workspace, scope: .pane(self.id))
+                .popUp(positioning: nil, at: NSPoint(x: 0, y: self.tabListButton.bounds.minY), in: self.tabListButton)
+        }
+        tabBar.onViewportChanged = { [weak self] in self?.tabViewportChanged() }
+        tabStrip.translatesAutoresizingMaskIntoConstraints = false
+        navigation.translatesAutoresizingMaskIntoConstraints = false
+        tabStrip.addSubview(tabBar); tabStrip.addSubview(navigation)
+        NSLayoutConstraint.activate([
+            tabStrip.heightAnchor.constraint(equalToConstant: 30),
+            tabBar.leadingAnchor.constraint(equalTo: tabStrip.leadingAnchor), tabBar.topAnchor.constraint(equalTo: tabStrip.topAnchor),
+            tabBar.trailingAnchor.constraint(equalTo: navigation.leadingAnchor, constant: -4),
+            navigation.trailingAnchor.constraint(equalTo: tabStrip.trailingAnchor, constant: -6),
+            navigation.centerYAnchor.constraint(equalTo: tabStrip.centerYAnchor)
+        ])
         accentStrip.wantsLayer = true
         accentStrip.identifier = NSUserInterfaceItemIdentifier("Docklark.TabAccent")
         monitorBar.scrollsAllMetrics = true
         monitorOverflow = HorizontalOverflowView(content: monitorBar, height: 30, minimumWidth: monitorBar.scrollingContentWidth)
         monitorHost.addSubview(monitorOverflow)
+        statusAccessory.translatesAutoresizingMaskIntoConstraints = false; monitorHost.addSubview(statusAccessory)
+        statusAccessory.menuProvider = { [weak self] in
+            guard let self, let workspace = self.workspace else { return NSMenu() }
+            return WorkspaceSessionMenu.make(workspace: workspace, scope: .window)
+        }
         monitorBar.onContentWidthChanged = { [weak self] in
             guard let self else { return }; self.monitorOverflow.minimumContentWidth = self.monitorBar.scrollingContentWidth
         }
-        let stack = NSStackView(views: [tabBar, accentStrip, terminalContainer, monitorHost])
+        let stack = NSStackView(views: [tabStrip, accentStrip, terminalContainer, monitorHost])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
         stack.distribution = .fill
-        for child in [tabBar, accentStrip, terminalContainer, monitorHost] {
+        for child in [tabStrip, accentStrip, terminalContainer, monitorHost] {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         terminalContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -78,8 +128,11 @@ final class SessionPaneController: NSViewController {
             terminalMinimumHeight,
             monitorHost.heightAnchor.constraint(equalToConstant: 38),
             monitorOverflow.leadingAnchor.constraint(equalTo: monitorHost.leadingAnchor, constant: 8),
-            monitorOverflow.trailingAnchor.constraint(equalTo: monitorHost.trailingAnchor, constant: -8),
-            monitorOverflow.topAnchor.constraint(equalTo: monitorHost.topAnchor, constant: 3)
+            monitorOverflow.trailingAnchor.constraint(equalTo: statusAccessory.leadingAnchor, constant: -6),
+            monitorOverflow.topAnchor.constraint(equalTo: monitorHost.topAnchor, constant: 3),
+            statusAccessory.trailingAnchor.constraint(equalTo: monitorHost.trailingAnchor, constant: -8),
+            statusAccessory.centerYAnchor.constraint(equalTo: monitorOverflow.centerYAnchor),
+            statusAccessory.heightAnchor.constraint(equalToConstant: 30)
         ])
         pin(stack, to: view); applyVisibility()
     }
@@ -90,6 +143,7 @@ final class SessionPaneController: NSViewController {
     func applyVisibility() {
         guard let preferences = workspace?.viewPreferences else { return }
         tabBar.isHidden = !preferences.isVisible(.tabs)
+        tabStrip.isHidden = tabBar.isHidden
         monitorHost.isHidden = !preferences.isVisible(.monitor)
         refreshMonitoring()
     }
@@ -102,6 +156,7 @@ final class SessionPaneController: NSViewController {
     }
     func refresh() {
         guard let state else { return }
+        let reveal = shownID != state.selected || tabButtons.isEmpty
         if shownID != state.selected || terminalContainer.subviews.isEmpty {
             shownID = state.selected
             terminalContainer.subviews.forEach { $0.removeFromSuperview() }
@@ -135,7 +190,46 @@ final class SessionPaneController: NSViewController {
         ])
         items.append(addHost)
         tabBar.replace(items); refreshStatus()
+        if reveal { revealSelectedTab() }
     }
+    func revealSelectedTab() { tabToReveal = state?.selected; view.needsLayout = true }
+    func updateCompactNavigation() { statusAccessory.setCompact(view.bounds.width < 320) }
+    func layoutNavigation() {
+        updateCompactNavigation()
+        if let id = tabToReveal, let button = tabButtons.first(where: { $0.sessionID == id }), tabBar.contentView.bounds.width > 0 {
+            tabBar.row.layoutSubtreeIfNeeded()
+            if button.bounds.width > 0 {
+                tabToReveal = nil
+                let viewport = tabBar.contentView.bounds, rect = button.frame.insetBy(dx: -6, dy: 0)
+                let x: CGFloat
+                if rect.width > viewport.width || rect.minX < viewport.minX { x = rect.minX }
+                else if rect.maxX > viewport.maxX { x = rect.maxX - viewport.width }
+                else { x = viewport.minX }
+                tabBar.scrollHorizontally(by: x - viewport.minX)
+            }
+        }
+        updateTabNavigation()
+    }
+    private func scrollTabs(direction: CGFloat) { tabBar.scrollHorizontally(by: direction * max(1, tabBar.contentView.bounds.width * 0.8)) }
+    private func tabViewportChanged() {
+        let width = tabBar.contentView.bounds.width
+        if width > 0, abs(width - lastTabViewportWidth) > 0.5 {
+            lastTabViewportWidth = width; revealSelectedTab()
+        }
+        updateTabNavigation()
+    }
+    private func updateTabNavigation() {
+        let viewport = tabBar.contentView.bounds
+        let left = viewport.minX > 0.5
+        let right = viewport.maxX < tabBar.row.bounds.maxX - 0.5
+        if scrollLeftButton.isEnabled != left { scrollLeftButton.isEnabled = left }
+        if scrollRightButton.isEnabled != right { scrollRightButton.isEnabled = right }
+    }
+    func refreshActivityIndicators() {
+        tabButtons.forEach { $0.updateUnreadIndicator() }
+        statusAccessory.updateCount(workspace?.layout.tabs.count ?? 0, unread: workspace?.unreadCount ?? 0)
+    }
+    func refreshTraffic() { statusAccessory.updateTraffic(selected?.activity.traffic ?? .init()) }
     func refreshStatus() {
         refreshMonitoring()
         updateAccent()
@@ -144,8 +238,10 @@ final class SessionPaneController: NSViewController {
         let size = session?.terminal.terminalDimensions
         monitorBar.updateConnection(endpoint: session?.endpointLabel, status: session?.statusText ?? L10n.text("common.not_connected"),
             state: session?.state ?? .idle, dimensions: size.map { "\($0.cols)×\($0.rows)" })
+        monitorBar.updateSessionStatus(session?.statusPresentation ?? .init())
+        refreshTraffic(); refreshActivityIndicators()
     }
-    override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring() }
+    override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring(); workspace?.markVisibleSessionsRead() }
     override func viewWillDisappear() { resourceMonitor.stop(); super.viewWillDisappear() }
     private var monitoringVisible: Bool {
         !systemSleeping && view.window?.isVisible == true && view.window?.isMiniaturized == false &&

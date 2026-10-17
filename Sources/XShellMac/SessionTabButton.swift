@@ -21,6 +21,10 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     private let colorRGB: UInt32?
     private(set) var fillColor = NSColor.clear
     private let fullTitle: String
+    private let baseToolTip: String
+    private(set) var hasUnreadOutput = false
+    private let unreadImage = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: L10n.text("activity.unread"))?
+        .withSymbolConfiguration(.init(paletteColors: [.black, .systemOrange]))
     private let showsStatus: Bool
     private let statusColor: NSColor
     lazy var hoverFeedback = ButtonHoverFeedback(self)
@@ -40,6 +44,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         fullTitle = [showsStatus ? status.symbol : nil,
                      preferences.shows(.numbers) ? String(index + 1) : nil,
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
+        baseToolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))", "\(tab.session?.endpointLabel ?? L10n.text("common.quick_connect"))")
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
         hoverFeedback.onStyleChanged = { [weak self] active in
@@ -66,8 +71,8 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 22), closeButton.heightAnchor.constraint(equalToConstant: 22)
         ])
-        toolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))", "\(tab.session?.endpointLabel ?? L10n.text("common.quick_connect"))")
-        selectButton.setAccessibilityHelp(toolTip); updateColors()
+        toolTip = baseToolTip
+        selectButton.setAccessibilityHelp(toolTip); updateColors(); updateUnreadIndicator()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking(); tooltipFeedback.updateTracking() }
@@ -110,7 +115,20 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
             fillColor.setFill(); shape.fill()
             if hasKeyboardFocus { NSColor.keyboardFocusIndicatorColor.setStroke(); shape.lineWidth = 2; shape.stroke() }
         }
-        attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39), height: 16))
+        attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39 - (hasUnreadOutput ? 18 : 0)), height: 16))
+        if hasUnreadOutput {
+            unreadImage?.draw(in: NSRect(x: bounds.width - 43, y: (bounds.height - 14) / 2, width: 14, height: 14))
+        }
+    }
+    func updateUnreadIndicator() {
+        let unread = pane?.workspace?.session(sessionID)?.activity.state.hasUnreadOutput == true
+        guard hasUnreadOutput != unread else { return }
+        hasUnreadOutput = unread
+        let description = unread ? L10n.text("activity.unread") : ""
+        toolTip = baseToolTip + (unread ? "\n" + description : "")
+        selectButton.setAccessibilityHelp(toolTip)
+        selectButton.setAccessibilityLabel(fullTitle + (unread ? " · " + description : ""))
+        invalidateAppearance()
     }
     fileprivate var hasKeyboardFocus: Bool { window?.firstResponder === selectButton }
     fileprivate func invalidateAppearance() {

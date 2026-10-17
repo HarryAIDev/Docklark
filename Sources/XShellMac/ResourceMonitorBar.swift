@@ -7,6 +7,8 @@ final class ResourceMonitorBar: NSView {
     let metrics = NSStackView()
     let connectionField = label(L10n.text("common.not_connected"), small: true)
     let connectionStateField = label("", small: true)
+    let terminalInfoField = label("", small: true)
+    private var sessionStatus = SessionStatusPresentation()
     let detailsButton = WorkspaceHoverButton(title: L10n.text("resource_monitor_bar.details"), target: nil, action: nil)
     let detailsPopover = NSPopover()
     let detailsField = NSTextField(wrappingLabelWithString: "")
@@ -27,7 +29,8 @@ final class ResourceMonitorBar: NSView {
     var onContentWidthChanged: (() -> Void)?
     var scrollsAllMetrics = false
     var scrollingContentWidth: CGFloat {
-        let fields = [stateField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField]
+        let fields = [stateField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField] +
+            (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField])
         return ceil(38 + min(320, max(56, connectionField.intrinsicContentSize.width)) +
             fields.reduce(0) { $0 + $1.intrinsicContentSize.width } + CGFloat(fields.count + 2) * 8 +
             detailsButton.intrinsicContentSize.width + settingsButton.intrinsicContentSize.width)
@@ -48,7 +51,7 @@ final class ResourceMonitorBar: NSView {
         settingsButton.setAccessibilityLabel(L10n.text("resource_monitor_bar.resource_monitoring_settings_and_refresh_interval"))
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
         settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for field in [cpuField, memoryField, swapField, loadField, uptimeField] {
+        for field in [cpuField, memoryField, swapField, loadField, uptimeField, terminalInfoField] {
             field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         }
         detailsButton.bezelStyle = .rounded; detailsButton.controlSize = .small
@@ -68,14 +71,15 @@ final class ResourceMonitorBar: NSView {
         stateField.setContentCompressionResistancePriority(.required, for: .horizontal)
         // Optional metrics must not become the window's hard minimum width before
         // layout has a chance to hide them for the newly allocated viewport.
-        for field in [cpuField, memoryField, swapField, loadField, uptimeField, connectionStateField] {
+        for field in [cpuField, memoryField, swapField, loadField, uptimeField, connectionStateField, terminalInfoField] {
             field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         }
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         metrics.orientation = .horizontal; metrics.alignment = .centerY; metrics.spacing = 8
         metrics.setClippingResistancePriority(.defaultLow, for: .horizontal)
         metrics.distribution = .fill; metrics.detachesHiddenViews = true
-        for field in [stateField, connectionField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
+        terminalInfoField.isHidden = true
+        for field in [stateField, connectionField, connectionStateField, terminalInfoField, cpuField, memoryField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
         for child in [metrics, detailsButton, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
         NSLayoutConstraint.activate([
             metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -103,7 +107,9 @@ final class ResourceMonitorBar: NSView {
     }
     private func updateVisibleMetrics() {
         guard bounds.width > 0 else { return }
-        let optional = [uptimeField, loadField, swapField, connectionStateField, memoryField, cpuField]
+        terminalInfoField.isHidden = terminalInfoField.stringValue.isEmpty
+        let optional = [uptimeField, loadField, swapField, connectionStateField, memoryField, cpuField] +
+            (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField])
         if scrollsAllMetrics {
             metrics.spacing = 8
             connectionMinimum.constant = min(320, max(56, connectionField.intrinsicContentSize.width))
@@ -147,6 +153,19 @@ final class ResourceMonitorBar: NSView {
         connectionField.toolTip = "\(endpoint ?? L10n.text("common.not_connected"))\n\(status)" + (dimensions.map { L10n.text("resource_monitor_bar.nterminal_size", "\($0)") } ?? "")
         updateDetails()
     }
+    func updateSessionStatus(_ value: SessionStatusPresentation) {
+        guard value != sessionStatus else { return }
+        sessionStatus = value
+        let transport: String? = switch value.transport {
+        case .ssh2: "SSH2"
+        case .local: L10n.text("activity.local")
+        case nil: nil
+        }
+        terminalInfoField.stringValue = [transport, value.terminalType, value.dimensions].compactMap { $0 }.joined(separator: " · ")
+        terminalInfoField.toolTip = terminalInfoField.stringValue
+        terminalInfoField.isHidden = terminalInfoField.stringValue.isEmpty
+        onContentWidthChanged?(); updateDetails()
+    }
     private(set) var detailsText = ""
     private func updateDetails() {
         func capacity(_ label: String, used: UInt64, total: UInt64) -> String {
@@ -163,7 +182,7 @@ final class ResourceMonitorBar: NSView {
         } ?? swapField.stringValue
         detailsText = L10n.text("resource_monitor_bar.connection_nstatus", "\(endpoint ?? L10n.text("common.not_connected"))", "\(connectionStatus)") +
             (dimensions.map { L10n.text("resource_monitor_bar.nterminal_size", "\($0)") } ?? "") + "\n\n" +
-            [cpuField.stringValue, memory, swap, loadField.stringValue,
+            [terminalInfoField.stringValue, cpuField.stringValue, memory, swap, loadField.stringValue,
              uptimeField.stringValue, sourceField.stringValue, lastPresentation.message].filter { !$0.isEmpty }.joined(separator: "\n") +
             (lastPresentation.isStale ? L10n.text("resource_monitor_bar.nresource_data_is_stale") : "")
         detailsField.stringValue = detailsText

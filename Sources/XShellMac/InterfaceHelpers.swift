@@ -89,6 +89,7 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 @MainActor
 final class HorizontalBar: NSScrollView {
     let row: NSStackView
+    var onViewportChanged: (() -> Void)?
     var contextMenuProvider: (() -> NSMenu)?
     var scrollsVerticallyToHorizontally = false
     var coordinatesButtonHover = false {
@@ -149,7 +150,7 @@ final class HorizontalBar: NSScrollView {
             center.addObserver(self, selector: #selector(hoverGeometryChanged), name: NSView.frameDidChangeNotification, object: view)
         }
     }
-    @objc private func hoverGeometryChanged(_ notification: Notification) { reconcileButtonHover() }
+    @objc private func hoverGeometryChanged(_ notification: Notification) { reconcileButtonHover(); onViewportChanged?() }
     func reconcileButtonHover(animated: Bool = false) {
         guard coordinatesButtonHover, let window, !isHiddenOrHasHiddenAncestor else {
             if coordinatesButtonHover { clearButtonHover() }; return
@@ -193,7 +194,7 @@ final class HorizontalBar: NSScrollView {
         let limit = max(0, row.bounds.width - contentView.bounds.width)
         let x = min(limit, max(0, contentView.bounds.minX + delta))
         contentView.scroll(to: NSPoint(x: x, y: 0)); reflectScrolledClipView(contentView)
-        reconcileButtonHover()
+        reconcileButtonHover(); onViewportChanged?()
     }
     func replace(_ views: [NSView]) {
         if coordinatesButtonHover { clearButtonHover() }
@@ -216,7 +217,7 @@ final class HorizontalBar: NSScrollView {
     override func layout() {
         super.layout()
         if scrollsVerticallyToHorizontally { scrollHorizontally(by: 0) }
-        reconcileButtonHover()
+        reconcileButtonHover(); onViewportChanged?()
     }
 }
 @MainActor

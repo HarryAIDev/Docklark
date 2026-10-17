@@ -118,8 +118,11 @@ final class CompactWorkspaceTests: XCTestCase {
         workspace.splitTab(b.id, edge: .right); workspace.select(a.id); workspace.splitTab(c.id, edge: .bottom)
         XCTAssertEqual(workspace.panes.count, 3)
         window.setContentSize(window.contentMinSize); try await settle(workspace)
+        try capture(workspace, name: "nested-minimum-grid")
         for session in [a, b, c] {
-            XCTAssertGreaterThanOrEqual(session.terminal.terminalDimensions.cols, 15)
+            let pane = workspace.layout.containing(session.id).flatMap { workspace.panes[$0.id] }
+            XCTAssertGreaterThanOrEqual(session.terminal.terminalDimensions.cols, 15,
+                "window=\(window.contentMinSize), pane=\(String(describing: pane?.view.frame)), terminal=\(session.terminal.frame), switcher=\(String(describing: pane?.statusAccessory.sessionsButton.title)), splits=\(descendants(workspace.layoutContainer).compactMap { ($0 as? NSSplitView)?.frame })")
             XCTAssertGreaterThanOrEqual(session.terminal.terminalDimensions.rows, 2)
         }
         let oldMinimum = window.contentMinSize
@@ -178,7 +181,8 @@ final class CompactWorkspaceTests: XCTestCase {
         window.setContentSize(window.contentMinSize); try await settle(workspace)
         let dimensionsFile = f.directory.appendingPathComponent("tiny-size")
         f.type("stty size > \(SessionBridge.shellQuote(dimensionsFile.path))\r")
-        try await f.wait { FileManager.default.fileExists(atPath: dimensionsFile.path) }
+        // Shell redirection creates the file before stty writes its result.
+        try await f.wait { (try? String(contentsOf: dimensionsFile, encoding: .utf8).hasSuffix("\n")) == true }
         XCTAssertEqual(try String(contentsOf: dimensionsFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "2 15")
         let file = f.directory.appendingPathComponent("history.txt")
         try (0..<5000).map { String(format: "CAT_%05d\n", $0) }.joined().write(to: file, atomically: true, encoding: .utf8)

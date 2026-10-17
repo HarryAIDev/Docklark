@@ -89,7 +89,7 @@ final class WorkspaceToolbarView: NSView {
 }
 
 @MainActor
-final class WorkspaceToolbarButton: WorkspaceHoverButton {
+class WorkspaceToolbarButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
     override init(frame: NSRect) { super.init(frame: frame); target = self; action = #selector(invoke) }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }

@@ -33,11 +33,14 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private let sftpSession = OfflineSFTPSession()
     private var sftpBrowser: SFTPBrowserWindowController?
     private var managers: [CatalogManagerController] = []
+    private weak var activityTarget: SSHSession?
+    private var activityTimer: Timer?
     private lazy var workspaceMenus = WorkspaceMenuController(appearance: appearance, store: store,
         windows: { [weak self] in self?.controllers ?? [] }, newWindow: { [weak self] in _ = self?.makeWindow() },
         manageConnections: { [weak self] in self?.showManager(.connections) },
         manageCommands: { [weak self] in self?.showManager(.commands) }, showHelp: {}, showAbout: {})
     init(store: CatalogStore) { self.store = store }
+    isolated deinit { activityTimer?.invalidate() }
     func applicationDidFinishLaunching(_ notification: Notification) {
         TerminalColorSettings.shared.configure(store: store)
         let menu = NSMenu(), item = NSMenuItem()
@@ -51,6 +54,12 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         for (title, action, key) in [(L10n.text("common.new_tab"), #selector(newHome), "t"), (L10n.text("workspace_preview.preview_terminal_colors"), #selector(previewColors), "1"),
                                      (L10n.text("workspace_preview.preview_upload_window"), #selector(previewUpload), "2"), (L10n.text("workspace_preview.preview_download_window"), #selector(previewDownload), "3")] {
             let entry = appMenu.addItem(withTitle: title, action: action, keyEquivalent: key); entry.target = self
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkActivityPreview") as? Bool == true {
+            for (key, action, shortcut) in [("workspace_preview.background_output", #selector(previewBackgroundOutput), "4"),
+                                             ("workspace_preview.terminal_traffic", #selector(previewTraffic), "5")] {
+                let entry = appMenu.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: shortcut); entry.target = self
+            }
         }
         appMenu.addItem(withTitle: L10n.text("workspace_preview.quit_offline_preview"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = menu; appearance.apply(.dark)
@@ -70,6 +79,19 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             }
             _ = makeWindow(); NSApp.activate(ignoringOtherApps: true); return
         }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkActivityPreview") as? Bool == true {
+            let window = makeWindow()
+            var selected: UUID?
+            for index in 0..<14 {
+                let name = index == 0 ? "后台日志" : index == 1 ? "当前会话" : "服务器 \(index + 1)"
+                window.open(ConnectionProfile(name: name, host: "server-\(index).example.invalid", username: "offline"), startImmediately: false)
+                window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE ACTIVITY PREVIEW\r\n\r\n\(name)\r\n$ tail -f application.log\r\n[INFO] server ready\r\n")
+                if index == 0 { activityTarget = window.selected }
+                if index == 1 { selected = window.selectedTabID }
+            }
+            if let selected { window.select(selected) }
+            previewBackgroundOutput(); NSApp.activate(ignoringOtherApps: true); return
+        }
         let window = makeWindow()
         for (index, name) in ["设备", "日志", "SN", "VNC", "磁盘", "进程", "SSH", "网络", "负载", "内存", "服务", "配置", "版本", "目录", "容器", "编译", "状态", "时间", "用户", "清理"].enumerated() {
             store.upsert(QuickCommand(name: name, text: "echo offline-preview-\(index)"))
@@ -86,6 +108,23 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc private func newHome() { controllers.last?.addHomeTab() }
+    @objc private func previewBackgroundOutput() {
+        activityTarget?.receivePreviewOutput("[INFO] background terminal received new output\r\n")
+    }
+    @objc private func previewTraffic() {
+        guard let session = controllers.first(where: { $0.window === NSApp.keyWindow })?.selected ?? controllers.last?.selected else { return }
+        activityTimer?.invalidate()
+        let generation = session.inputGeneration, deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self, weak session] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let session, session.inputGeneration == generation, session.state != .closed,
+                      ProcessInfo.processInfo.systemUptime < deadline else { self.activityTimer?.invalidate(); self.activityTimer = nil; return }
+                session.activity.recordSent(generation: generation); session.activity.recordReceived(generation: generation)
+            }
+        }
+        activityTimer = timer; RunLoop.main.add(timer, forMode: .common)
+    }
     @objc private func previewColors() {
         guard let workspace = controllers.last else { return }
         let pane = workspace.layout.activePane
