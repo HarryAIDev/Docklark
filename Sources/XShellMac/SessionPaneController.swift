@@ -119,9 +119,21 @@ final class SessionPaneController: NSViewController {
             let button = SessionTabButton(tab: tab, index: index, selected: tabID == state.selected, pane: self)
             tabButtons.append(button); items.append(button)
         }
-        items.append(ActionButton("＋") { [weak self] in
+        let add = ActionButton("＋") { [weak self] in
             guard let self else { return }; self.workspace?.activatePane(self.id); self.workspace?.addHomeTab()
-        })
+        }
+        add.hoverFeedback.enabled = true
+        add.toolTip = L10n.text("workspace_menu_definition.new_tab_quick_connect")
+        add.setAccessibilityLabel(add.toolTip)
+        add.identifier = NSUserInterfaceItemIdentifier("Docklark.AddTab")
+        let addHost = NSView(); addHost.translatesAutoresizingMaskIntoConstraints = false
+        add.translatesAutoresizingMaskIntoConstraints = false; addHost.addSubview(add)
+        NSLayoutConstraint.activate([
+            add.leadingAnchor.constraint(equalTo: addHost.leadingAnchor), add.trailingAnchor.constraint(equalTo: addHost.trailingAnchor),
+            add.bottomAnchor.constraint(equalTo: addHost.bottomAnchor, constant: -3),
+            add.topAnchor.constraint(equalTo: addHost.topAnchor)
+        ])
+        items.append(addHost)
         tabBar.replace(items); refreshStatus()
     }
     func refreshStatus() {

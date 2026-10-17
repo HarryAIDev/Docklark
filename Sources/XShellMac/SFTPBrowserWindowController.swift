@@ -137,7 +137,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var monitorTimer: Timer?
     private let defaults: UserDefaults
     private(set) var maxConcurrentFiles: Int
-    let concurrencyButton = NSPopUpButton(frame: .zero, pullsDown: false)
+    let concurrencyButton = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     private var scheduler: SFTPTransferScheduler?
     private var submittedJobs = Set<UUID>()
     private var activity = SFTPTransferActivity()
@@ -289,6 +289,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         concurrencyButton.addItems(withTitles: (1...5).map { L10n.text("sftp_browser_window_controller.concurrent_transfers", String($0)) })
         concurrencyButton.selectItem(at: maxConcurrentFiles - 1)
         concurrencyButton.controlSize = .small; concurrencyButton.font = .systemFont(ofSize: 11)
+        concurrencyButton.hoverFeedback.enabled = false
         concurrencyButton.target = self; concurrencyButton.action = #selector(changeConcurrency)
         concurrencyButton.toolTip = L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers_files_inside_folders_share_this")
         concurrencyButton.setAccessibilityLabel(L10n.text("sftp_browser_window_controller.maximum_simultaneous_file_transfers"))

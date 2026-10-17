@@ -200,6 +200,8 @@ final class TerminalAppearanceTests: XCTestCase {
         XCTAssertTrue(button.closeButton.superview === button)
         let hit = targetPane.tabBar.row.hitTest(button.convert(NSPoint(x: button.bounds.maxX - 14, y: button.bounds.midY), to: targetPane.tabBar.row.superview))
         XCTAssertTrue(hit === button.closeButton)
+        // XCTest can run while inactive; make the screen-space hit-test target explicit.
+        target.window?.orderFront(nil)
         let screenPoint = target.window!.convertPoint(toScreen: button.convert(NSPoint(x: 2, y: button.bounds.midY), to: nil))
         let destination = try XCTUnwrap(SessionMoveCoordinator.shared.destination(at: screenPoint))
         XCTAssertEqual(destination.pane.id, targetPane.id)

@@ -111,6 +111,8 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     }
     private func makeWindow() -> SessionWindowController {
         let window = SessionWindowController(store: store, allowsConnections: false, recents: RecentConnectionsStore(persists: false))
+        // Native automation may deliver pointer events without activating this isolated preview.
+        window.window?.allowsToolTipsWhenApplicationIsInactive = true
         window.onCreateDetachedWindow = { [weak self] in self?.makeWindow() }
         window.onNewWindow = { [weak self] in _ = self?.makeWindow() }
         window.onManageConnections = { [weak self] in self?.showManager(.connections) }

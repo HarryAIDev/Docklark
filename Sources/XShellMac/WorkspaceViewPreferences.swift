@@ -79,6 +79,7 @@ final class ButtonHoverFeedback {
     private(set) var isHovered = false
     private var hasAppliedStyle = false
     var onStyleChanged: ((Bool) -> Void)?
+    var reconcileHover: ((Bool) -> Void)?
     var enabled = true { didSet { updateTracking(); refresh() } }
     init(_ view: NSView) { self.view = view }
     func updateTracking() {
@@ -89,6 +90,7 @@ final class ButtonHoverFeedback {
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: view)
         view.addTrackingArea(area); tracking = area
         coordinatingBar?.reconcileButtonHover()
+        reconcileHover?(false)
     }
     private var coordinatingBar: HorizontalBar? {
         var parent = view?.superview
@@ -100,6 +102,7 @@ final class ButtonHoverFeedback {
     }
     func pointerChanged(inside: Bool) {
         if let bar = coordinatingBar { bar.reconcileButtonHover(animated: true) }
+        else if let reconcileHover { reconcileHover(true) }
         else { setHovered(inside) }
     }
     func setHovered(_ value: Bool, animated: Bool = true) {
@@ -129,34 +132,60 @@ final class ButtonHoverFeedback {
 }
 
 @MainActor
-class WorkspaceHoverPopUpButton: NSPopUpButton, WorkspaceHoverTarget {
+class WorkspaceHoverPopUpButton: NSPopUpButton, WorkspaceHoverTarget, HoverTooltipTarget {
     lazy var hoverFeedback = ButtonHoverFeedback(self)
+    lazy var tooltipFeedback = HoverTooltipFeedback(self)
+    override var toolTip: String? {
+        get { tooltipFeedback.text }
+        set { super.toolTip = nil; tooltipFeedback.text = newValue }
+    }
+    override func accessibilityHelp() -> String? { super.accessibilityHelp() ?? toolTip }
     override func scrollWheel(with event: NSEvent) {
         if let row = enclosingScrollView as? HorizontalOverflowView, row.canScrollHorizontally { row.scrollWheel(with: event) }
         else { super.scrollWheel(with: event) }
     }
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
-    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking(); tooltipFeedback.updateTracking() }
     override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
     override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh(); tooltipFeedback.invalidate() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false); super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); tooltipFeedback.updateTracking() }
+    override func viewWillMove(toSuperview newSuperview: NSView?) { tooltipFeedback.invalidate(); super.viewWillMove(toSuperview: newSuperview) }
+    override func viewDidHide() { super.viewDidHide(); tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false) }
+    override func mouseDown(with event: NSEvent) { HoverTooltipController.shared.dismiss(); super.mouseDown(with: event) }
 }
 
 @MainActor
-class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget {
+class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget, HoverTooltipTarget {
     var contextMenuProvider: (() -> NSMenu)?
     lazy var hoverFeedback = ButtonHoverFeedback(self)
+    lazy var tooltipFeedback = HoverTooltipFeedback(self)
+    override var toolTip: String? {
+        get { tooltipFeedback.text }
+        set { super.toolTip = nil; tooltipFeedback.text = newValue }
+    }
+    override func accessibilityHelp() -> String? { super.accessibilityHelp() ?? toolTip }
     override func scrollWheel(with event: NSEvent) {
         if let row = enclosingScrollView as? HorizontalOverflowView, row.canScrollHorizontally { row.scrollWheel(with: event) }
         else { super.scrollWheel(with: event) }
     }
     override var isEnabled: Bool { didSet { hoverFeedback.refresh() } }
-    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking(); tooltipFeedback.updateTracking() }
     override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
     override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); hoverFeedback.refresh(); tooltipFeedback.invalidate() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false); super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); tooltipFeedback.updateTracking() }
+    override func viewWillMove(toSuperview newSuperview: NSView?) { tooltipFeedback.invalidate(); super.viewWillMove(toSuperview: newSuperview) }
+    override func viewDidHide() { super.viewDidHide(); tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false) }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override func mouseDown(with event: NSEvent) {
+        HoverTooltipController.shared.dismiss()
         if event.modifierFlags.contains(.control), let menu = contextMenuProvider?() {
             NSMenu.popUpContextMenu(menu, with: event, for: self); return
         }

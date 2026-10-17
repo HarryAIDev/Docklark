@@ -10,7 +10,7 @@ final class WorkspaceTabAppearance {
 }
 
 @MainActor
-final class SessionTabButton: NSView, WorkspaceHoverTarget {
+final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     let sessionID: UUID
     weak var pane: SessionPaneController?
     let closeButton: NSButton
@@ -24,6 +24,11 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget {
     private let showsStatus: Bool
     private let statusColor: NSColor
     lazy var hoverFeedback = ButtonHoverFeedback(self)
+    lazy var tooltipFeedback = HoverTooltipFeedback(self)
+    override var toolTip: String? {
+        get { tooltipFeedback.text }
+        set { super.toolTip = nil; tooltipFeedback.text = newValue }
+    }
     private var isHovered = false
     init(tab: WorkspaceTabContent, index: Int, selected: Bool, pane: SessionPaneController) {
         sessionID = tab.id; self.pane = pane; self.selected = selected; colorRGB = tab.appearance.color
@@ -62,10 +67,16 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget {
             closeButton.widthAnchor.constraint(equalToConstant: 22), closeButton.heightAnchor.constraint(equalToConstant: 22)
         ])
         toolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))", "\(tab.session?.endpointLabel ?? L10n.text("common.quick_connect"))")
-        selectButton.toolTip = toolTip; updateColors()
+        selectButton.setAccessibilityHelp(toolTip); updateColors()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
-    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking() }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); hoverFeedback.updateTracking(); tooltipFeedback.updateTracking() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false); super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); tooltipFeedback.updateTracking() }
+    override func viewWillMove(toSuperview newSuperview: NSView?) { tooltipFeedback.invalidate(); super.viewWillMove(toSuperview: newSuperview) }
+    override func viewDidHide() { super.viewDidHide(); tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false) }
     override func mouseEntered(with event: NSEvent) { hoverFeedback.pointerChanged(inside: true) }
     override func mouseExited(with event: NSEvent) { hoverFeedback.pointerChanged(inside: false) }
     private static func status(for state: TerminalSessionState) -> (symbol: String, color: NSColor) {
@@ -76,7 +87,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget {
         case .idle: ("○", .secondaryLabelColor)
         }
     }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColors() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColors(); tooltipFeedback.invalidate() }
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let normal = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .gray
@@ -134,6 +145,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget {
         return menu
     }
     override func mouseDown(with event: NSEvent) {
+        HoverTooltipController.shared.dismiss()
         if event.modifierFlags.contains(.control) { showContextMenu(event); return }
         guard let source = pane?.workspace, let window else { return }
         let origin = window.convertPoint(toScreen: event.locationInWindow)

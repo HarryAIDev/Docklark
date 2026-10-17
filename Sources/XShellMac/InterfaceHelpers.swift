@@ -127,7 +127,13 @@ final class HorizontalBar: NSScrollView {
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     deinit { NotificationCenter.default.removeObserver(self) }
-    private var hoverButtons: [NSView & WorkspaceHoverTarget] { row.arrangedSubviews.compactMap { $0 as? (NSView & WorkspaceHoverTarget) } }
+    private var hoverButtons: [NSView & WorkspaceHoverTarget] {
+        func targets(in view: NSView) -> [NSView & WorkspaceHoverTarget] {
+            if let target = view as? (NSView & WorkspaceHoverTarget) { return [target] }
+            return view.subviews.flatMap { targets(in: $0) }
+        }
+        return row.arrangedSubviews.flatMap { targets(in: $0) }
+    }
     private func clearButtonHover() {
         for button in hoverButtons { button.hoverFeedback.setHovered(false, animated: false) }
     }
@@ -145,17 +151,11 @@ final class HorizontalBar: NSScrollView {
     }
     @objc private func hoverGeometryChanged(_ notification: Notification) { reconcileButtonHover() }
     func reconcileButtonHover(animated: Bool = false) {
-        guard coordinatesButtonHover, let window, !isHiddenOrHasHiddenAncestor, let root = window.contentView else {
+        guard coordinatesButtonHover, let window, !isHiddenOrHasHiddenAncestor else {
             if coordinatesButtonHover { clearButtonHover() }; return
         }
         let location = hoverLocation(window)
-        let rootPoint = root.superview?.convert(location, from: nil) ?? location
-        var hit = root.hitTest(rootPoint)
-        // Overlay scrollers cover much of a short row. Keep its hover feedback
-        // underneath that overlay; actual clicks/drags still go to the scroller.
-        if let scroller = hit as? NSScroller, scroller.superview === self, scrollerStyle == .overlay {
-            hit = row.hitTest(row.superview?.convert(location, from: nil) ?? location)
-        }
+        var hit = workspaceHoverHit(in: window, at: location)
         var hovered: (NSView & WorkspaceHoverTarget)?
         while let current = hit {
             if let button = current as? (NSView & WorkspaceHoverTarget), button.isDescendant(of: row),

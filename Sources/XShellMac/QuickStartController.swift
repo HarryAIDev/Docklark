@@ -29,11 +29,12 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     private let titleLabel = label(L10n.text("quick_start.title"))
     private let subtitle = label(L10n.text("common.quick_connect"), small: true)
     private let emptyLabel = label(L10n.text("quick_start_controller.add_a_connection_in_connection_manager_or_enter_an"))
-    private var manageButton: NSButton!
-    private var tiles: [NSButton] = []
+    private var manageButton: ActionButton!
+    private var tiles: [ActionButton] = []
     private var suggestions: [ConnectionProfile] = []
     private var rebuildingSuggestions = false
     var requestUsername: ((QuickConnectTarget) -> String?)?
+    var hoverLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }
 
     init(workspace: SessionWindowController) {
         self.workspace = workspace
@@ -41,6 +42,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
         scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
+        scroll.contentView.postsBoundsChangedNotifications = true
         scroll.documentView = document; pin(scroll, to: view)
         document.onLayout = { [weak self] in self?.layoutContents() }
         titleLabel.font = .systemFont(ofSize: 23, weight: .semibold); titleLabel.textColor = .secondaryLabelColor
@@ -54,19 +56,49 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         manageButton = ActionButton("") { [weak self] in self?.workspace?.onManageConnections?() }
         manageButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: L10n.text("common.connection_manager"))
         manageButton.toolTip = L10n.text("common.connection_manager")
+        manageButton.setAccessibilityLabel(manageButton.toolTip)
+        installHover(on: manageButton)
         for child in [titleLabel, subtitle, addressField, manageButton!, emptyLabel] { document.addSubview(child) }
         NotificationCenter.default.addObserver(self, selector: #selector(recentChanged(_:)), name: RecentConnectionsStore.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled(_:)), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         reload()
     }
+    deinit { NotificationCenter.default.removeObserver(self) }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:)") }
     override func viewDidLayout() { super.viewDidLayout(); layoutContents() }
     override func viewDidAppear() { super.viewDidAppear(); reload() }
+    override func viewWillDisappear() { clearButtonHover(); HoverTooltipController.shared.dismiss(in: view); super.viewWillDisappear() }
+    private func installHover(on button: ActionButton) {
+        button.hoverFeedback.enabled = true
+        button.hoverFeedback.reconcileHover = { [weak self] animated in self?.reconcileButtonHover(animated: animated) }
+    }
+    private func clearButtonHover() {
+        for button in tiles + [manageButton].compactMap({ $0 }) { button.hoverFeedback.setHovered(false, animated: false) }
+    }
+    @objc private func scrolled(_ note: Notification) { reconcileButtonHover() }
+    func reconcileButtonHover(animated: Bool = false) {
+        guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { clearButtonHover(); return }
+        let buttons = tiles + [manageButton].compactMap { $0 }
+        let location = hoverLocation(window)
+        var hit = workspaceHoverHit(in: window, at: location)
+        var hovered: ActionButton?
+        while let current = hit {
+            if let button = current as? ActionButton, buttons.contains(where: { $0 === button }), button.isEnabled,
+               !button.isHiddenOrHasHiddenAncestor, button.visibleRect.contains(button.convert(location, from: nil)) {
+                hovered = button; break
+            }
+            hit = current.superview
+        }
+        for button in buttons where button !== hovered { button.hoverFeedback.setHovered(false, animated: false) }
+        hovered?.hoverFeedback.setHovered(true, animated: animated)
+    }
     @objc private func recentChanged(_ note: Notification) {
         guard let store = note.object as? RecentConnectionsStore, store === workspace?.recents else { return }
         reload()
     }
     func reload() {
         guard let workspace else { return }
+        clearButtonHover(); HoverTooltipController.shared.dismiss(in: document)
         tiles.forEach { $0.removeFromSuperview() }
         let source = BrandArtwork.image(dark: view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, pixels: 128)
             ?? NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: nil)
@@ -77,6 +109,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
             button.cell?.wraps = true; button.cell?.lineBreakMode = .byTruncatingMiddle
             button.font = .systemFont(ofSize: 12); button.toolTip = "\(profile.name)\n\(profile.username)@\(profile.host):\(profile.port)"
             button.setAccessibilityLabel(button.toolTip)
+            installHover(on: button)
             document.addSubview(button); return button
         }
         emptyLabel.isHidden = !tiles.isEmpty; updateSuggestions(); layoutContents()
@@ -101,6 +134,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
                                 width: cellWidth - 6, height: 100)
         }
         emptyLabel.frame = NSRect(x: left, y: top + 126, width: contentWidth, height: 24)
+        reconcileButtonHover()
     }
     func focus() { view.window?.makeFirstResponder(addressField); addressField.scrollToVisible(addressField.bounds) }
     func controlTextDidChange(_ obj: Notification) { updateSuggestions() }
