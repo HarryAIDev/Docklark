@@ -29,7 +29,9 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
              .command(.focusTerminal), .command(.focusComposer), .separator,
              .command(.alwaysOnTop), .command(.fullScreen)]
         case .tools:
-            [.command(.commands), .submenu(.keyboard), .submenu(.monitor), .separator, .command(.configurationFolder)]
+            [.command(.commands), .submenu(.keyboard), .submenu(.terminalBehavior), .submenu(.monitor), .separator,
+             .command(.resetTerminal), .command(.localShell), .command(.networkAccess), .command(.enableShellIntegration), .command(.previousCommand),
+             .command(.nextCommand), .command(.selectCommandOutput), .command(.terminalDirectory), .separator, .command(.configurationFolder)]
         case .tabs:
             [.command(.newTab), .command(.duplicateTab), .command(.closeTab), .command(.renameTab), .command(.lockTab),
              .command(.closeOtherTabs), .command(.closeRightTabs), .command(.closeGroup), .command(.closeAllTabs),
@@ -53,7 +55,7 @@ public enum WorkspaceMenuEntry: Equatable, Sendable {
 
 public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
     case recents, appearance, terminalColors, keyboard, monitor, tabColor, openTabs, workspaces, logLevel
-    case interfaceRows, tabDisplay, tabSort, tabArrangement
+    case interfaceRows, tabDisplay, tabSort, tabArrangement, terminalBehavior
     public var title: String {
         switch self {
         case .recents: L10n.text("workspace_menu_definition.recent_connections")
@@ -63,6 +65,7 @@ public enum WorkspaceMenuSubmenu: String, CaseIterable, Sendable {
         case .tabSort: L10n.text("workspace.sort_tabs")
         case .tabArrangement: L10n.text("workspace.arrangement")
         case .terminalColors: L10n.text("common.terminal_color_scheme")
+        case .terminalBehavior: L10n.text("terminal_improvements.behavior")
         case .keyboard: L10n.text("workspace_menu_definition.terminal_keyboard")
         case .monitor: L10n.text("workspace_menu_definition.resource_monitor")
         case .tabColor: L10n.text("common.tab_color")
@@ -86,7 +89,7 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     case newConnection, connections, disconnect, reconnect, upload, fileTransfer
     case undo, redo, cut, copy, paste, selectAll, clearSelection, find
     case opacity, largerFont, smallerFont, defaultFont, focusTerminal, focusComposer, alwaysOnTop, fullScreen
-    case commands, configurationFolder
+    case commands, configurationFolder, resetTerminal, localShell, networkAccess, enableShellIntegration, previousCommand, nextCommand, selectCommandOutput, terminalDirectory
     case newTab, closeTab, renameTab, previousTab, nextTab, splitRight, splitBottom, detachTab
     case duplicateTab, lockTab, closeOtherTabs, closeRightTabs, closeGroup, closeAllTabs
     case newWindow, closeWindow, minimize, zoom, bringAllToFront, terminalHistory
@@ -116,6 +119,14 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .focusComposer: L10n.text("workspace_menu_definition.focus_command_composer")
         case .alwaysOnTop: L10n.text("workspace_menu_definition.keep_window_on_top")
         case .fullScreen: L10n.text("workspace_menu_definition.toggle_full_screen")
+        case .enableShellIntegration: L10n.text("terminal_improvements.shell_integration")
+        case .networkAccess: L10n.text("terminal_improvements.network_access")
+        case .resetTerminal: L10n.text("terminal_improvements.reset")
+        case .localShell: L10n.text("terminal_improvements.local_shell")
+        case .previousCommand: L10n.text("terminal_improvements.previous_command")
+        case .nextCommand: L10n.text("terminal_improvements.next_command")
+        case .selectCommandOutput: L10n.text("terminal_improvements.select_output")
+        case .terminalDirectory: L10n.text("terminal_improvements.sftp_directory")
         case .commands: L10n.text("workspace_menu_definition.quick_commands")
         case .configurationFolder: L10n.text("workspace_menu_definition.show_configuration_file_in_finder")
         case .newTab: L10n.text("workspace_menu_definition.new_tab_quick_connect")
@@ -164,6 +175,9 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
         case .smallerFont: .init("-")
         case .defaultFont: .init("0")
         case .fullScreen: .init("f", [.command, .control])
+        case .resetTerminal: .init("k", [.command, .shift])
+        case .previousCommand: .init("\u{F700}", [.command, .option])
+        case .nextCommand: .init("\u{F701}", [.command, .option])
         case .commands: .init(",")
         case .newTab: .init("t")
         case .closeTab: .init("w")

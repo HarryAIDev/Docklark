@@ -226,6 +226,12 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .fileTransfer:
             item.toolTip = session?.auxiliaryUnavailableReason ?? L10n.text("workspace_menu_controller.open_sftp_for_the_current_ssh_endpoint_independently_of")
             return session?.canOpenSFTP == true
+        case .resetTerminal: return session != nil && session?.isTransferring == false
+        case .enableShellIntegration: return session?.canSendCommands == true
+        case .networkAccess: return session != nil && session?.isClosing == false
+        case .localShell: return session?.state == .disconnected || session?.state == .localFailed
+        case .previousCommand, .nextCommand, .selectCommandOutput: return session != nil
+        case .terminalDirectory: return session?.canOpenSFTP == true && session?.shellIntegration.directory != nil
         case .find: return workspace?.sessions.isEmpty == false
         case .clearSelection: return session?.terminal.selectionActive == true
         case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
@@ -284,6 +290,21 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .reconnect: workspace?.reconnectSelected()
         case .upload: session?.requestUpload()
         case .fileTransfer: if let session { SFTPBrowserCoordinator.shared.open(session) }
+        case .resetTerminal: session?.resetTerminal()
+        case .enableShellIntegration: session?.chooseShellIntegration()
+        case .networkAccess:
+            if let session {
+                let ticket = session.inputGeneration
+                LocalNetworkAccess.shared.request(host: session.configuration.host, port: session.configuration.port) { [weak session] in
+                    guard let session, session.inputGeneration == ticket, !session.isClosing, !session.state.isRemote else { return }
+                    session.reconnect()
+                }
+            }
+        case .localShell: session?.startLocalShell()
+        case .previousCommand: session?.navigateCommand(backward: true)
+        case .nextCommand: session?.navigateCommand(backward: false)
+        case .selectCommandOutput: _ = session?.terminal.selectLastCommandOutput()
+        case .terminalDirectory: if let session { SFTPBrowserCoordinator.shared.openTerminalDirectory(session) }
         case .find: workspace?.showSearch()
         case .renameTab: workspace?.renameSelected()
         case .duplicateTab: if let id = workspace?.selectedTabID { _ = workspace?.duplicateTab(id) }
@@ -368,6 +389,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             // Build from current settings whenever either surface opens; no stale check marks.
             moveItems(from: appearance.makeMenu(), to: menu)
         case .terminalColors: moveItems(from: TerminalColorSettings.shared.makeMenu(), to: menu)
+        case .terminalBehavior: moveItems(from: (workspace?.selected?.preferences ?? .shared).menu(), to: menu)
         case .keyboard:
             if let submenu = workspace?.selected?.terminal.makeKeyboardMenu().submenu { moveItems(from: submenu, to: menu) }
             else { placeholder(L10n.text("workspace_menu_controller.select_a_terminal_tab_first"), in: menu) }

@@ -5783,6 +5783,28 @@ open class Terminal {
     {
         cmdSoftReset()
     }
+
+    /// Reset connection-owned protocol state without erasing primary output or
+    /// scrollback. DECSTR alone intentionally does not reset all private modes.
+    public func resetConnectionState() {
+        parser.reset(self)
+        sendFocus = false
+        activateNormalBuffer(clearAlt: true)
+        options.cols = cols; options.rows = rows
+        setup(isReset: false)
+        keyboardModeNormal = KeyboardModeState()
+        keyboardModeAlt = KeyboardModeState()
+        savedPrivateModes.removeAll()
+        mouseProtocol = .x10
+#if !SWIFTTERM_EMBEDDED
+        kittyClipboardProtocol?.clear()
+#endif
+        cmdSoftReset()
+        clearProgramStatus()
+        clearAllKittyImages()
+        refresh(startRow: 0, endRow: rows - 1)
+        tdel?.bufferActivated(source: self)
+    }
     
     //
     // CSI Ps n  Device Status Report (DSR).

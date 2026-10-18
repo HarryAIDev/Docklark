@@ -13,6 +13,9 @@ struct AppMain {
         let application = DocklarkApplication.shared
         application.setActivationPolicy(.regular)
         #if DEBUG
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkLiveValidation") as? Bool == true {
+            WorkspacePreview.runLiveValidation(application); return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkOnboardingPreview") as? Bool == true {
             WorkspacePreview.runOnboarding(application); return
         }

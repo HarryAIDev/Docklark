@@ -1,5 +1,11 @@
 import Foundation
 
+public struct SFTPTemporaryFileIssue: Sendable, Equatable {
+    public let path: String
+    public let reason: String
+    public var description: String { L10n.text("terminal_improvements.cleanup_failed", SFTPPath.display(path), SFTPPath.display(reason)) }
+}
+
 public enum SFTPTransferRequest: Sendable {
     case upload(URL, String), download(String, URL)
     public var diagnosticKind: String { switch self { case .upload: "upload"; case .download: "download" } }
@@ -189,7 +195,7 @@ extension SFTPClient {
                 }
             } catch {
                 if let handle { try? closeHandle(handle) }
-                if created { try? remove(temporary, isDirectory: false) }
+                if created { cleanupUpload(temporary) }
                 throw error
             }
         case .download:

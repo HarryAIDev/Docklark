@@ -3,9 +3,18 @@ import AppKit
 import SessionCore
 
 /// Isolated developer UI fixture. Enabled only by a separately stamped Debug preview bundle.
-/// Never opens a real catalog or starts SSH; the release executable has no preview entry point.
+/// Debug fixtures use separate catalogs. Only the explicitly stamped live validation
+/// bundle permits connections; the release executable has no preview entry point.
 @MainActor
 enum WorkspacePreview {
+    static func runLiveValidation(_ application: NSApplication) {
+        let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("validation-data")
+        let delegate = ApplicationDelegate(store: CatalogStore(url: directory.appendingPathComponent("catalog.json")),
+            recents: RecentConnectionsStore(persists: false))
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+
     /// Stable, separate application identity and catalog allow real relaunch acceptance.
     static func runOnboarding(_ application: NSApplication) {
         let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("onboarding-data")

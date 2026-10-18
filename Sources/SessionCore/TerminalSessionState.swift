@@ -1,7 +1,7 @@
 import Foundation
 
 public enum TerminalSessionState: Equatable, Sendable {
-    case idle, local, connecting, connected, switching, closing, closed, localFailed
+    case idle, local, connecting, connected, switching, closing, closed, localFailed, disconnected
 
     public var isRemote: Bool { self == .connecting || self == .connected }
     public var acceptsInput: Bool { self == .local || isRemote }
@@ -77,7 +77,11 @@ public struct ManualSSHInvocation: Codable, Equatable, Sendable {
               let configuration = try? SSHLaunchConfiguration(host: host, port: port, username: user) else { return nil }
         self.arguments = arguments; self.directory = directory; endpoint = configuration.endpointLabel
         resolvedHost = configuration.host; resolvedPort = configuration.port; resolvedUsername = configuration.username
-        let keys: Set<String> = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "HOME", "PATH", "LANG", "LC_CTYPE", "LC_ALL", "TERM"]
-        self.environment = environment.filter { keys.contains($0.key) }
+        // This is a complete process environment, never an overlay on the GUI's
+        // older environment. In particular an absent SSH_AUTH_SOCK stays absent.
+        guard environment.reduce(0, { $0 + $1.key.utf8.count + $1.value.utf8.count + 2 }) <= 512 * 1024,
+              environment.allSatisfy({ !$0.key.isEmpty && !$0.key.contains("=") &&
+                  !$0.key.utf8.contains(0) && !$0.value.utf8.contains(0) }) else { return nil }
+        self.environment = environment
     }
 }

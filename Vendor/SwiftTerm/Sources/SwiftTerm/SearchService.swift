@@ -16,15 +16,17 @@ final class SearchService {
 
     private let snapshotOwner = UUID()
     private var revision: UInt64 = 0
+    var currentRevision: UInt64 { revision }
     private var cachedHighlights: (term: String, options: SearchOptions, snapshot: TerminalSearchSnapshot)?
     private var storedHighlights = SearchHighlights.empty
+    var asynchronousHighlights = false
     /// Render snapshot capture already owns TerminalLock. Refresh here, after parsing,
     /// so a frame can never combine new text with cleared or stale decorations.
     /// Several output batches before one frame are coalesced into one index update.
     var highlights: SearchHighlights {
         get {
             if let previous = storedHighlights.snapshot, previous.revision != revision {
-                let next = highlightSnapshot(term: previous.term, options: previous.options)
+                let next = asynchronousHighlights ? cachedSnapshot(term: previous.term, options: previous.options) : highlightSnapshot(term: previous.term, options: previous.options)
                 let current = storedHighlights.current.flatMap { index -> Int? in
                     guard previous.matches.indices.contains(index) else { return nil }
                     return next.index(of: previous.matches[index])
@@ -41,9 +43,23 @@ final class SearchService {
     func highlightSnapshot(term: String, options: SearchOptions) -> TerminalSearchSnapshot {
         if let cache = cachedHighlights, cache.term == term, cache.options == options { return cache.snapshot }
         let matches = state.isValidSearchTerm(term) ? highlightIndex.matches(term: term, options: options) : []
-        let snapshot = TerminalSearchSnapshot(matches: matches, owner: snapshotOwner, revision: revision,
+        let snapshot = TerminalSearchSnapshot(limited: highlightIndex.limited, error: highlightIndex.error, matches: matches, owner: snapshotOwner, revision: revision,
                                               term: term, options: options)
         cachedHighlights = (term, options, snapshot); return snapshot
+    }
+    private func cachedSnapshot(term: String, options: SearchOptions) -> TerminalSearchSnapshot {
+        TerminalSearchSnapshot(limited: highlightIndex.limited, error: highlightIndex.error, matches: highlightIndex.cachedMatches(),
+                               owner: snapshotOwner, revision: revision, term: term, options: options)
+    }
+    func prepareAsync(term: String, options: SearchOptions) -> SearchHighlightIndex.Work {
+        asynchronousHighlights = true
+        return highlightIndex.prepare(term: term, options: options)
+    }
+    func installAsync(_ result: SearchHighlightIndex.Result) -> TerminalSearchSnapshot? {
+        guard highlightIndex.install(result) else { return nil }
+        let snapshot = cachedSnapshot(term: result.work.term, options: result.work.options)
+        cachedHighlights = (result.work.term, result.work.options, snapshot)
+        return snapshot
     }
 
     private let terminal: Terminal

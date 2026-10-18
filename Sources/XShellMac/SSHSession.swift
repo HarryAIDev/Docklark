@@ -54,6 +54,17 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private(set) var state: TerminalSessionState = .idle
     private(set) var inputGeneration = UUID()
     private(set) var endpointLabel: String
+    let preferences: TerminalBehaviorSettings
+    private var oscObservation: TerminalOscObservation?
+    private(set) var shellIntegration = ShellIntegrationState()
+    private var lastBell = -TimeInterval.infinity
+    private var clipboardPromptActive = false
+    private var lastClipboardRead = -TimeInterval.infinity
+    var approveLink: ((URL) -> Bool)?
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var approveClipboardRead: (() -> Bool)?
+    var broadcastSources: [UUID: () -> Void] = [:] { didSet { updateBroadcastIndicator() } }
+    private let broadcastButton = NSButton(title: "", target: nil, action: nil)
     private var askPassContext: SSHAskPassContext?
     private var transfer = ZModemTransfer()
     private static let transferLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Docklark", category: "ZMODEM")
@@ -134,13 +145,14 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
-         colors: TerminalColorSettings = .shared) throws {
+         colors: TerminalColorSettings = .shared, preferences: TerminalBehaviorSettings = .shared) throws {
         let configuration = try profile.configuration()
         self.profile = profile; self.configuration = configuration
         tabName = SessionTabTitle(name: profile.name, target: .init(configuration: configuration))
         endpointLabel = configuration.endpointLabel
         self.helperExecutable = helperExecutable ?? Bundle.main.executableURL!.path
         environmentOverride = environment
+        self.preferences = preferences
         localDirectory = environment?["HOME"] ?? NSHomeDirectory()
         super.init()
         terminal.colorSettings = colors
@@ -157,16 +169,29 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         terminal.canUpload = { [weak self] in self?.canUpload == true }
         terminal.canReconnect = { [weak self] in self?.isClosing == false }
         terminal.canDisconnect = { [weak self] in self?.canDisconnect == true }
-        terminal.canStartLocal = { [weak self] in self?.state == .localFailed }
+        terminal.canStartLocal = { [weak self] in self?.state == .localFailed || self?.state == .disconnected }
         terminal.onStartLocal = { [weak self] in self?.startLocalShell() }
         terminal.sessionLabel = { [weak self] in self?.displayName ?? L10n.text("common.current_session") }
         terminal.inputTargetToken = { [weak self] in self?.inputGeneration }
+        terminal.repeatCapacity = { [weak self] in
+            guard let self, self.canAcceptInput else { return 0 }
+            // Pause repeats before the FIFO's hard limit. Never catch up later.
+            return max(0, min(TerminalArrowRepeat.maximumMultiplier, (16 * 1024 - self.queuedBytes) / 64))
+        }
+        terminal.onReset = { [weak self] in self?.resetTerminal() }
+        terminal.behaviorSettings = preferences
         terminal.onUpload = { [weak self] in self?.requestUpload() }
         terminal.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         terminal.unregisterDraggedTypes()
         terminal.frame = view.bounds; terminal.autoresizingMask = [.width, .height]
         view.addSubview(terminal)
-        view.onFiles = { [weak self] urls in self?.requestUpload(urls: urls) }
+        view.onFiles = { [weak self] urls in self?.handleDroppedFiles(urls) }
+        broadcastButton.target = self; broadcastButton.action = #selector(stopBroadcast)
+        broadcastButton.bezelStyle = .rounded; broadcastButton.contentTintColor = .systemOrange
+        broadcastButton.translatesAutoresizingMaskIntoConstraints = false; broadcastButton.isHidden = true
+        view.addSubview(broadcastButton)
+        NSLayoutConstraint.activate([broadcastButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+                                     broadcastButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 5)])
         configureTransfer()
     }
     private func configureTransfer() {
@@ -214,10 +239,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
             inputGeneration = UUID(); clearWriter()
             activity.resetTransport(generation: inputGeneration)
-            // Cancel a partial escape and leave a dead application's alternate
-            // screen/key modes, preserving the primary buffer and scrollback.
-            terminal.feed(text: "\u{18}\u{1b}[?1047l\u{1b}[<999u\u{1b}[?2004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l")
-            terminal.softReset(); terminal.navigationKeyPresses.removeAll(); terminal.cancelMouseGestures()
+            oscObservation?.cancel(); shellIntegration = ShellIntegrationState()
+            terminal.resetConnectionState()
+            observeShellEvents()
         }
         state = next; disconnecting = next == .switching || next == .closing
         updateStatus(text)
@@ -269,6 +293,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         return true
     }
     func startLocalShell() {
+        if state == .disconnected, localProcess != nil { returnToLocal(exitCode: 130, force: true); return }
         guard remoteProcess == nil, localProcess == nil, stopIntent != .close else { return }
         endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
         do {
@@ -286,18 +311,18 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func startRemote() {
         do {
             let control = try prepareBridge()
-            var env = environment()
-            if let invocation = lastManualInvocation { env.merge(invocation.environment) { _, local in local } }
+            // A manual command inherits its shell, including absent variables.
+            var env = lastManualInvocation?.environment ?? environment()
+            let child = makeProcess(); remoteProcess = child
+            endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
+            transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             if lastManualInvocation == nil, configuration.authentication == .password {
-                askPassContext = try SSHAskPassContext(profile: profile)
+                askPassContext = try SSHAskPassContext(profile: profile, generation: inputGeneration)
                 for item in askPassContext!.environment {
                     let pair = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                     env[String(pair[0])] = String(pair[1])
                 }
             }
-            let child = makeProcess(); remoteProcess = child
-            endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
-            transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             configureTransfer(); transferState = TransferPresentation(); destination = nil
             timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tickTransfer() }
@@ -321,6 +346,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             let args = control.connectionArguments(connectionArguments, ticket: inputGeneration)
             child.child.startProcess(executable: "/usr/bin/ssh", args: args,
                 environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: lastManualInvocation?.directory)
+            askPassContext?.bind(sshPID: child.child.shellPid)
         } catch {
             feed(Array(L10n.text("ssh_session.r_nunable_to_start_ssh_r_n", "\(error.localizedDescription)").utf8))
             cleanRemote(); returnToLocal(exitCode: 1)
@@ -385,11 +411,16 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         dismissChooser(); timer?.invalidate(); timer = nil; transfer.connectionClosed()
         remoteProcess = nil
     }
-    private func returnToLocal(exitCode: Int32) {
+    private func returnToLocal(exitCode: Int32, force: Bool = false) {
+        if !force && !preferences[.autoLocal] {
+            transition(.disconnected, L10n.text("terminal_improvements.disconnected"), newTarget: true)
+            feed(Array(("\r\n[" + L10n.text("terminal_improvements.disconnected") + "]\r\n").utf8)); return
+        }
         stopIntent = .returnLocal
         if localProcess != nil {
             endpointLabel = L10n.text("ssh_session.local", "\(NSUserName())")
             transition(.local, L10n.text("ssh_session.local_shell"), newTarget: true)
+            feed(Array(L10n.text("ssh_session.r_n_switched_to_local_shell_r_n").utf8))
             if let client = bridgeClient { bridgeClient = nil; bridge?.finish(client, exitCode: exitCode) }
         } else { startLocalShell() }
     }
@@ -622,17 +653,127 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard state == .connected, tabName.updateTerminalTitle(title) else { return }
         onChanged?()
     }
+    // OSC observation carries the connection generation; generic deferred view
+    // callbacks cannot distinguish an old PTY from its replacement.
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) { onOutputChanged?() }
-    func bell(source: TerminalView) {}
+    func bell(source: TerminalView) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastBell >= 0.5 else { return }; lastBell = now
+        activity.recordBell(generation: inputGeneration)
+        if preferences[.audibleBell] { NSSound.beep() }
+        if preferences[.visualBell] {
+            view.layer?.borderWidth = 3; view.layer?.borderColor = NSColor.systemOrange.cgColor
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(160))
+                self?.view.layer?.borderWidth = 0
+            }
+        }
+    }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
-    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
-    func clipboardCopy(source: TerminalView, content: Data) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        guard source === terminal, let url = TerminalLinkPolicy.url(link),
+              terminal.userIsOpeningLink else { return }
+        let allowed = approveLink?(url) ?? confirm(L10n.text("terminal_improvements.open_link"), url.absoluteString,
+                                                  accept: L10n.text("terminal_improvements.open"))
+        if allowed { openLink(url) }
+    }
+    func clipboardCopy(source: TerminalView, content: Data) {
+        // Legacy callbacks carry no transport generation. Only the OSC observer
+        // below may reach the clipboard, including during a nested modal loop.
+    }
     func clipboardRead(source: TerminalView) -> Data? { nil }
+    private func copyRemoteClipboard(_ content: Data) {
+        guard preferences[.clipboardWrite], content.count <= 65536,
+              let text = String(data: content, encoding: .utf8) else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+    }
+    private func readRemoteClipboard() -> Data? {
+        guard preferences[.clipboardRead], !clipboardPromptActive,
+              canAcceptInput, ProcessInfo.processInfo.systemUptime - lastClipboardRead > 1 else { return nil }
+        let ticket = inputGeneration
+        lastClipboardRead = ProcessInfo.processInfo.systemUptime; clipboardPromptActive = true
+        defer { clipboardPromptActive = false }
+        let allowed = approveClipboardRead?() ?? confirm(L10n.text("terminal_improvements.clipboard_read_title"),
+            L10n.text("terminal_improvements.clipboard_read_message", endpointLabel), accept: L10n.text("terminal_improvements.allow_once"))
+        guard allowed, ticket == inputGeneration, canAcceptInput,
+              let text = NSPasteboard.general.string(forType: .string), text.utf8.count <= 65536 else { return nil }
+        return Data(text.utf8)
+    }
     func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }
     func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? { [] }
     func kittyClipboardRead(source: TerminalView, location: KittyClipboardLocation, mimeType: String) -> KittyClipboardReadResult? { nil }
     func kittyClipboardWrite(source: TerminalView, location: KittyClipboardLocation, content: KittyClipboardWriteContent) -> KittyClipboardWriteResult { .unsupported }
     func kittyClipboardRequestPermission(source: TerminalView, request: KittyClipboardPermissionRequest) -> KittyClipboardPermissionResult { .deny }
+    func resetTerminal() {
+        guard !isTransferring else { return }
+        (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
+        terminal.resetConnectionState(); shellIntegration = ShellIntegrationState()
+        onChanged?()
+    }
+    func navigateCommand(backward: Bool) {
+        terminal.revealSemanticPrompt(backward: backward)
+    }
+    func chooseShellIntegration() {
+        guard canSendCommands else { return }
+        let ticket = inputGeneration, alert = NSAlert()
+        alert.messageText = L10n.text("terminal_improvements.shell_integration")
+        alert.informativeText = L10n.text("terminal_improvements.choose_shell", endpointLabel)
+        alert.addButton(withTitle: "Bash"); alert.addButton(withTitle: "Zsh")
+        alert.addButton(withTitle: L10n.text("common.cancel"))
+        let response = alert.runModal()
+        guard ticket == inputGeneration, canSendCommands,
+              response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+        installShellIntegration(zsh: response == .alertSecondButtonReturn)
+    }
+    func installShellIntegration(zsh: Bool) {
+        guard canSendCommands else { return }
+        _ = sendCommand(ShellIntegrationScripts.command(zsh: zsh), execute: true)
+    }
+    @discardableResult
+    func handleDroppedFiles(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty, urls.count <= 256, urls.allSatisfy(\.isFileURL) else { return false }
+        if state == .local {
+            let text = urls.map { SessionBridge.shellQuote($0.path) }.joined(separator: " ")
+            // Control characters in a filename require a file chooser, never raw PTY input.
+            guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  (try? TerminalPastePolicy.needsConfirmation(text)) == false else { return false }
+            return sendCommand(text, execute: false)
+        }
+        guard canUpload else { return false }; requestUpload(urls: urls); return true
+    }
+    private func observeShellEvents() {
+        let ticket = inputGeneration
+        oscObservation = terminal.observeOscEvents { [weak self] event in
+            guard [7, 52, 133].contains(event.code) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.inputGeneration == ticket else { return }
+                self.consumeShellEvent(event)
+            }
+        }
+    }
+    func consumeShellEvent(_ event: TerminalOscEvent) {
+        if event.code == 52 {
+            guard let text = String(bytes: event.payload, encoding: .utf8), let separator = text.firstIndex(of: ";") else { return }
+            let selection = String(text[..<separator]), payload = String(text[text.index(after: separator)...])
+            guard selection.utf8.count <= 16, selection.allSatisfy({ "cpqs01234567".contains($0) }) else { return }
+            if payload == "?", let data = readRemoteClipboard() {
+                _ = enqueue(Array(("\u{1b}]52;" + (selection.isEmpty ? "c" : selection) + ";" + data.base64EncodedString() + "\u{1b}\\").utf8))
+            } else if payload.utf8.count <= 90_000, let data = Data(base64Encoded: payload) {
+                copyRemoteClipboard(data)
+            }
+            return
+        }
+        let completed = shellIntegration.consume(code: event.code, payload: String(decoding: event.payload, as: UTF8.self))
+        if completed && preferences[.completionBell] { bell(source: terminal) }
+        if event.code == 7 || completed { onChanged?() }
+    }
+    private func updateBroadcastIndicator() {
+        broadcastButton.isHidden = broadcastSources.isEmpty
+        broadcastButton.title = L10n.text("terminal_improvements.broadcast_target")
+        broadcastButton.toolTip = L10n.text("terminal_improvements.broadcast_help")
+    }
+    @objc private func stopBroadcast() { Array(broadcastSources.values).forEach { $0() } }
+
 }

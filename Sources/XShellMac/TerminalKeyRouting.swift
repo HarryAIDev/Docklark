@@ -11,13 +11,14 @@ extension DocklarkTerminalView {
         set { keyboardDefaults.set(newValue.rawValue, forKey: "Docklark.Keyboard.KeypadMode") }
     }
     func makeKeyboardMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: L10n.text("terminal_key_routing.keypad_mode"), action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L10n.text("workspace_menu_definition.terminal_keyboard"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: item.title); menu.autoenablesItems = false
         for (title, mode) in [(L10n.text("terminal_key_routing.numeric_recommended"), DocklarkKeypadMode.numeric), (L10n.text("terminal_key_routing.follow_remote_application_mode"), .application)] {
             let entry = menu.addItem(withTitle: title, action: #selector(changeKeypadMode(_:)), keyEquivalent: "")
             entry.target = self; entry.representedObject = mode.rawValue
             entry.state = keypadMode == mode ? .on : .off
         }
+        extendKeyboardMenu(menu)
         item.submenu = menu; return item
     }
     @objc private func changeKeypadMode(_ sender: NSMenuItem) {
@@ -27,6 +28,7 @@ extension DocklarkTerminalView {
     /// Intercept only events delivered to the focused terminal by DocklarkWindow.
     /// No global hook, Vim-specific text substitution, or changes to remote TERM/vimrc.
     func routePhysicalTerminalKey(_ event: NSEvent) -> Bool {
+        if applyKeyboardPreferences(event) { return true }
         if event.type == .keyUp {
             guard let scalar = navigationKeyPresses.removeValue(forKey: event.keyCode),
                   let normalized = normalizedNavigation(event, scalar: scalar) else { return false }

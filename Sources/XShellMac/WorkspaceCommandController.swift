@@ -47,7 +47,10 @@ final class WorkspaceCommandController: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(recipientsDidChange),
                                                name: Self.recipientsChanged, object: nil)
     }
-    func stop() { NotificationCenter.default.removeObserver(self); composer.resetUndoHistory() }
+    func stop() {
+        if let id = workspace?.workspaceID { for (_, session) in members { session.broadcastSources.removeValue(forKey: id) } }
+        NotificationCenter.default.removeObserver(self); composer.resetUndoHistory()
+    }
     @objc private func recipientsDidChange() { refresh() }
 
     private func buildInterface() {
@@ -180,6 +183,13 @@ final class WorkspaceCommandController: NSObject {
         // A draft may be composed while temporarily busy, but never sent into authentication.
         composer.isEditable = workspace?.acceptsCommandRouting == true
         let ids = Set(plan?.recipients.map(\.sessionID) ?? [])
+        if let source = workspace?.workspaceID {
+            for (_, session) in members {
+                if effectiveScope != .activeSession && ids.contains(session.id) {
+                    session.broadcastSources[source] = { [weak self] in self?.setScope(.activeSession) }
+                } else { session.broadcastSources.removeValue(forKey: source) }
+            }
+        }
         let details = members.filter { ids.contains($0.1.id) }.map { window, session in
             "\(WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows"))) / \(WorkspaceMenuRules.displayTitle(session.displayName)) · \(session.endpointLabel)"
         }.joined(separator: "\n")

@@ -11,7 +11,7 @@ final class TerminalFixture {
     let session: SSHSession
     let window: DocklarkWindow
     var server: Process?
-    init() throws {
+    init(preferences: TerminalBehaviorSettings = .shared) throws {
         _ = NSApplication.shared
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("docklark-terminal-test-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -19,7 +19,7 @@ final class TerminalFixture {
         let binary = Bundle(for: TerminalLifecycleTests.self).bundleURL.deletingLastPathComponent().appendingPathComponent("XShellMac")
         guard FileManager.default.isExecutableFile(atPath: binary.path) else { throw ConfigurationError("Build XShellMac before PTY tests: \(binary.path)") }
         session = try SSHSession(profile: ConnectionProfile(name: "原收藏", host: "127.0.0.1", port: 1, username: NSUserName()),
-            helperExecutable: binary.path, environment: ["HOME": directory.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm-256color"])
+            helperExecutable: binary.path, environment: ["HOME": directory.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm-256color"], preferences: preferences)
         window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = session.view
         session.ownerWindow = window; window.makeFirstResponder(session.terminal)
@@ -247,11 +247,11 @@ final class TerminalLifecycleTests: XCTestCase {
         f.type(prefix + payload + "'")
         try await f.wait { f.output.contains("01234567890123456789") }
         f.type("\u{01}")
-        hold(NSRightArrowFunctionKey, code: 124, repeats: [2, 3, 5, 20, 30, 50]) // 111 columns in total.
+        hold(NSRightArrowFunctionKey, code: 124, repeats: [2, 3, 5, 20, 30, 50]) // 59 columns in total with the 16x cap.
         f.type("MARK")
         try await capture("arrow-long-line-zsh")
         f.type("\u{05} > \(SessionBridge.shellQuote(shellFile.path))\r")
-        let offset = 111 - prefix.count
+        let offset = 59 - prefix.count
         let expected = String(payload.prefix(offset)) + "MARK" + String(payload.dropFirst(offset)) + "\n"
         try await f.wait { (try? String(contentsOf: shellFile, encoding: .utf8)) == expected }
         for insert in [false, true] {

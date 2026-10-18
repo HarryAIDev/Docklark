@@ -5,6 +5,8 @@ import SessionCore
 
 @MainActor
 final class TerminalHistoryTests: XCTestCase {
+    private func expectTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(value, file: file, line: line) }
+    private func expectFalse(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertFalse(value, file: file, line: line) }
     private func settings() throws -> (TerminalHistorySettings, UserDefaults) {
         _ = NSApplication.shared
         let name = "Docklark.HistoryTests." + UUID().uuidString
@@ -83,7 +85,7 @@ final class TerminalHistoryTests: XCTestCase {
         try await wait { self.output(session.terminal).contains("NEW_MATCH") }
         workspace.showSearch()
         let finder = try XCTUnwrap(workspace.searchController)
-        finder.query.stringValue = "OLD_MATCH"; XCTAssertTrue(finder.refreshMatches()); XCTAssertEqual(finder.matchCount, 1)
+        finder.query.stringValue = "OLD_MATCH"; expectTrue(await finder.refreshMatches()); XCTAssertEqual(finder.matchCount, 1)
         settings.set(lines: 20)
         try await wait { finder.matchCount == 0 }
         XCTAssertTrue(workspace.selected === session); XCTAssertEqual(session.inputGeneration, generation)

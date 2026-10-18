@@ -34,6 +34,15 @@ extension SSHSession: SFTPBrowserSession {
 final class SFTPBrowserCoordinator {
     static let shared = SFTPBrowserCoordinator()
     private var windows: [UUID: SFTPBrowserWindowController] = [:]
+    func openTerminalDirectory(_ session: SSHSession) {
+        guard session.canOpenSFTP, let url = session.shellIntegration.directory else { return }
+        let ticket = session.inputGeneration
+        guard confirm(L10n.text("terminal_improvements.sftp_directory"),
+            L10n.text("terminal_improvements.sftp_directory_confirm", session.endpointLabel, url.host ?? "", url.path),
+            accept: L10n.text("terminal_improvements.same_host")), session.inputGeneration == ticket else { return }
+        open(session)
+        windows[session.id]?.navigateToTerminalDirectory(url.path)
+    }
     func open(_ session: any SFTPBrowserSession) {
         let trace = RuntimeTrace("sftp_ui", "open_window", fields: ["tab": session.id.uuidString,
             "generation": session.inputGeneration.uuidString, "can_open": String(session.canOpenSFTP)])
@@ -76,6 +85,7 @@ private struct SFTPBrowserJob: Sendable {
     var progress: SFTPProgress?
     var timing = SFTPTransferTiming()
     var detail = ""
+    var cleanupWarnings: [String] = []
     func averageSpeed(at now: TimeInterval) -> UInt64? {
         guard state != .waiting, let progress,
               state == .running || state == .completed || progress.completedBytes > 0 else { return nil }
@@ -145,6 +155,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var valid = true
     private var closed = false
     private var presented = false
+    private var preparingInitialListing = false
+    private var initialRemotePath = "."
     private var remoteReady = false
     private var localReady = false
     var onClosed: (() -> Void)?
@@ -172,6 +184,15 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         window.initialFirstResponder = localPane.table
     }
     required init?(coder: NSCoder) { fatalError("Use init(session:)") }
+    func navigateToTerminalDirectory(_ path: String) {
+        guard isAvailable, !hasActiveJobs, (try? SFTPPath.validate(path)) != nil else { return }
+        initialRemotePath = path
+        // present() defers endpoint setup until after the first paint. Carry
+        // the explicit destination into that task instead of racing its HOME listing.
+        guard presented, !preparingInitialListing else { return }
+        // Normal listing validation and generation checks still apply.
+        navigate(remote: true, path: path)
+    }
     #if DEBUG
     /// Read-only fixture for composited screenshots. No endpoint, timer or scheduler.
     func showOfflinePreview() {
@@ -243,10 +264,12 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         // Paint the window before resolving metadata or starting a subsystem request.
         // Missing/failed channels remain retryable inside this window, not a modal gate.
         remotePane.busy = true; remotePane.mayMutate = false
+        preparingInitialListing = true
         Task { @MainActor [weak self] in
             guard let self, self.isAvailable else { self?.checkSession(); return }
+            self.preparingInitialListing = false
             self.navigate(remote: false, path: self.localPane.directory)
-            self.connectRemote(path: ".")
+            self.connectRemote(path: self.initialRemotePath)
         }
         monitorTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkSession() }
@@ -499,6 +522,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         case .finished(let id, let result):
             finished(id, result: result.mapError { $0 as any Error })
         case .activity(let value): activity = value; scheduleQueueRefresh()
+        case .cleanupWarning(let id, let issue):
+            guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+            jobs[index].cleanupWarnings.append(issue.description)
         }
     }
     private func scheduleQueueRefresh() {
@@ -545,6 +571,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         case .failure(let error):
             jobs[index].state = jobs[index].cancellation.isCancelled ? .cancelled : .failed
             jobs[index].detail = SFTPPath.display(error.localizedDescription)
+        }
+        if !jobs[index].cleanupWarnings.isEmpty {
+            jobs[index].detail += "\n" + jobs[index].cleanupWarnings.joined(separator: "\n")
         }
         updateMutationAvailability(); updateQueue()
         if !hasActiveJobs && isAvailable { refreshBoth() }

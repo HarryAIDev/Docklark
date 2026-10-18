@@ -13,6 +13,8 @@ public struct TerminalSearchMatch: Equatable, Sendable {
     }
 }
 public struct TerminalSearchSnapshot: Equatable, Sendable {
+    public var limited: Bool = false
+    public var error: String? = nil
     public let matches: [TerminalSearchMatch]
     let owner: UUID
     let revision: UInt64

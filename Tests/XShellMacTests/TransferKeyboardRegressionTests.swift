@@ -140,7 +140,7 @@ final class TransferKeyboardRegressionTests: XCTestCase {
         let event = key("1", code: 83, flags: .numericPad)
         XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true)); terminal.keyDown(with: event)
         XCTAssertEqual(sink.bytes, Array("\u{1b}Oq".utf8))
-        XCTAssertEqual(terminal.makeKeyboardMenu().submenu?.items.last?.state, .on)
+        XCTAssertEqual(terminal.makeKeyboardMenu().submenu?.items.first(where: { ($0.representedObject as? String) == DocklarkKeypadMode.application.rawValue })?.state, .on)
         let second = DocklarkTerminalView(frame: .zero); second.keyboardDefaults = terminal.keyboardDefaults
         XCTAssertEqual(second.keypadMode, .application)
     }

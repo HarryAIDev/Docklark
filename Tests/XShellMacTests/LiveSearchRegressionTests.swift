@@ -6,6 +6,8 @@ import SessionCore
 
 @MainActor
 final class LiveSearchRegressionTests: XCTestCase {
+    private func expectTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(value, file: file, line: line) }
+    private func expectFalse(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertFalse(value, file: file, line: line) }
     private func terminal() -> DocklarkTerminalView {
         _ = NSApplication.shared
         let view = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
@@ -83,10 +85,10 @@ final class LiveSearchRegressionTests: XCTestCase {
         let finder = TerminalSearchController(workspace: workspace)
         defer { finder.window?.close() }
         finder.query.stringValue = "target"
-        XCTAssertTrue(finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 0)
+        expectTrue(await finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 0)
         session.terminal.feed(text: "new output\r\n")
-        XCTAssertTrue(finder.refreshMatches()); XCTAssertEqual(finder.currentMatch?.index, 0)
-        XCTAssertTrue(finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 1)
+        expectTrue(await finder.refreshMatches()); XCTAssertEqual(finder.currentMatch?.index, 0)
+        expectTrue(await finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 1)
     }
     func testVisibleMatchKeepsBackgroundPixelsAcrossOutputFrames() async throws {
         let view = terminal()

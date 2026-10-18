@@ -2,7 +2,7 @@ import XCTest
 @testable import XShellMac
 
 final class TerminalArrowRepeatTests: XCTestCase {
-    func testFirstSecondFractionalGrowthAndNoFixedSpeedCap() {
+    func testFirstSecondFractionalGrowthAndBoundedSpeed() {
         var repeatState = TerminalArrowRepeat()
         XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 10, isRepeat: false), 1)
         for time in [10.3, 10.9, 11] {
@@ -11,10 +11,10 @@ final class TerminalArrowRepeatTests: XCTestCase {
         XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 11.5, isRepeat: true), 1)
         XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 11.5, isRepeat: true), 2)
         for seconds in [2, 3, 5, 12, 30] {
-            XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 10 + Double(seconds), isRepeat: true), seconds)
+            XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 10 + Double(seconds), isRepeat: true), min(seconds, TerminalArrowRepeat.maximumMultiplier))
         }
         // A delivery gap samples the current multiplier, never integrates missed repeats.
-        XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 110, isRepeat: true), 100)
+        XCTAssertEqual(repeatState.count(keyCode: 123, timestamp: 110, isRepeat: true), TerminalArrowRepeat.maximumMultiplier)
     }
 
     func testDirectionFreshPressResetAndInvalidClockDiscardAccumulation() {

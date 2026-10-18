@@ -2,7 +2,67 @@
 #if os(macOS) || os(iOS) || os(visionOS)
 import Foundation
 
+/// Both references are accessed only under this terminal's lock. No view or
+/// delegate is called from the worker, and matching never owns that lock.
+private final class SearchSnapshotWorker: @unchecked Sendable {
+    let terminal: Terminal
+    let search: SearchService
+    init(terminal: Terminal, search: SearchService) { self.terminal = terminal; self.search = search }
+    func run(term: String, options: SearchOptions) -> TerminalSearchSnapshot? {
+        for attempt in 0..<3 {
+            guard !Task.isCancelled else { return nil }
+            let (revision, work) = terminal.terminalLock.withLock {
+                (search.currentRevision, search.prepareAsync(term: term, options: options))
+            }
+            let result = SearchHighlightIndex.evaluate(work)
+            guard !Task.isCancelled else { return nil }
+            let (stable, snapshot) = terminal.terminalLock.withLock {
+                (revision == search.currentRevision, search.installAsync(result))
+            }
+            if stable || result.limited || attempt == 2 { return snapshot }
+        }
+        return nil
+    }
+}
+
 extension TerminalView {
+    public func revealSemanticPrompt(backward: Bool) {
+        let row = backward ? previousSemanticPromptRow() : nextSemanticPromptRow()
+        // These anchors are relative to the viewport's first row. Align the
+        // prompt there so repeated actions step one command at a time.
+        if let row { scrollTo(row: row) }
+    }
+    /// Select output cells from the most recent OSC 133 command without touching
+    /// the clipboard. Cell roles move with scrollback/reflow, unlike saved rows.
+    @discardableResult
+    public func selectLastCommandOutput() -> Bool {
+        let found = withTerminal { terminal -> Bool in
+            let buffer = terminal.displayBuffer
+            var start: Position?, end: Position?
+            outer: for row in stride(from: buffer.lines.count - 1, through: 0, by: -1) {
+                let line = buffer.lines[row]
+                for col in stride(from: line.count - 1, through: 0, by: -1) {
+                    let cell = line.packedView(at: col)
+                    if cell.semanticContent == .output {
+                        if end == nil { end = Position(col: min(terminal.cols, col + max(1, Int(cell.width))), row: row) }
+                        start = Position(col: col, row: row)
+                    } else if start != nil && cell.semanticContent != .none { break outer }
+                }
+            }
+            guard let start, let end else { return false }
+            selection.setSelection(start: start, end: end); return true
+        }
+        if found { requestRedraw() }; return found
+    }
+    public func resetProtocolState() {
+        withTerminal { $0.resetConnectionState(); search.reset() }
+        requestRedraw()
+    }
+    public func searchSnapshotAsync(_ term: String, options: SearchOptions = SearchOptions()) async -> TerminalSearchSnapshot? {
+        let worker = withTerminal { SearchSnapshotWorker(terminal: $0, search: search) }
+        let task = Task.detached(priority: .userInitiated) { worker.run(term: term, options: options) }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
     /// Captures every retained match without moving the viewport or changing mouse selection.
     public func searchSnapshot(_ term: String, options: SearchOptions = SearchOptions()) -> TerminalSearchSnapshot {
         withTerminal { _ in search.highlightSnapshot(term: term, options: options) }

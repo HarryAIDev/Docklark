@@ -6,6 +6,8 @@ import SessionCore
 
 @MainActor
 final class InteractionTests: XCTestCase {
+    private func expectTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(value, file: file, line: line) }
+    private func expectFalse(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertFalse(value, file: file, line: line) }
     /// Local build-and-run executes these tests too: leave the user's clipboard intact.
     private func preserveClipboard() -> () -> Void {
         let snapshots = (NSPasteboard.general.pasteboardItems ?? []).map { item in
@@ -147,7 +149,7 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(AppearanceSettings(defaults: defaults).mode, .system)
         XCTAssertTrue(AppIdentity.aboutText.contains("Harry")); XCTAssertTrue(AppIdentity.aboutText.contains("docklark.com"))
     }
-    func testSearchCurrentAndAllTabsRegexCaseWrapAndNoClipboardSideEffect() throws {
+    func testSearchCurrentAndAllTabsRegexCaseWrapAndNoClipboardSideEffect() async throws {
         let restore = preserveClipboard(); defer { restore() }
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -164,16 +166,16 @@ final class InteractionTests: XCTestCase {
         defer { finder.window?.close() }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString("KEEP", forType: .string)
         finder.query.stringValue = "Hello"; finder.caseSensitive.state = .on
-        XCTAssertFalse(finder.find(backward: false)) // Selected B is lowercase.
+        expectFalse(await finder.find(backward: false)) // Selected B is lowercase.
         finder.scope.selectItem(at: 1)
-        XCTAssertTrue(finder.find(backward: false)); XCTAssertEqual(workspace.selected?.id, first.id)
-        finder.wrap.state = .off; XCTAssertFalse(finder.find(backward: false))
+        expectTrue(await finder.find(backward: false)); XCTAssertEqual(workspace.selected?.id, first.id)
+        finder.wrap.state = .off; expectFalse(await finder.find(backward: false))
         finder.wrap.state = .on; finder.query.stringValue = "2\\.14\\.[67]"; finder.regex.state = .on
-        XCTAssertTrue(finder.find(backward: false))
+        expectTrue(await finder.find(backward: false))
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "KEEP")
         finder.present(prefill: nil)
         try capture(finder.window, name: "terminal-find.png")
-        finder.query.stringValue = "["; XCTAssertFalse(finder.find(backward: false))
+        finder.query.stringValue = "["; expectFalse(await finder.find(backward: false))
         XCTAssertEqual(workspace.sessions.count, 2)
     }
 }

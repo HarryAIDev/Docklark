@@ -25,6 +25,9 @@ private final class InputSink: NSObject, TerminalViewDelegate {
 }
 
 @MainActor
+private final class InputTestFlag { var value = false }
+
+@MainActor
 final class TerminalInputTests: XCTestCase {
     private func key(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false,
                      timestamp: TimeInterval = 0, type: NSEvent.EventType = .keyDown) -> NSEvent {
@@ -184,4 +187,33 @@ final class TerminalInputTests: XCTestCase {
         XCTAssertTrue(window.routeShortcut(key(left, code: 123, repeatKey: true, timestamp: 25), isKeyWindow: true))
         XCTAssertEqual(sink.bytes, Array(String(repeating: "\u{1b}[D", count: 5).utf8), "A background session cannot reset the active hold")
     }
+    func testArrowRepeatsRespectTransportCapacityWithoutCatchingUp() {
+        let terminal = DocklarkTerminalView(frame: .zero), sink = InputSink(), window = window(terminal)
+        defer { window.close() }; terminal.terminalDelegate = sink
+        var capacity = 0
+        terminal.repeatCapacity = { capacity }
+        let text = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        XCTAssertTrue(window.routeShortcut(key(text, code: 124, timestamp: 0), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("\u{1b}[C".utf8))
+        capacity = 3
+        XCTAssertTrue(window.routeShortcut(key(text, code: 124, repeatKey: true, timestamp: 100), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array(String(repeating: "\u{1b}[C", count: 4).utf8))
+        capacity = 0
+        XCTAssertTrue(window.routeShortcut(key(text, code: 124, repeatKey: true, timestamp: 200), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes.count, 12)
+    }
+    func testMenuTrackingLeavesNavigationWithAppKit() {
+        let terminal = DocklarkTerminalView(frame: .zero), sink = InputSink(), window = window(terminal)
+        defer { window.close() }; terminal.terminalDelegate = sink
+        let checked = InputTestFlag()
+        let event = key(String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124)
+        let check: @MainActor @Sendable () -> Void = {
+            XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true))
+            XCTAssertTrue(sink.bytes.isEmpty); checked.value = true
+        }
+        RunLoop.main.perform(inModes: [.eventTracking]) { MainActor.assumeIsolated { check() } }
+        RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(checked.value)
+    }
+
 }

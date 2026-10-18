@@ -7,6 +7,7 @@ final class SessionActivityController {
     private(set) var state = TerminalActivityState()
     private(set) var traffic = TerminalTrafficPresentation()
     private(set) var generation: UUID
+    private(set) var hasBell = false
     var isViewed: () -> Bool = { false }
     var onUnreadChanged: (() -> Void)?
     var onTrafficChanged: (() -> Void)?
@@ -22,7 +23,15 @@ final class SessionActivityController {
         guard self.generation == generation else { return }
         if state.recordOutput(isViewed: isViewed()) { onUnreadChanged?() }
     }
-    func markRead() { if state.markRead() { onUnreadChanged?() } }
+    func recordBell(generation: UUID) {
+        guard self.generation == generation, !isViewed() else { return }
+        hasBell = true; _ = state.recordOutput(isViewed: false); onUnreadChanged?()
+    }
+    func markRead() {
+        let changed = state.markRead() || hasBell
+        hasBell = false
+        if changed { onUnreadChanged?() }
+    }
     func recordReceived(generation: UUID) {
         guard self.generation == generation else { return }
         state.recordReceived(at: clock()); tick(); startTimer()

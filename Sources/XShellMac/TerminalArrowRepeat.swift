@@ -2,6 +2,7 @@ import AppKit
 
 /// Samples the speed multiplier at each OS repeat, without a timer or catch-up queue.
 struct TerminalArrowRepeat {
+    static let maximumMultiplier = 16
     private(set) var keyCode: UInt16?
     private var startedAt: TimeInterval = 0
     private var lastTimestamp: TimeInterval = 0
@@ -15,11 +16,11 @@ struct TerminalArrowRepeat {
             self.keyCode = keyCode; startedAt = timestamp; fraction = 0
         }
         lastTimestamp = timestamp
-        let extra = max(0, timestamp - startedAt - 1) + fraction
+        let extra = min(Double(Self.maximumMultiplier - 1), max(0, timestamp - startedAt - 1)) + fraction
         guard extra.isFinite, extra < Double(Int.max - 1) else { reset(); return 1 }
         let whole = Int(extra)
         fraction = extra - Double(whole)
-        return 1 + whole
+        return min(Self.maximumMultiplier, 1 + whole)
     }
 }
 
@@ -82,7 +83,10 @@ final class TerminalArrowKeyRouting {
         // A repeat arriving after focus moved into this window needs a fresh physical press.
         guard let press = presses[event.keyCode], !press.invalidated else { return true }
         let count = acceleration.count(keyCode: event.keyCode, timestamp: event.timestamp, isRepeat: event.isARepeat)
-        for _ in 0..<count {
+        // Preserve the physical press (and its Kitty release). Backpressure
+        // limits repeats, never turns a later repeat into an orphan first event.
+        let capacity = event.isARepeat ? max(0, terminal.repeatCapacity()) : 1
+        for _ in 0..<min(count, capacity) {
             guard !press.invalidated, window.firstResponder === terminal, terminal.window === window,
                   terminal.inputTargetToken() == press.generation, !terminal.hasMarkedText(),
                   window.attachedSheet == nil, NSApp.modalWindow == nil else {

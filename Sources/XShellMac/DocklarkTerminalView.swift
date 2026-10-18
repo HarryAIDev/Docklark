@@ -15,8 +15,20 @@ final class DocklarkTerminalView: TerminalView {
     var onDisconnect: (() -> Void)?
     var onUpload: (() -> Void)?
     var onFind: (() -> Void)?
+    var onReset: (() -> Void)?
+    var behaviorSettings = TerminalBehaviorSettings.shared
+    private(set) var userIsOpeningLink = false
+    var mappedKeyPresses = Set<UInt16>()
     var sessionLabel: () -> String = { L10n.text("common.current_session") }
     var inputTargetToken: () -> UUID? = { nil }
+    var repeatCapacity: () -> Int = { TerminalArrowRepeat.maximumMultiplier }
+    func resetConnectionState() {
+        resetProtocolState()
+        navigationKeyPresses.removeAll(); mappedKeyPresses.removeAll(); cancelMouseGestures()
+        inputContext?.discardMarkedText(); unmarkText()
+        appliedPalette = nil; applyTerminalAppearance()
+        clearSearchHighlights(); onHistoryChanged?()
+    }
     // Injectable for offline tests; production asks only for multiline paste.
     var approveMultilinePaste: ((String) -> Bool)?
     var onPasteText: ((String) -> Void)?
@@ -93,6 +105,8 @@ final class DocklarkTerminalView: TerminalView {
     override func rightMouseUp(with event: NSEvent) { routeMouseContinuation(event, release: true) }
     override func rightMouseDragged(with event: NSEvent) { routeMouseContinuation(event, release: false) }
     func forwardMouseEvent(_ event: NSEvent) {
+        userIsOpeningLink = event.type == .leftMouseUp && event.modifierFlags.contains(.command)
+        defer { userIsOpeningLink = false }
         switch event.type {
         case .leftMouseDown: super.mouseDown(with: event)
         case .leftMouseUp: super.mouseUp(with: event)
@@ -128,8 +142,11 @@ final class DocklarkTerminalView: TerminalView {
         item(L10n.text("docklark_terminal_view.clear_selection"), #selector(clearSelectionAction), selectionActive)
         menu.addItem(.separator())
         item(L10n.text("common.find"), #selector(findAction), true, key: "f")
+        item(L10n.text("terminal_improvements.reset"), #selector(resetAction), true)
         item(L10n.text("docklark_terminal_view.upload_files_to_current_directory"), #selector(uploadAction), canUpload())
         menu.addItem(.separator()); menu.addItem(makeKeyboardMenu())
+        let behavior = NSMenuItem(title: L10n.text("terminal_improvements.behavior"), action: nil, keyEquivalent: "")
+        behavior.submenu = behaviorSettings.menu(); menu.addItem(behavior)
         return menu
     }
     override func paste(_ sender: Any) {
@@ -152,6 +169,12 @@ final class DocklarkTerminalView: TerminalView {
         }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = shortcutCharacter(event)
+        if flags == [.command, .option], key == "o" {
+            let enabled = !(keyboardDefaults.object(forKey: "Docklark.Keyboard.leftOption") as? Bool ?? true)
+            keyboardDefaults.set(enabled, forKey: "Docklark.Keyboard.leftOption")
+            keyboardDefaults.set(enabled, forKey: "Docklark.Keyboard.rightOption")
+            optionAsMetaKey = enabled; return true
+        }
         if flags == [.control, .shift] {
             switch key {
             case "c": copy(self)
@@ -212,6 +235,7 @@ final class DocklarkTerminalView: TerminalView {
     @objc private func startLocalAction() { if canStartLocal() { onStartLocal?() } }
     @objc private func uploadAction() { if canUpload() { onUpload?() } }
     @objc private func findAction() { onFind?() }
+    @objc private func resetAction() { onReset?() }
     @objc private func selectAllAction() { selectAll(); copyUserSelection() }
     @objc private func clearSelectionAction() { selectNone() }
 }
@@ -299,6 +323,9 @@ final class DocklarkWindow: NSWindow {
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
     /// routing branches testable without requesting focus from a headless CI WindowServer.
     func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
+        // Menu tracking keeps the terminal as first responder. Its navigation
+        // keys belong to AppKit until the menu closes, not to the remote shell.
+        guard RunLoop.current.currentMode != .eventTracking else { arrowKeys.invalidate(); return false }
         if arrowKeys.keyDown(event, in: self, isKeyWindow: isKeyWindow) { return true }
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil else { return false }
         let controlC = TerminalInterruptRouting.isControlC(event)

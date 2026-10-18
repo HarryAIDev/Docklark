@@ -197,11 +197,17 @@ struct TerminalPasteTests {
         #expect(encoded(payload, bracketed: false, allowUnsafe: true) == expected)
     }
 
-    @Test func unbracketedCrLfBecomesCrCr() {
+    @Test func unbracketedCrLfBecomesOneCarriageReturn() {
         #expect(
             encoded(Array("a\r\nb".utf8), bracketed: false, allowUnsafe: true)
-                == Array("a\r\rb".utf8)
+                == Array("a\rb".utf8)
         )
+    }
+
+    @Test func crLfAndStandaloneCrNormalizeInsideOneBracketedFrame() {
+        #expect(encoded(Array("a\r\nb\rc\n".utf8), bracketed: true)
+            == prefix + Array("a\nb\nc\n".utf8) + suffix)
+        #expect(TerminalPaste.encode("a\r", bracketed: false) == .unsafePayload)
     }
 
     @Test func rejectsUnsafePayloadBeforeEncoding() {

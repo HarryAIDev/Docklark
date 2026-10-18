@@ -6,6 +6,8 @@ import SessionCore
 
 @MainActor
 final class SearchAndLayoutTests: XCTestCase {
+    private func expectTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(value, file: file, line: line) }
+    private func expectFalse(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) { XCTAssertFalse(value, file: file, line: line) }
     private func makeWorkspace() throws -> SessionWindowController {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -90,13 +92,13 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertEqual(session.terminal.getSelection(), selection)
         XCTAssertEqual(session.terminal.terminalStateSnapshot().viewportRow, scroll)
         XCTAssertEqual(NSPasteboard.general.changeCount, clipboard)
-        XCTAssertTrue(finder.find(backward: false))
+        expectTrue(await finder.find(backward: false))
         XCTAssertEqual(session.terminal.getSelection(), selection)
         XCTAssertEqual(NSPasteboard.general.changeCount, clipboard)
         finder.query.stringValue = "["; finder.regex.state = .on
-        XCTAssertFalse(finder.refreshMatches())
+        expectFalse(await finder.refreshMatches())
         XCTAssertEqual(session.terminal.searchHighlightSummary.total, 0)
-        finder.query.stringValue = ""; XCTAssertFalse(finder.refreshMatches())
+        finder.query.stringValue = ""; expectFalse(await finder.refreshMatches())
     }
     func testUnicodeSoftWrapAndStaleSnapshotsAfterOutputAndResize() async throws {
         let workspace = try makeWorkspace(); let session = add("Unicode", to: workspace)
@@ -129,6 +131,7 @@ final class SearchAndLayoutTests: XCTestCase {
         one.query.stringValue = "hello"; two.query.stringValue = "hello"
         one.present(prefill: nil); two.present(prefill: nil)
         settings.set(.systemPurple, current: false)
+        await one.refreshMatches(); await two.refreshMatches()
         XCTAssertEqual(one.matchColor.color, two.matchColor.color)
         XCTAssertEqual(SearchColorSettings(defaults: defaults).matchRGB, settings.matchRGB)
         XCTAssertEqual(first.terminal.searchHighlightSummary.total, 2)
@@ -149,15 +152,16 @@ final class SearchAndLayoutTests: XCTestCase {
         let finder = TerminalSearchController(workspace: workspace, colors: settings)
         defer { finder.window?.close() }
         finder.query.stringValue = "target"; finder.present(prefill: nil)
+        await finder.refreshMatches()
         XCTAssertEqual(finder.matchCount, 4); XCTAssertNil(finder.currentMatch)
-        XCTAssertTrue(finder.find(backward: false)); try await settle()
+        expectTrue(await finder.find(backward: false)); try await settle()
         let dark = try bitmap(session.terminal)
         XCTAssertGreaterThan(colorPixels(SearchColorSettings.color(0xFFD54F), in: dark), 30)
         XCTAssertGreaterThan(colorPixels(SearchColorSettings.color(0x00A6B2), in: dark), 20)
         try capture(workspace.window, name: "search-highlights-dark.png"); try capture(finder.window, name: "search-window.png")
-        XCTAssertTrue(finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 1)
-        XCTAssertTrue(finder.find(backward: true)); XCTAssertEqual(finder.currentMatch?.index, 0)
-        finder.wrap.state = .off; XCTAssertFalse(finder.find(backward: true))
+        expectTrue(await finder.find(backward: false)); XCTAssertEqual(finder.currentMatch?.index, 1)
+        expectTrue(await finder.find(backward: true)); XCTAssertEqual(finder.currentMatch?.index, 0)
+        finder.wrap.state = .off; expectFalse(await finder.find(backward: true))
         workspace.window?.appearance = NSAppearance(named: .aqua); try await settle()
         try capture(workspace.window, name: "search-highlights-light.png")
     }
@@ -279,14 +283,14 @@ final class SearchAndLayoutTests: XCTestCase {
         try await settle(workspace)
         let finder = TerminalSearchController(workspace: workspace)
         defer { finder.window?.close() }
-        finder.query.stringValue = "match"; finder.scope.selectItem(at: 1); finder.refreshMatches()
+        finder.query.stringValue = "match"; finder.scope.selectItem(at: 1); await finder.refreshMatches()
         XCTAssertEqual(finder.matchCount, 3)
-        finder.scope.selectItem(at: 0); workspace.activatePane(pane); finder.refreshMatches()
+        finder.scope.selectItem(at: 0); workspace.activatePane(pane); await finder.refreshMatches()
         XCTAssertEqual(finder.matchCount, 2)
         XCTAssertEqual(a.terminal.searchHighlightSummary.total, 2); XCTAssertEqual(b.terminal.searchHighlightSummary.total, 0)
-        finder.scope.selectItem(at: 1); finder.refreshMatches()
+        finder.scope.selectItem(at: 1); await finder.refreshMatches()
         XCTAssertTrue(SessionMoveCoordinator.shared.move(b.id, from: workspace, to: other, pane: other.layout.activePane))
-        finder.refreshMatches()
+        await finder.refreshMatches()
         XCTAssertEqual(finder.matchCount, 2); XCTAssertEqual(b.terminal.searchHighlightSummary.total, 0)
     }
     func testLiveFinderKeepsNavigationWhileIdleAndRefreshesNewOutput() async throws {
@@ -294,8 +298,8 @@ final class SearchAndLayoutTests: XCTestCase {
         try await settle(workspace)
         workspace.showSearch()
         let finder = try XCTUnwrap(workspace.searchController)
-        finder.query.stringValue = "target"; finder.refreshMatches()
-        XCTAssertTrue(finder.find(backward: false))
+        finder.query.stringValue = "target"; await finder.refreshMatches()
+        expectTrue(await finder.find(backward: false))
         try await settle(workspace)
         XCTAssertEqual(finder.currentMatch?.index, 0)
         try await settle(workspace)
@@ -308,12 +312,12 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertEqual(finder.currentMatch?.id, session.id)
         XCTAssertEqual(finder.currentMatch?.index, 0)
         XCTAssertEqual(session.terminal.searchHighlightSummary.total, 3)
-        XCTAssertTrue(finder.find(backward: false))
+        expectTrue(await finder.find(backward: false))
         XCTAssertEqual(finder.currentMatch?.index, 1)
-        XCTAssertTrue(finder.find(backward: true))
+        expectTrue(await finder.find(backward: true))
         XCTAssertEqual(finder.currentMatch?.index, 0)
         // Changing the query is different from appending output: it resets navigation.
-        finder.query.stringValue = "tar"; XCTAssertTrue(finder.refreshMatches())
+        finder.query.stringValue = "tar"; expectTrue(await finder.refreshMatches())
         XCTAssertEqual(finder.matchCount, 3)
         XCTAssertNil(finder.currentMatch)
     }

@@ -13,5 +13,6 @@
 <key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Docklark uses SSH to connect to the local network hosts you select and transfer files. Docklark 通过 SSH 连接你选择的局域网主机并传输文件。</string>
 <key>CFBundleIconFile</key><string>Docklark.icns</string>
 </dict></plist>

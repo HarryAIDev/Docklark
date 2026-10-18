@@ -3,29 +3,115 @@ import Darwin
 import CSafeFiles
 import SessionCore
 
-/// The directory contains only an empty, single-use marker; never a password.
+struct SSHAskPassRequest: Codable {
+    let capability: UUID
+    let generation: UUID
+    let nonce: UUID
+    let prompt: String
+    let kind: String?
+}
+
+struct SSHAskPassReply: Codable {
+    let endpoint: String
+    let password: String?
+}
+
+/// The main application alone selects the endpoint and reads the Keychain.
+/// A capability permits one saved-password attempt on one registered SSH child.
 @MainActor
 final class SSHAskPassContext {
     let directory: URL
     let environment: [String]
-    init(profile: ConnectionProfile) throws {
+    let capability = UUID()
+    let generation: UUID
+    private let bridge: SessionBridge
+    private let profile: ConnectionProfile
+    private let passwords: any PasswordVault
+    private var sshPID: pid_t = 0
+    private var usedPassword = false
+    private var nonces: Set<UUID> = []
+    private var closed = false
+    private var activeAlert: NSAlert?
+
+    init(profile: ConnectionProfile, generation: UUID = UUID(), passwords: any PasswordVault = KeychainPasswords()) throws {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               FileManager.default.isExecutableFile(atPath: executable) else {
             throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_locate_the_docklark_authentication_helper_rebuild_and"))
         }
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("docklark-auth-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                               attributes: [.posixPermissions: 0o700])
+        self.profile = profile; self.generation = generation; self.passwords = passwords
+        bridge = try SessionBridge(executable: executable)
+        directory = bridge.directory
         environment = [
             "\(AppLanguage.environmentKey)=\(L10n.language.rawValue)",
             "SSH_ASKPASS=\(executable)", "SSH_ASKPASS_REQUIRE=force", "DOCKLARK_ASKPASS=1",
             "DOCKLARK_ASKPASS_OWNER=\(getpid())", "DOCKLARK_ASKPASS_DIRECTORY=\(directory.path)",
-            "DOCKLARK_PROFILE_ID=\(profile.id.uuidString)", "DOCKLARK_SSH_HOST=\(profile.host)",
-            "DOCKLARK_SSH_PORT=\(profile.port)", "DOCKLARK_SSH_USER=\(profile.username)"
+            "DOCKLARK_ASKPASS_SOCKET=\(bridge.socketPath)",
+            "DOCKLARK_ASKPASS_CAPABILITY=\(capability.uuidString)",
+            "DOCKLARK_ASKPASS_GENERATION=\(generation.uuidString)"
         ]
+        bridge.onRequest = { [weak self] request, fd, pid in
+            guard let self, let auth = request.authentication,
+                  xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1,
+                  let authorization = try? self.authorize(auth) else {
+                self?.bridge.finish(fd, exitCode: 1); return
+            }
+            let answer = self.requestAnswer(auth, authorization: authorization, peer: pid, executable: executable)
+            guard !self.closed, xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1,
+                  var data = try? JSONEncoder().encode(SSHAskPassReply(endpoint: authorization.endpoint, password: answer)) else {
+                self.bridge.finish(fd, exitCode: 1); return
+            }
+            data.append(10); self.bridge.finish(fd, response: data)
+        }
     }
-    func close() { try? FileManager.default.removeItem(at: directory) }
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    func bind(sshPID: pid_t) { if !closed && self.sshPID == 0 { self.sshPID = sshPID } }
+    // Identity is checked by the socket handler before entering this policy.
+    func authorize(_ request: SSHAskPassRequest) throws -> SSHAskPassReply? {
+        guard !closed, sshPID > 1, request.capability == capability, request.generation == generation,
+              request.prompt.utf8.count <= 16384, nonces.count < 32,
+              nonces.insert(request.nonce).inserted else { return nil }
+        let config = try profile.configuration()
+        var saved: String?
+        if !usedPassword, request.kind != "confirm", request.kind != "none",
+           SSHPasswordPolicy.isPasswordPrompt(request.prompt, username: config.username, host: config.host) {
+            usedPassword = true // Consume before touching Keychain, including errors/missing entries.
+            saved = try passwords.password(account: profile.credentialAccount)
+            if let saved { try SSHPasswordPolicy.validate(saved) }
+        }
+        return SSHAskPassReply(endpoint: config.endpointLabel, password: saved)
+    }
+    private func requestAnswer(_ request: SSHAskPassRequest, authorization: SSHAskPassReply, peer: pid_t, executable: String) -> String? {
+        if request.kind == "none" { return "" }
+        if let saved = authorization.password { return saved }
+        guard activeAlert == nil else { return nil }
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
+        let confirmation = request.kind == "confirm" || SSHPasswordPolicy.isHostConfirmation(request.prompt)
+        let alert = confirmation ? SSHAskPass.makeHostConfirmation(prompt: request.prompt, endpoint: authorization.endpoint) :
+            SSHAskPass.makeSecretPrompt(prompt: request.prompt, endpoint: authorization.endpoint, field: field)
+        activeAlert = alert
+        let watchdog = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak alert] _ in
+            MainActor.assumeIsolated {
+                guard let self, let alert else { return }
+                if self.closed || xs_validate_askpass_peer(peer, self.sshPID, getpid(), executable) != 1 {
+                    if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+                }
+            }
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
+        defer { watchdog.invalidate(); field.stringValue = ""; activeAlert = nil }
+        NSApp.activate(ignoringOtherApps: true)
+        if confirmation { return alert.runModal() == .alertSecondButtonReturn ? "yes" : nil }
+        while alert.runModal() == .alertFirstButtonReturn {
+            do { try SSHPasswordPolicy.validate(field.stringValue); return field.stringValue }
+            catch { message(L10n.text("ssh_ask_pass.invalid_input"), error.localizedDescription) }
+        }
+        return nil
+    }
+    func close() {
+        closed = true; sshPID = 0
+        if let alert = activeAlert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
+        bridge.close()
+    }
+    isolated deinit { bridge.close() }
 }
 
 @MainActor
@@ -39,70 +125,50 @@ enum SSHAskPass {
               let owner = env["DOCKLARK_ASKPASS_OWNER"].flatMap(Int32.init),
               xs_is_ssh_askpass_child(owner, executable) == 1,
               let path = env["DOCKLARK_ASKPASS_DIRECTORY"], isPrivateDirectory(path),
-              let id = env["DOCKLARK_PROFILE_ID"].flatMap(UUID.init(uuidString:)),
-              let host = env["DOCKLARK_SSH_HOST"], let port = env["DOCKLARK_SSH_PORT"], let user = env["DOCKLARK_SSH_USER"],
-              let config = try? SSHLaunchConfiguration(host: host, port: port, username: user, authentication: .password) else {
-            return 1
-        }
+              let socket = env["DOCKLARK_ASKPASS_SOCKET"],
+              let capability = env["DOCKLARK_ASKPASS_CAPABILITY"].flatMap(UUID.init(uuidString:)),
+              let generation = env["DOCKLARK_ASKPASS_GENERATION"].flatMap(UUID.init(uuidString:)) else { return 1 }
         let prompt = CommandLine.arguments[1]
         guard prompt.utf8.count <= 16384 else { return 1 }
+        let request = SSHAskPassRequest(capability: capability, generation: generation, nonce: UUID(),
+                                       prompt: prompt, kind: env["SSH_ASKPASS_PROMPT"])
+        guard let authorization = authorize(request, socket: socket, owner: owner) else { return 1 }
         if env["SSH_ASKPASS_PROMPT"] == "none" { return 0 }
-        let application = NSApplication.shared
-        application.setActivationPolicy(.accessory) // No second Dock icon, catalog or application window.
-        let sshPID = getppid()
-        let watchdog = Timer(timeInterval: 0.25, repeats: true) { _ in
-            if getppid() != sshPID || !FileManager.default.fileExists(atPath: path) { Darwin.exit(1) }
+        guard let answer = authorization.password,
+              xs_is_ssh_askpass_child(owner, executable) == 1, isPrivateDirectory(path) else { return 1 }
+        // Only OpenSSH consumes this pipe. The helper has no catalog, Keychain,
+        // AppKit window or independently chosen credential endpoint.
+        FileHandle.standardOutput.write(Data((answer + "\n").utf8))
+        return 0
+    }
+
+    private static func authorize(_ request: SSHAskPassRequest, socket: String, owner: pid_t) -> SSHAskPassReply? {
+        let fd = xs_bridge_connect(socket)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        guard xs_bridge_peer_pid(fd) == owner else { return nil }
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        guard var data = try? JSONEncoder().encode(SessionBridgeRequest(kind: "authenticate", authentication: request)) else { return nil }
+        data.append(10)
+        guard data.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) == data.count else { return nil }
+        var response = Data(), bytes = [UInt8](repeating: 0, count: 4096)
+        let deadline = ProcessInfo.processInfo.systemUptime + 300
+        while response.count < 16384 && ProcessInfo.processInfo.systemUptime < deadline {
+            guard getppid() > 1, kill(owner, 0) == 0 else { return nil }
+            let count = Darwin.read(fd, &bytes, bytes.count)
+            if count < 0 && [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) { continue }
+            guard count > 0 else { return nil }
+            response.append(contentsOf: bytes.prefix(count))
+            if response.last == 10 { return try? JSONDecoder().decode(SSHAskPassReply.self, from: response) }
         }
-        RunLoop.main.add(watchdog, forMode: .common)
-        defer { watchdog.invalidate() }
-        do {
-            let answer: String?
-            if env["SSH_ASKPASS_PROMPT"] == "confirm" || SSHPasswordPolicy.isHostConfirmation(prompt) {
-                application.activate(ignoringOtherApps: true)
-                let alert = makeHostConfirmation(prompt: prompt, endpoint: config.endpointLabel)
-                answer = alert.runModal() == .alertSecondButtonReturn ? "yes" : nil
-            } else {
-                var saved: String?
-                if SSHPasswordPolicy.isPasswordPrompt(prompt, username: config.username, host: config.host) {
-                    let marker = URL(fileURLWithPath: path).appendingPathComponent("password-used").path
-                    let fd = Darwin.open(marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-                    if fd >= 0 {
-                        Darwin.close(fd)
-                        let account = SSHCredentialKey.account(id: id, host: config.host, port: config.port, username: config.username)
-                        saved = try KeychainPasswords().password(account: account)
-                    } else if errno != EEXIST {
-                        throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_initialize_one_time_authentication_state_authentication_was"))
-                    }
-                }
-                if let saved { try SSHPasswordPolicy.validate(saved); answer = saved }
-                else { answer = readSecret(prompt: prompt, endpoint: config.endpointLabel) }
-            }
-            guard let answer, xs_is_ssh_askpass_child(owner, executable) == 1, isPrivateDirectory(path) else { return 1 }
-            // This pipe is created and consumed by OpenSSH. Nothing is written to the PTY or a log.
-            FileHandle.standardOutput.write(Data((answer + "\n").utf8))
-            return 0
-        } catch {
-            application.activate(ignoringOtherApps: true)
-            message(L10n.text("ssh_ask_pass.ssh_authentication_incomplete"), error.localizedDescription)
-            return 1
-        }
+        return nil
     }
 
     private static func isPrivateDirectory(_ path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
             && info.st_uid == getuid() && (info.st_mode & 0o777) == 0o700
-    }
-    private static func readSecret(prompt: String, endpoint: String) -> String? {
-        NSApp.activate(ignoringOtherApps: true)
-        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
-        let alert = makeSecretPrompt(prompt: prompt, endpoint: endpoint, field: field)
-        defer { field.stringValue = "" }
-        while alert.runModal() == .alertFirstButtonReturn {
-            do { try SSHPasswordPolicy.validate(field.stringValue); return field.stringValue }
-            catch { message(L10n.text("ssh_ask_pass.invalid_input"), error.localizedDescription) }
-        }
-        return nil
     }
     static func makeHostConfirmation(prompt: String, endpoint: String) -> NSAlert {
         let alert = NSAlert(); alert.messageText = L10n.text("ssh_ask_pass.verify_ssh_host_or_operation")

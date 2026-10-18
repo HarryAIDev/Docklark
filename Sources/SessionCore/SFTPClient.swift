@@ -10,9 +10,33 @@ public final class SFTPClient {
     private(set) var closed = false
     var readBytes: UInt64 = 0
     var writtenBytes: UInt64 = 0
+    var cleanupFactory: ((SFTPCancellation) throws -> SFTPClient)?
+    public private(set) var temporaryFileIssues: [SFTPTemporaryFileIssue] = []
+    var onCleanupIssue: ((SFTPTemporaryFileIssue) -> Void)?
 
     public convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
         try self.init(transport: SFTPProcessTransport(endpoint: endpoint, cancellation: cancellation), cancellation: cancellation)
+        cleanupFactory = { token in try SFTPClient(endpoint: endpoint, cancellation: token) }
+    }
+
+    func cleanupUpload(_ path: String) {
+        do {
+            if let cleanupFactory {
+                let token = SFTPCancellation()
+                let deadline = DispatchWorkItem { token.cancel() }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: deadline)
+                defer { deadline.cancel() }
+                let cleaner = try cleanupFactory(token)
+                defer { cleaner.close() }
+                try cleaner.remove(path, isDirectory: false)
+            } else {
+                try remove(path, isDirectory: false)
+            }
+        } catch SFTPError.remote(2, _) { // Already absent.
+        } catch {
+            let issue = SFTPTemporaryFileIssue(path: path, reason: error.localizedDescription)
+            temporaryFileIssues.append(issue); onCleanupIssue?(issue)
+        }
     }
     init(transport: any SFTPTransport, cancellation: SFTPCancellation = SFTPCancellation()) throws {
         self.transport = transport; self.cancellation = cancellation

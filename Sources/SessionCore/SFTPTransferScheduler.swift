@@ -15,6 +15,7 @@ public enum SFTPTransferEvent: Sendable {
     case progress(UUID, SFTPProgress)
     case finished(UUID, Result<Void, SFTPError>)
     case activity(SFTPTransferActivity)
+    case cleanupWarning(UUID, SFTPTemporaryFileIssue)
 }
 
 private struct SFTPPathAccess {
@@ -287,6 +288,7 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
                 lock.withLock { worker.ready = true }; advance()
             }
             guard let client = worker.client else { throw SFTPError.invalidTarget }
+            client.onCleanupIssue = { [weak self] issue in self?.publish(.cleanupWarning(work.group.id, issue)) }
             if let file = work.file, let plan = work.plan {
                 let item = plan.files[file], path = try plan.path(item)
                 let destination = try client.transfer(item, in: plan) { count in

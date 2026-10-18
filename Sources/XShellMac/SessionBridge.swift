@@ -7,6 +7,7 @@ struct SessionBridgeRequest: Codable {
     let kind: String
     var invocation: ManualSSHInvocation? = nil
     var ticket: UUID? = nil
+    var authentication: SSHAskPassRequest? = nil
 }
 
 /// Private, local control channel. Terminal output can never impersonate an event.
@@ -73,7 +74,7 @@ final class SessionBridge {
             finish(fd, exitCode: 130); onClientClosed?(fd); return
         }
         client.data.append(contentsOf: bytes.prefix(count))
-        guard client.data.count <= 128 * 1024 else { finish(fd, exitCode: 1); return }
+        guard client.data.count <= 1024 * 1024 else { finish(fd, exitCode: 1); return }
         clients[fd] = client
         guard client.data.last == 10 else { return }
         guard let request = try? JSONDecoder().decode(SessionBridgeRequest.self, from: client.data) else {
@@ -84,8 +85,10 @@ final class SessionBridge {
     }
 
     func finish(_ fd: Int32, exitCode: Int32) {
+        finish(fd, response: Data("\(exitCode)\n".utf8))
+    }
+    func finish(_ fd: Int32, response: Data) {
         guard let client = clients.removeValue(forKey: fd) else { return }
-        let response = Array("\(exitCode)\n".utf8)
         _ = response.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         client.source.cancel()
     }
@@ -114,6 +117,7 @@ final class SessionBridge {
             contents += "DOCKLARK_USER_ZDOTDIR=${ZDOTDIR:-$HOME}\n"
             if file == ".zlogin" {
                 contents += "export ZDOTDIR=$DOCKLARK_USER_ZDOTDIR\nexport PATH=\(Self.shellQuote(bin.path)):$PATH\nrehash\n"
+                contents += ShellIntegrationScripts.zsh + "\n"
             } else { contents += "export ZDOTDIR=\(Self.shellQuote(startup.path))\n" }
             try contents.write(to: startup.appendingPathComponent(file), atomically: true, encoding: .utf8)
         }
@@ -160,6 +164,9 @@ enum SessionBridgeHelper {
         }
         defer { Darwin.close(fd) }
         guard var data = try? JSONEncoder().encode(request) else { return 1 }; data.append(10)
+        // JSON escaping can expand an otherwise valid environment. Keep native
+        // execution semantics when the bounded control channel cannot carry it.
+        if data.count > 1024 * 1024, let invocation = request.invocation { return nativeSSH(invocation.arguments) }
         let sent = data.withUnsafeBytes { bytes -> Bool in
             var offset = 0
             while offset < bytes.count {

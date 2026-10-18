@@ -23,6 +23,9 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     private let fullTitle: String
     private let baseToolTip: String
     private(set) var hasUnreadOutput = false
+    private var hasBell = false
+    private let bellImage = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: L10n.text("terminal_improvements.bell"))?
+        .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
     private let unreadImage = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: L10n.text("activity.unread"))?
         .withSymbolConfiguration(.init(paletteColors: [.black, .systemOrange]))
     private let showsStatus: Bool
@@ -87,7 +90,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     private static func status(for state: TerminalSessionState) -> (symbol: String, color: NSColor) {
         switch state {
         case .connected: ("●", .systemGreen)
-        case .local, .localFailed, .closed: ("●", .systemRed)
+        case .local, .localFailed, .closed, .disconnected: ("●", .systemRed)
         case .connecting, .switching, .closing: ("◐", .systemOrange)
         case .idle: ("○", .secondaryLabelColor)
         }
@@ -117,14 +120,16 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         }
         attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39 - (hasUnreadOutput ? 18 : 0)), height: 16))
         if hasUnreadOutput {
-            unreadImage?.draw(in: NSRect(x: bounds.width - 43, y: (bounds.height - 14) / 2, width: 14, height: 14))
+            (hasBell ? bellImage : unreadImage)?.draw(in: NSRect(x: bounds.width - 43, y: (bounds.height - 14) / 2, width: 14, height: 14))
         }
     }
     func updateUnreadIndicator() {
         let unread = pane?.workspace?.session(sessionID)?.activity.state.hasUnreadOutput == true
-        guard hasUnreadOutput != unread else { return }
+        let bell = pane?.workspace?.session(sessionID)?.activity.hasBell == true
+        guard hasUnreadOutput != unread || hasBell != bell else { return }
+        hasBell = bell
         hasUnreadOutput = unread
-        let description = unread ? L10n.text("activity.unread") : ""
+        let description = unread ? L10n.text(bell ? "terminal_improvements.bell" : "activity.unread") : ""
         toolTip = baseToolTip + (unread ? "\n" + description : "")
         selectButton.setAccessibilityHelp(toolTip)
         selectButton.setAccessibilityLabel(fullTitle + (unread ? " · " + description : ""))

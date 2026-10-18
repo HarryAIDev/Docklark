@@ -8,7 +8,7 @@
 #if !SWIFTTERM_EMBEDDED
 import Foundation
 
-struct SearchResult: Equatable {
+struct SearchResult: Equatable, Sendable {
     let term: String
     let col: Int
     let row: Int
@@ -273,14 +273,14 @@ final class SearchEngine {
 
             if isReverseSearch {
                 let searchRange = NSRange(stringLine.startIndex..<offsetIndex, in: stringLine)
-                let matches = regex.matches(in: stringLine, options: [], range: searchRange)
+                let matches = regex.matches(in: stringLine, options: [.withoutAnchoringBounds, .withTransparentBounds], range: searchRange)
                 if let match = matches.last, match.range.length > 0, let matchRange = Range(match.range, in: stringLine) {
                     resultIndex = stringLine.distance(from: stringLine.startIndex, to: matchRange.lowerBound)
                     matchTerm = String(stringLine[matchRange])
                 }
             } else {
                 let searchRange = NSRange(offsetIndex..<stringLine.endIndex, in: stringLine)
-                if let match = regex.firstMatch(in: stringLine, options: [], range: searchRange), match.range.length > 0,
+                if let match = regex.firstMatch(in: stringLine, options: [.withoutAnchoringBounds, .withTransparentBounds], range: searchRange), match.range.length > 0,
                    let matchRange = Range(match.range, in: stringLine) {
                     resultIndex = stringLine.distance(from: stringLine.startIndex, to: matchRange.lowerBound)
                     matchTerm = String(stringLine[matchRange])

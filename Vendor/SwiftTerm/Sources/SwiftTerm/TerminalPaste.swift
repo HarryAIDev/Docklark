@@ -61,13 +61,18 @@ enum TerminalPaste {
         if bracketed {
             result.append(contentsOf: EscapeSequences.bracketedPasteStart)
         }
+        // Treat CRLF as one newline, including Windows clipboard data. Both
+        // standalone CR and LF become LF in bracketed paste and CR otherwise.
+        var previousWasCR = false
         for byte in bytes {
+            if byte == 0x0a && previousWasCR { previousWasCR = false; continue }
+            previousWasCR = byte == 0x0d
             if TerminalPasteControls.fixedDisallowedBytes.contains(byte)
                 || terminalControlBytes.contains(byte)
             {
                 result.append(0x20)
-            } else if !bracketed && byte == 0x0a {
-                result.append(0x0d)
+            } else if byte == 0x0a || byte == 0x0d {
+                result.append(bracketed ? 0x0a : 0x0d)
             } else {
                 result.append(byte)
             }
@@ -79,7 +84,7 @@ enum TerminalPaste {
     }
 
     private static func isUnsafe(_ bytes: [UInt8], bracketed: Bool) -> Bool {
-        if !bracketed && bytes.contains(0x0a) {
+        if !bracketed && (bytes.contains(0x0a) || bytes.contains(0x0d)) {
             return true
         }
         guard bytes.count >= bracketedSuffix.count else {

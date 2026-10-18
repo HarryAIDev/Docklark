@@ -27,10 +27,16 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertNotEqual(TerminalSessionState.connecting.indicator, TerminalSessionState.connected.indicator)
         for state in [TerminalSessionState.idle, .switching, .closing, .closed, .localFailed] { XCTAssertFalse(state.acceptsInput) }
     }
-    func testManualConnectionOnlyCarriesTerminalAndAgentEnvironment() throws {
+    func testManualConnectionCarriesCurrentShellEnvironmentIncludingUnset() throws {
         let request = try XCTUnwrap(ManualSSHInvocation(arguments: ["alias"], directory: "/tmp", resolvedConfiguration: config,
             environment: ["SSH_AUTH_SOCK": "/tmp/test-agent", "PATH": "/usr/bin:/bin", "SSH_ASKPASS": "/test/helper",
                           "DOCKLARK_PROFILE_ID": "old-profile", "SECRET_FOR_TEST": "do-not-copy"]))
-        XCTAssertEqual(request.environment, ["SSH_AUTH_SOCK": "/tmp/test-agent", "PATH": "/usr/bin:/bin"])
+        XCTAssertEqual(request.environment["SECRET_FOR_TEST"], "do-not-copy")
+        XCTAssertEqual(request.environment["SSH_ASKPASS"], "/test/helper")
+        XCTAssertEqual(request.environment["SSH_AUTH_SOCK"], "/tmp/test-agent")
+        let withoutAgent = try XCTUnwrap(ManualSSHInvocation(arguments: ["alias"], directory: "/tmp", resolvedConfiguration: config,
+            environment: ["AWS_PROFILE": "test-profile", "https_proxy": "http://127.0.0.1:1234"]))
+        XCTAssertNil(withoutAgent.environment["SSH_AUTH_SOCK"])
+        XCTAssertEqual(withoutAgent.environment.count, 2)
     }
 }

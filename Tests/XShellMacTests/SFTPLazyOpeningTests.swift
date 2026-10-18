@@ -79,4 +79,16 @@ final class SFTPLazyOpeningTests: XCTestCase {
         controller.present(); await settle()
         XCTAssertEqual(session.requests, 1)
     }
+    func testTerminalDirectoryRequestCoalescesWithDeferredInitialNavigation() async throws {
+        _ = NSApplication.shared
+        let session = Session()
+        let controller = SFTPBrowserWindowController(session: session)
+        defer { controller.window?.close() }
+        controller.present()
+        controller.navigateToTerminalDirectory("/tmp/review-directory")
+        XCTAssertEqual(session.requests, 0)
+        await settle()
+        XCTAssertEqual(session.requests, 1)
+        XCTAssertTrue(controller.window?.isVisible == true)
+    }
 }

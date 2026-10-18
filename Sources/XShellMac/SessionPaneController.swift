@@ -236,7 +236,10 @@ final class SessionPaneController: NSViewController {
         terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
         let session = selected
         let size = session?.terminal.terminalDimensions
-        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: session?.statusText ?? L10n.text("common.not_connected"),
+        var status = session?.statusText ?? L10n.text("common.not_connected")
+        if let directory = session?.shellIntegration.directory { status += " · " + directory.path }
+        if let code = session?.shellIntegration.exitStatus { status += " · " + L10n.text("terminal_improvements.exit_status", String(code)) }
+        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: status,
             state: session?.state ?? .idle, dimensions: size.map { "\($0.cols)×\($0.rows)" })
         monitorBar.updateSessionStatus(session?.statusPresentation ?? .init())
         refreshTraffic(); refreshActivityIndicators()
