@@ -812,6 +812,7 @@
 "workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets" = "The delivery scope or connection changed. Confirm your targets again.";
 "workspace_command_controller.window" = "Window: ";
 "workspace_menu_controller.activate_a_workspace_window_first" = "Activate a Workspace Window First";
+"workspace_menu_controller.check_for_updates" = "Check for Updates...";
 "workspace_menu_controller.enter_full_screen" = "Enter Full Screen";
 "workspace_menu_controller.exit_full_screen" = "Exit Full Screen";
 "workspace_menu_controller.hide_docklark" = "Hide Docklark";

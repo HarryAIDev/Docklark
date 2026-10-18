@@ -812,6 +812,7 @@
 "workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets" = "发送范围或连接已变化，请重新确认目标。";
 "workspace_command_controller.window" = "窗口：";
 "workspace_menu_controller.activate_a_workspace_window_first" = "请先激活工作窗口";
+"workspace_menu_controller.check_for_updates" = "检查更新...";
 "workspace_menu_controller.enter_full_screen" = "进入全屏";
 "workspace_menu_controller.exit_full_screen" = "退出全屏";
 "workspace_menu_controller.hide_docklark" = "隐藏 Docklark";

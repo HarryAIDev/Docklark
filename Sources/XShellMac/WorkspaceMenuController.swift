@@ -45,6 +45,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     private let languageSettings = LanguageSettings()
     // Injectable without asking a headless test runner to own the macOS key window.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(appearance: AppearanceSettings, store: CatalogStore,
          windows: @escaping () -> [SessionWindowController], newWindow: @escaping () -> Void,
@@ -63,6 +64,9 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let scope = WorkspaceMenuScope(system: true)
         let app = NSMenu(title: AppIdentity.name)
         app.addItem(commandItem(.about, scope: scope))
+        addAction(L10n.text("workspace_menu_controller.check_for_updates"), to: app) { [weak self] in
+            self?.openLink(URL(string: "https://github.com/HarryAIDev/Docklark/releases")!)
+        }
         app.addItem(languageSettings.makeMenuItem())
         let migration = NSMenuItem(title: L10n.text("password_vault.migrate"), action: #selector(migratePasswords), keyEquivalent: "")
         migration.target = self; app.addItem(migration)
@@ -282,7 +286,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .exportLogs: RuntimeDiagnostics.shared.exportLogs()
         case .about: showAbout()
         case .website: NSWorkspace.shared.open(AppIdentity.website)
-        case .reportIssue: NSWorkspace.shared.open(URL(string: "https://github.com/13361663234/xshell_for_mac/issues")!)
+        case .reportIssue: NSWorkspace.shared.open(URL(string: "https://github.com/HarryAIDev/Docklark/issues")!)
         case .configurationFolder: NSWorkspace.shared.activateFileViewerSelecting([store.file.url])
         case .opacity: WindowOpacitySettings.shared.showSettings()
         case .terminalHistory: TerminalHistorySettings.shared.showSettings()

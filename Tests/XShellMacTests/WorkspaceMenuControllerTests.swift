@@ -54,6 +54,38 @@ final class WorkspaceMenuControllerTests: XCTestCase {
             XCTAssertEqual(system.items.map(\.keyEquivalentModifierMask), row.items.dropFirst().map(\.keyEquivalentModifierMask))
         }
     }
+    func testCheckForUpdatesOpensReleasesWithoutWorkspaceAndStopsWhenQuitting() throws {
+        _ = NSApplication.shared
+        let oldMainMenu = NSApp.mainMenu, oldServicesMenu = NSApp.servicesMenu
+        let oldHelpMenu = NSApp.helpMenu, oldWindowsMenu = NSApp.windowsMenu
+        defer {
+            NSApp.mainMenu = oldMainMenu; NSApp.servicesMenu = oldServicesMenu
+            NSApp.helpMenu = oldHelpMenu; NSApp.windowsMenu = oldWindowsMenu
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
+        var quitting = false
+        var openedURLs: [URL] = []
+        let menus = WorkspaceMenuController(appearance: AppearanceSettings(), store: store, windows: { [] },
+            newWindow: {}, manageConnections: {}, manageCommands: {}, showHelp: {}, showAbout: {},
+            isQuitting: { quitting })
+        menus.keyWindow = { nil }
+        menus.openLink = { openedURLs.append($0) }
+        menus.installSystemMenu()
+        let appMenu = try XCTUnwrap(NSApp.mainMenu?.items.first?.submenu)
+        appMenu.update()
+        let item = try XCTUnwrap(appMenu.item(withTitle: L10n.text("workspace_menu_controller.check_for_updates")))
+        XCTAssertEqual(appMenu.index(of: item), appMenu.indexOfItem(withTitle: WorkspaceMenuCommand.about.title) + 1)
+        XCTAssertTrue(item.isEnabled)
+        XCTAssertEqual(item.keyEquivalent, "")
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://github.com/HarryAIDev/Docklark/releases"])
+        quitting = true
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(openedURLs.count, 1)
+    }
     func testDialogFocusNeverFallsBackToAnOldWorkspace() throws {
         let f = try Fixture(); defer { f.dispose() }
         let dialog = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
