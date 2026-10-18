@@ -48,6 +48,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var connections: CatalogManagerController?
     private var commands: CatalogManagerController?
     private var quitPending = false
+    private lazy var passwordMigration = PasswordMigrationController(store: store)
     private lazy var menuController = WorkspaceMenuController(
         appearance: appearanceSettings, store: store,
         windows: { [weak self] in self?.controllers ?? [] },
@@ -56,7 +57,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         manageCommands: { [weak self] in self?.manageCommands(nil) },
         showHelp: { [weak self] in self?.help(nil) },
         showAbout: { [weak self] in self?.about(nil) },
-        isQuitting: { [weak self] in self?.quitPending ?? true })
+        isQuitting: { [weak self] in self?.quitPending ?? true },
+        showPasswordMigration: { [weak self] in Task { await self?.passwordMigration.run() } })
     init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared,
          onboardingState: OnboardingStateStore = OnboardingStateStore(), colors: TerminalColorSettings = .shared,
          allowsConnections: Bool = true) {
@@ -101,6 +103,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private func enterWorkspace() {
         guard !workspaceReady else { return }
         onboarding?.dismissAfterCompletion(); onboarding = nil; workspaceReady = true
+        let migration = passwordMigration
+        store.preparePasswordAccess = { [weak migration] account in await migration?.prepareAccess(account: account) ?? false }
         let mode = AppearanceSettings.Mode(rawValue: onboardingState.defaults.string(forKey: "Docklark.Appearance") ?? "") ?? .system
         appearanceSettings.apply(mode)
         colors.configure(store: store)
@@ -111,6 +115,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             self.connections?.reload(); self.commands?.reload()
         }
         newWindow(nil); NSApp.activate(ignoringOtherApps: true)
+        if allowsConnections, !store.passwordAccounts.isEmpty {
+            Task { [weak migration] in await migration?.offerAtStartup() }
+        }
         if let error = RuntimeDiagnostics.shared.storageError {
             message(L10n.text("app_main.runtime_logging_unavailable"), L10n.text("app_main.nyou_can_continue_using_the_terminal_check_permissions_and", "\(error)", "\(RuntimeDiagnostics.defaultDirectory.path)"))
         }
@@ -184,6 +191,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         RuntimeLog.shared.stop()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !store.isSavingCredentials, !passwordMigration.isRunning else {
+            ApplicationRelaunch.shared.cancel()
+            message(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save"))
+            return .terminateCancel
+        }
         RuntimeLog.shared.record(.info, "app", "quit_requested")
         guard controllers.contains(where: { $0.hasRunningSession }) else {
             guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }

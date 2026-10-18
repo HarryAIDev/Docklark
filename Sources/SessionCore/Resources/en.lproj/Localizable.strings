@@ -1135,3 +1135,23 @@
 "terminal_improvements.network_access" = "Request local network access and retry…";
 "terminal_improvements.network_access_failed" = "Could not reach this host. Check Docklark in System Settings > Privacy & Security > Local Network and verify the host and port.";
 "terminal_improvements.choose_shell" = "Current session: %@\nReturn to an empty shell prompt, then choose the shell you are using. Integration applies only to this session and does not modify remote startup files.";
+
+"password_vault.title" = "SSH Password Vault";
+"password_vault.invalid_format" = "The password vault is invalid or uses an unsupported version. The original data is preserved; do not delete its Keychain item.";
+"password_vault.verification_failed" = "The new vault failed read-back verification. The legacy password was not deleted. Retry migration later.";
+"password_vault.migration_required" = "This password has not been migrated. Continue using Migrate Saved Passwords in the Docklark menu.";
+"password_vault.busy" = "Password Vault Operation in Progress";
+"password_vault.wait_for_save" = "Wait for the password operation to finish, or stop migration and dismiss any system authorization dialog before trying again.";
+"password_vault.async_required" = "This operation removes saved passwords. Use Connection Manager.";
+"password_vault.catalog_changed" = "The connection settings changed. Please retry this operation.";
+"password_vault.preparing" = "Preparing saved passwords…";
+"password_vault.migrate" = "Migrate Saved Passwords…";
+"password_vault.migration_explanation" = "Move the legacy passwords used by your saved connections into one Keychain vault. macOS may request permission for each item. Old items are removed only after the new vault is written and verified. You can stop and resume. After cleanup, older Docklark versions will require you to save passwords again.";
+"password_vault.start_migration" = "Start Migration";
+"password_vault.later" = "Later";
+"password_vault.stop" = "Stop Migration";
+"password_vault.stop_explanation" = "Stopping prevents the next item from starting. Dismiss any open macOS authorization dialog yourself. Resume migration or retry cleanup from the Docklark menu.";
+"password_vault.stopping" = "Stopping after the current Keychain operation…";
+"password_vault.paused" = "Migration paused. Saved progress is preserved.";
+"password_vault.progress" = "Processed %1$@ / %2$@; %3$@ pending cleanup";
+"password_vault.finished" = "Migration finished: %1$@ processed; %2$@ legacy passwords were missing. New and edited passwords will use the same vault.";

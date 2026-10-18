@@ -1135,3 +1135,23 @@
 "terminal_improvements.network_access" = "请求本地网络访问并重试连接…";
 "terminal_improvements.network_access_failed" = "未能连接到该主机。请检查系统设置 > 隐私与安全 > 本地网络中的 Docklark 授权，以及目标主机和端口是否可达。";
 "terminal_improvements.choose_shell" = "当前会话：%@\n请先回到空的 Shell 命令行，再选择正在使用的 Shell；集成只作用于本次会话，不修改远端启动文件。";
+
+"password_vault.title" = "SSH 密码库";
+"password_vault.invalid_format" = "密码库格式无效或版本不受支持。原数据已保留，请勿删除钥匙串条目。";
+"password_vault.verification_failed" = "新密码库读回核验失败，旧密码尚未清理。请稍后重试迁移。";
+"password_vault.migration_required" = "此密码尚未迁入统一密码库。请通过 Docklark 菜单中的“迁移已保存密码…”继续集中迁移。";
+"password_vault.busy" = "密码库操作进行中";
+"password_vault.wait_for_save" = "请等待密码保存完成，或停止迁移并关闭正在显示的系统授权窗口后重试。";
+"password_vault.async_required" = "此操作涉及删除已保存密码，请通过连接管理器操作。";
+"password_vault.catalog_changed" = "连接配置已发生变化，请重新执行本次操作。";
+"password_vault.preparing" = "正在准备已保存密码…";
+"password_vault.migrate" = "迁移已保存密码…";
+"password_vault.migration_explanation" = "将当前连接使用的旧密码集中迁入一个钥匙串密码库。macOS 可能逐条请求授权；新库写入并核验成功后才清理旧条目。可随时停止，之后继续。清理后回退到旧版 Docklark 需要重新保存密码。";
+"password_vault.start_migration" = "开始迁移";
+"password_vault.later" = "稍后";
+"password_vault.stop" = "停止迁移";
+"password_vault.stop_explanation" = "停止后不再处理下一条；正在显示的 macOS 授权窗口需要你手动关闭。可从 Docklark 菜单继续迁移或重试清理。";
+"password_vault.stopping" = "正在停止，等待当前钥匙串操作结束…";
+"password_vault.paused" = "迁移已暂停。已保存的进度会保留。";
+"password_vault.progress" = "已处理 %1$@ / %2$@，待清理 %3$@ 条";
+"password_vault.finished" = "迁移完成：已处理 %1$@ 条，%2$@ 条旧密码不存在。以后新增或修改密码将使用同一个密码库。";

@@ -29,7 +29,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func makeDuplicate() throws -> SSHSession {
         rememberLocalDirectory()
         let copy = try SSHSession(profile: profile, helperExecutable: helperExecutable,
-                                  environment: environmentOverride, colors: terminal.colorSettings)
+                                  environment: environmentOverride, colors: terminal.colorSettings,
+                                  passwords: passwords, preparePasswordAccess: preparePasswordAccess)
         copy.lastManualInvocation = lastManualInvocation; copy.localDirectory = localDirectory
         copy.tabName = tabName
         copy.tabAppearance.colorOverride = tabAppearance.colorOverride
@@ -66,6 +67,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var broadcastSources: [UUID: () -> Void] = [:] { didSet { updateBroadcastIndicator() } }
     private let broadcastButton = NSButton(title: "", target: nil, action: nil)
     private var askPassContext: SSHAskPassContext?
+    private let passwords: any PasswordVault
+    private let preparePasswordAccess: ((String) async -> Bool)?
+    private var credentialPreparation: Task<Void, Never>?
     private var transfer = ZModemTransfer()
     private static let transferLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Docklark", category: "ZMODEM")
     private(set) var transferDiagnostics: [ZTransferDiagnostic] = []
@@ -145,7 +149,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
-         colors: TerminalColorSettings = .shared, preferences: TerminalBehaviorSettings = .shared) throws {
+         colors: TerminalColorSettings = .shared, preferences: TerminalBehaviorSettings = .shared,
+         passwords: any PasswordVault = KeychainPasswords.shared,
+         preparePasswordAccess: ((String) async -> Bool)? = nil) throws {
         let configuration = try profile.configuration()
         self.profile = profile; self.configuration = configuration
         tabName = SessionTabTitle(name: profile.name, target: .init(configuration: configuration))
@@ -153,6 +159,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         self.helperExecutable = helperExecutable ?? Bundle.main.executableURL!.path
         environmentOverride = environment
         self.preferences = preferences
+        self.passwords = passwords; self.preparePasswordAccess = preparePasswordAccess
         localDirectory = environment?["HOME"] ?? NSHomeDirectory()
         super.init()
         terminal.colorSettings = colors
@@ -309,6 +316,30 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func startRemote() {
+        credentialPreparation?.cancel(); credentialPreparation = nil
+        guard lastManualInvocation == nil, configuration.authentication == .password else {
+            launchRemote(); return
+        }
+        // Unlock/migrate before starting OpenSSH: the system prompt must not consume its login timeout.
+        transition(.connecting, L10n.text("password_vault.preparing"), newTarget: true)
+        let ticket = inputGeneration, account = profile.credentialAccount
+        credentialPreparation = Task { [weak self] in
+            guard let self else { return }
+            var ready = false
+            do {
+                if let preparePasswordAccess { ready = await preparePasswordAccess(account) }
+                else { _ = try await passwords.password(account: account); ready = true }
+            } catch {
+                if !Task.isCancelled, inputGeneration == ticket {
+                    feed(Array(("\r\n" + error.localizedDescription + "\r\n").utf8))
+                }
+            }
+            guard !Task.isCancelled, inputGeneration == ticket, state == .connecting else { return }
+            credentialPreparation = nil
+            if ready { launchRemote() } else { returnToLocal(exitCode: 130) }
+        }
+    }
+    private func launchRemote() {
         do {
             let control = try prepareBridge()
             // A manual command inherits its shell, including absent variables.
@@ -317,7 +348,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
             transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             if lastManualInvocation == nil, configuration.authentication == .password {
-                askPassContext = try SSHAskPassContext(profile: profile, generation: inputGeneration)
+                askPassContext = try SSHAskPassContext(profile: profile, generation: inputGeneration, passwords: passwords)
                 for item in askPassContext!.environment {
                     let pair = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                     env[String(pair[0])] = String(pair[1])
@@ -374,6 +405,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func disconnect() {
         guard canDisconnect else { return }
         stopIntent = .returnLocal; beginStop(.switching, L10n.text("ssh_session.disconnecting_ssh"), stopLocal: false)
+        if remoteProcess == nil { returnToLocal(exitCode: 130) }
     }
     func reconnect() {
         guard !isClosing, state != .closed else { return }
@@ -394,6 +426,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if xs_process_directory(local.child.shellPid, &path, Int32(path.count)) == 1 { localDirectory = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
     }
     private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
+        credentialPreparation?.cancel(); credentialPreparation = nil
         interruptTransfer(L10n.text("ssh_session.ssh_disconnected_file_transfer_stopped"))
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         transition(next, text, newTarget: true)

@@ -237,26 +237,46 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             keyReferences: store.value.connections.map(\.identityFile), requiresPassword: requiresPassword).run()
     }
     private func add() {
-        if kind == .connections { if let value = connectionEditor(), store.upsert(value) { reload(); if value.connectAfterSave { onConnect?(value.profile) } } }
+        if kind == .connections { if let value = connectionEditor() { saveConnection(value) } }
         else if let value = editCommand(), store.upsert(value) { reload() }
     }
     private func edit() {
-        if kind == .connections, selectedProfiles.count == 1, let value = connectionEditor(selectedProfiles[0]), store.upsert(value) { reload(); if value.connectAfterSave { onConnect?(value.profile) } }
+        if kind == .connections, selectedProfiles.count == 1, let value = connectionEditor(selectedProfiles[0]) { saveConnection(value) }
         else if kind == .commands, commands.indices.contains(table.selectedRow), let value = editCommand(commands[table.selectedRow]), store.upsert(value) { reload() }
     }
     private func duplicate() {
         if kind == .connections, selectedProfiles.count == 1 {
             var copy = selectedProfiles[0]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2"); copy.modifiedAt = Date()
             // Never create a broken password profile by copying only its UUID. Re-enter the secret.
-            if let edit = connectionEditor(copy, requiresPassword: true), store.upsert(edit) { reload(); if edit.connectAfterSave { onConnect?(edit.profile) } }
+            if let edit = connectionEditor(copy, requiresPassword: true) { saveConnection(edit) }
         } else if kind == .commands, commands.indices.contains(table.selectedRow) {
             var copy = commands[table.selectedRow]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2")
             if store.upsert(copy) { reload() }
         }
     }
+    private func saveConnection(_ edit: ConnectionEdit) {
+        Task { [weak self] in
+            guard let self, await store.upsert(edit) else { return }
+            reload()
+            if edit.connectAfterSave, window?.isVisible == true { onConnect?(edit.profile) }
+        }
+    }
     private func mutate(_ body: (inout Catalog) throws -> Void) {
-        do { var next = store.value; try body(&next); if store.modify({ $0 = next }) { reload() } }
-        catch { message(L10n.text("catalog_manager_controller.configuration_unchanged"), error.localizedDescription) }
+        do {
+            let previous = store.value
+            var next = previous; try body(&next)
+            if !store.requiresPasswordCleanup(next) {
+                if store.modify({ $0 = next }) { reload() }
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                if await store.modifyConnections({ catalog in
+                    guard catalog == previous else { throw ConfigurationError(L10n.text("password_vault.catalog_changed")) }
+                    catalog = next
+                }) { reload() }
+            }
+        } catch { message(L10n.text("catalog_manager_controller.configuration_unchanged"), error.localizedDescription) }
     }
     private func remove() {
         let ids = selectedIDs

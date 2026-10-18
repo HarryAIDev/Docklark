@@ -36,7 +36,7 @@ final class TerminalReviewTests: XCTestCase {
         _ = NSApplication.shared
         return DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
     }
-    func testAskpassBrokerBindsCapabilityGenerationEndpointAndSingleSavedAttempt() throws {
+    func testAskpassBrokerBindsCapabilityGenerationEndpointAndSingleSavedAttempt() async throws {
         let vault = ReviewPasswords()
         let profile = ConnectionProfile(name: "test", host: "entry.example", username: "tester", authentication: .password)
         let generation = UUID(), context = try SSHAskPassContext(profile: profile, generation: generation, passwords: vault)
@@ -44,19 +44,29 @@ final class TerminalReviewTests: XCTestCase {
         func request(capability: UUID? = nil, ticket: UUID? = nil, nonce: UUID = UUID(), prompt: String = "tester@entry.example's password:") -> SSHAskPassRequest {
             SSHAskPassRequest(capability: capability ?? context.capability, generation: ticket ?? generation, nonce: nonce, prompt: prompt, kind: nil)
         }
-        XCTAssertNil(try context.authorize(request())) // Not bound to any live child yet.
+        let answer1 = try await context.authorize(request())
+        XCTAssertNil(answer1) // Not bound to any live child yet.
         context.bind(sshPID: 12345)
-        XCTAssertNil(try context.authorize(request(capability: UUID())))
-        XCTAssertNil(try context.authorize(request(ticket: UUID())))
-        XCTAssertNil(try context.authorize(request(prompt: "tester@other.example's password:"))?.password)
+        let answer2 = try await context.authorize(request(capability: UUID()))
+        XCTAssertNil(answer2)
+        let answer3 = try await context.authorize(request(ticket: UUID()))
+        XCTAssertNil(answer3)
+        let answer4 = try await context.authorize(request(prompt: "tester@other.example's password:"))?.password
+        XCTAssertNil(answer4)
         XCTAssertTrue(vault.accounts.isEmpty)
-        let first = request(), reply = try XCTUnwrap(context.authorize(first))
+        let first = request()
+        let firstReply = try await context.authorize(first)
+        let reply = try XCTUnwrap(firstReply)
         XCTAssertEqual(reply.password, "disposable-test-value")
         XCTAssertEqual(vault.accounts, [profile.credentialAccount])
-        XCTAssertNil(try context.authorize(first)) // Replay.
-        XCTAssertNil(try context.authorize(request())?.password) // Subsequent prompt must ask the user.
+        let answer5 = try await context.authorize(first)
+        XCTAssertNil(answer5) // Replay.
+        let answer6 = try await context.authorize(request())?.password
+        XCTAssertNil(answer6) // Subsequent prompt must ask the user.
         XCTAssertEqual(vault.accounts.count, 1)
-        context.close(); XCTAssertNil(try context.authorize(request()))
+        context.close()
+        let answer7 = try await context.authorize(request())
+        XCTAssertNil(answer7)
         XCTAssertEqual(xs_validate_askpass_peer(getpid(), getppid(), getpid(), Bundle.main.executablePath), 0)
         XCTAssertFalse(context.environment.joined().contains(profile.credentialAccount))
         XCTAssertFalse(context.environment.joined().contains("disposable-test-value"))

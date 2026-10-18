@@ -19,7 +19,7 @@ final class SessionBridge {
     let executable: String
     private let listener: Int32
     private var source: DispatchSourceRead?
-    private var clients: [Int32: (source: DispatchSourceRead, data: Data, received: Bool)] = [:]
+    private var clients: [Int32: (source: DispatchSourceRead, data: Data, received: Bool, token: UUID)] = [:]
     var onRequest: ((SessionBridgeRequest, Int32, pid_t) -> Void)?
     var onClientClosed: ((Int32) -> Void)?
 
@@ -58,7 +58,7 @@ final class SessionBridge {
             var one: Int32 = 1
             _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             let read = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
-            clients[fd] = (read, Data(), false)
+            clients[fd] = (read, Data(), false, UUID())
             read.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.receive(fd) } }
             read.setCancelHandler { Darwin.close(fd) }
             read.resume()
@@ -87,6 +87,7 @@ final class SessionBridge {
     func finish(_ fd: Int32, exitCode: Int32) {
         finish(fd, response: Data("\(exitCode)\n".utf8))
     }
+    func clientToken(_ fd: Int32) -> UUID? { clients[fd]?.token }
     func finish(_ fd: Int32, response: Data) {
         guard let client = clients.removeValue(forKey: fd) else { return }
         _ = response.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }

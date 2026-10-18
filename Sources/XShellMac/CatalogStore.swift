@@ -5,7 +5,10 @@ import SessionCore
 final class CatalogStore {
     static let changed = Notification.Name("Docklark.CatalogChanged")
     let file: CatalogFile
-    private let passwords: any PasswordVault
+    let passwords: any PasswordVault
+    private let credentialOperations = PasswordOperationLock()
+    private(set) var isSavingCredentials = false
+    var preparePasswordAccess: ((String) async -> Bool)?
     private(set) var value = Catalog()
     private(set) var loadError: String?
     private(set) var lockedByAnotherInstance = false
@@ -13,7 +16,7 @@ final class CatalogStore {
     var onChange: (() -> Void)?
     // Injectable reporting/credential storage keeps unit tests out of the real login keychain.
     var reportError: (String, String) -> Void = { message($0, $1) }
-    init(url: URL? = nil, passwords: any PasswordVault = KeychainPasswords()) {
+    init(url: URL? = nil, passwords: any PasswordVault = KeychainPasswords.shared) {
         self.passwords = passwords
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
@@ -43,28 +46,73 @@ final class CatalogStore {
         }
         catalog.connectionFolders = folders.sorted()
     }
-    private func didSave(_ next: Catalog) {
-        let previous = value
-        value = next
-        // Delete only credentials whose connection was removed, changed endpoint, or left password mode.
+    var passwordAccounts: [String] {
+        value.connections.filter { $0.authenticationMethod == .password }.map(\.credentialAccount)
+    }
+    private func obsoletePasswords(in next: Catalog) -> Set<String> {
         let retained = Set(next.connections.filter { $0.authenticationMethod == .password }.map(\.credentialAccount))
-        for old in previous.connections where old.authenticationMethod == .password && !retained.contains(old.credentialAccount) {
-            do { try passwords.remove(account: old.credentialAccount) }
-            catch { reportError(L10n.text("catalog_store.connection_saved_old_password_cleanup_failed"), error.localizedDescription) }
-        }
+        return Set(passwordAccounts).subtracting(retained)
+    }
+    func requiresPasswordCleanup(_ next: Catalog) -> Bool { !obsoletePasswords(in: next).isEmpty }
+    private func notifySaved(_ next: Catalog) {
+        value = next
         NotificationCenter.default.post(name: Self.changed, object: self)
         onChange?()
+    }
+    private func didSave(_ next: Catalog) async {
+        let obsolete = obsoletePasswords(in: next)
+        value = next
+        // Delete only credentials whose connection was removed, changed endpoint, or left password mode.
+        for account in obsolete {
+            do { try await passwords.remove(account: account) }
+            catch { reportError(L10n.text("catalog_store.connection_saved_old_password_cleanup_failed"), error.localizedDescription) }
+        }
+        notifySaved(next)
     }
     @discardableResult
     func modify(_ body: (inout Catalog) -> Void) -> Bool {
         guard canWrite() else { return false }
+        guard !isSavingCredentials else {
+            reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save")); return false
+        }
         var next = value; body(&next); retainConnectionFolders(&next)
-        do { try file.save(next); didSave(next); return true }
+        // Metadata-only callers stay synchronous. Credential deletions must use the async transaction.
+        guard obsoletePasswords(in: next).isEmpty else {
+            reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.async_required")); return false
+        }
+        do { try file.save(next); notifySaved(next); return true }
         catch { reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false }
     }
     @discardableResult
-    func upsert(_ edit: ConnectionEdit) -> Bool {
+    func modifyConnections(_ body: (inout Catalog) throws -> Void) async -> Bool {
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        guard canWrite(), !Task.isCancelled else { return false }
+        isSavingCredentials = true
+        do {
+            var next = value; try body(&next); retainConnectionFolders(&next)
+            try file.save(next); await didSave(next); return true
+        } catch {
+            reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false
+        }
+    }
+    func performPasswordMaintenance(_ body: () async throws -> Void) async throws {
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        try Task.checkCancellation()
+        guard loadError == nil else { throw ConfigurationError(L10n.text("catalog_store.configuration_is_read_only")) }
+        isSavingCredentials = true
+        try await body()
+    }
+    @discardableResult
+    func upsert(_ edit: ConnectionEdit) async -> Bool {
         guard canWrite() else { return false }
+        if edit.profile.authenticationMethod == .password, let preparePasswordAccess,
+           !(await preparePasswordAccess(edit.profile.credentialAccount)) { return false }
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        guard canWrite(), !Task.isCancelled else { return false }
+        isSavingCredentials = true
         let profile = edit.profile
         var next = value
         if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
@@ -75,10 +123,10 @@ final class CatalogStore {
             var previousPassword: String?
             let changesPassword = profile.authenticationMethod == .password && edit.password != nil
             if profile.authenticationMethod == .password {
-                previousPassword = try passwords.password(account: profile.credentialAccount)
+                previousPassword = try await passwords.password(account: profile.credentialAccount)
                 if let password = edit.password {
                     try SSHPasswordPolicy.validate(password)
-                    try passwords.save(password, account: profile.credentialAccount)
+                    try await passwords.save(password, account: profile.credentialAccount)
                 } else if previousPassword == nil {
                     throw ConfigurationError(L10n.text("catalog_store.this_connection_has_no_saved_password_edit_the_connection"))
                 }
@@ -87,8 +135,11 @@ final class CatalogStore {
             catch {
                 if changesPassword {
                     do {
-                        if let previousPassword { try passwords.save(previousPassword, account: profile.credentialAccount) }
-                        else { try passwords.remove(account: profile.credentialAccount) }
+                        // Compensation must finish even if the caller cancelled while saving.
+                        try await Task { @MainActor [passwords] in
+                            if let previousPassword { try await passwords.save(previousPassword, account: profile.credentialAccount) }
+                            else { try await passwords.remove(account: profile.credentialAccount) }
+                        }.value
                     } catch {
                         reportError(L10n.text("catalog_store.configuration_save_and_password_rollback_failed"), L10n.text("catalog_store.the_original_connection_settings_were_not_updated_edit_the", "\(error.localizedDescription)"))
                         return false
@@ -96,7 +147,7 @@ final class CatalogStore {
                 }
                 throw error
             }
-            didSave(next); return true
+            await didSave(next); return true
         } catch { reportError(L10n.text("catalog_store.connection_not_saved"), error.localizedDescription); return false }
     }
     @discardableResult

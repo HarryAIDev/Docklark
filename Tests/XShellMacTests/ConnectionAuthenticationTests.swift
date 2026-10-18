@@ -113,7 +113,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
         let secret = " Test-$'特殊🙂 "
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: secret)))
+        let saved1 = await store.upsert(ConnectionEdit(profile: profile, password: secret))
+        XCTAssertTrue(saved1)
         XCTAssertEqual(vault.values[profile.credentialAccount], secret)
         let data = try Data(contentsOf: store.file.url)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -121,7 +122,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
         XCTAssertNil(connections.first?["password"])
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(secret))
         var edited = profile; edited.name = "重命名"
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: edited, password: nil)))
+        let saved2 = await store.upsert(ConnectionEdit(profile: edited, password: nil))
+        XCTAssertTrue(saved2)
         XCTAssertEqual(vault.values[profile.credentialAccount], secret)
         XCTAssertEqual(try store.file.load().connections.first?.name, "重命名")
     }
@@ -129,7 +131,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(); vault.failSaving = true
         let store = makeStore(directory, vault: vault)
-        XCTAssertFalse(store.upsert(ConnectionEdit(profile: passwordProfile(), password: "example")))
+        let saved3 = await store.upsert(ConnectionEdit(profile: passwordProfile(), password: "example"))
+        XCTAssertFalse(saved3)
         XCTAssertTrue(store.value.connections.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.url.path))
     }
@@ -137,12 +140,14 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: "original")))
+        let saved4 = await store.upsert(ConnectionEdit(profile: profile, password: "original"))
+        XCTAssertTrue(saved4)
         let backup = directory.appendingPathComponent("before.json")
         try FileManager.default.moveItem(at: store.file.url, to: backup)
         try FileManager.default.createDirectory(at: store.file.url, withIntermediateDirectories: false)
         var edit = profile; edit.name = "不能保存"
-        XCTAssertFalse(store.upsert(ConnectionEdit(profile: edit, password: "replacement")))
+        let saved5 = await store.upsert(ConnectionEdit(profile: edit, password: "replacement"))
+        XCTAssertFalse(saved5)
         XCTAssertEqual(vault.values[profile.credentialAccount], "original")
         XCTAssertEqual(store.value.connections, [profile])
         XCTAssertEqual(try CatalogFile(url: backup).load().connections, [profile])
@@ -151,11 +156,14 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: "first")))
+        let saved6 = await store.upsert(ConnectionEdit(profile: profile, password: "first"))
+        XCTAssertTrue(saved6)
         var edit = profile; edit.host = "second.example"
-        XCTAssertFalse(store.upsert(ConnectionEdit(profile: edit, password: nil)))
+        let saved7 = await store.upsert(ConnectionEdit(profile: edit, password: nil))
+        XCTAssertFalse(saved7)
         XCTAssertEqual(vault.values[profile.credentialAccount], "first")
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: edit, password: "second")))
+        let saved8 = await store.upsert(ConnectionEdit(profile: edit, password: "second"))
+        XCTAssertTrue(saved8)
         XCTAssertNil(vault.values[profile.credentialAccount])
         XCTAssertEqual(vault.values[edit.credentialAccount], "second")
         XCTAssertEqual(store.value.connections, [edit])
@@ -164,11 +172,13 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: "original")))
+        let saved9 = await store.upsert(ConnectionEdit(profile: profile, password: "original"))
+        XCTAssertTrue(saved9)
         try FileManager.default.moveItem(at: store.file.url, to: directory.appendingPathComponent("before.json"))
         try FileManager.default.createDirectory(at: store.file.url, withIntermediateDirectories: false)
         var edit = profile; edit.port = 2222
-        XCTAssertFalse(store.upsert(ConnectionEdit(profile: edit, password: "new-endpoint")))
+        let saved10 = await store.upsert(ConnectionEdit(profile: edit, password: "new-endpoint"))
+        XCTAssertFalse(saved10)
         XCTAssertNil(vault.values[edit.credentialAccount])
         XCTAssertEqual(vault.values[profile.credentialAccount], "original")
         XCTAssertEqual(store.value.connections, [profile])
@@ -177,22 +187,27 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: "original")))
+        let saved11 = await store.upsert(ConnectionEdit(profile: profile, password: "original"))
+        XCTAssertTrue(saved11)
         var copy = profile; copy.id = UUID(); copy.name = "副本"
         XCTAssertTrue(store.upsert(copy))
         XCTAssertNil(vault.values[copy.credentialAccount])
-        XCTAssertTrue(store.modify { $0.connections.removeAll { $0.id == copy.id } })
+        let removed1 = await store.modifyConnections { $0.connections.removeAll { $0.id == copy.id } }
+        XCTAssertTrue(removed1)
         XCTAssertEqual(vault.values[profile.credentialAccount], "original")
-        XCTAssertTrue(store.modify { $0.connections.removeAll() })
+        let removed2 = await store.modifyConnections { $0.connections.removeAll() }
+        XCTAssertTrue(removed2)
         XCTAssertNil(vault.values[profile.credentialAccount])
     }
     func testSwitchingToKeyAuthenticationRemovesSavedPassword() async throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), profile = passwordProfile()
         let store = makeStore(directory, vault: vault)
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: profile, password: "original")))
+        let saved12 = await store.upsert(ConnectionEdit(profile: profile, password: "original"))
+        XCTAssertTrue(saved12)
         var edit = profile; edit.authentication = .privateKey; edit.identityFile = "/tmp/test-key"
-        XCTAssertTrue(store.upsert(ConnectionEdit(profile: edit, password: nil)))
+        let saved13 = await store.upsert(ConnectionEdit(profile: edit, password: nil))
+        XCTAssertTrue(saved13)
         XCTAssertTrue(vault.values.isEmpty)
     }
     func testReadOnlyCatalogNeverTouchesVault() async throws {
@@ -200,7 +215,8 @@ final class ConnectionAuthenticationTests: XCTestCase {
         try Data("invalid json".utf8).write(to: directory.appendingPathComponent("catalog.json"))
         let vault = FakePasswords(), store = makeStore(directory, vault: vault)
         XCTAssertNotNil(store.loadError)
-        XCTAssertFalse(store.upsert(ConnectionEdit(profile: passwordProfile(), password: "example")))
+        let saved14 = await store.upsert(ConnectionEdit(profile: passwordProfile(), password: "example"))
+        XCTAssertFalse(saved14)
         XCTAssertEqual(vault.reads, 0); XCTAssertEqual(vault.writes, 0)
         XCTAssertEqual(try String(contentsOf: store.file.url, encoding: .utf8), "invalid json")
     }
@@ -208,11 +224,11 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let vault = FakePasswords(), first = makeStore(directory, vault: vault)
         let second = makeStore(directory, vault: vault)
-        withExtendedLifetime(first) {
-            XCTAssertTrue(second.lockedByAnotherInstance)
-            XCTAssertFalse(second.upsert(ConnectionEdit(profile: passwordProfile(), password: "example")))
-            XCTAssertEqual(vault.writes, 0)
-        }
+        defer { withExtendedLifetime(first) {} }
+        XCTAssertTrue(second.lockedByAnotherInstance)
+        let saved15 = await second.upsert(ConnectionEdit(profile: passwordProfile(), password: "example"))
+        XCTAssertFalse(saved15)
+        XCTAssertEqual(vault.writes, 0)
     }
     func testInstallerDetectionDoesNotBlockOrdinaryExternalDiskInstalls() async throws {
         XCTAssertTrue(ApplicationStartup.isInstallerCopy(URL(fileURLWithPath: "/Volumes/Docklark/Docklark.app"), readOnlyVolume: true))

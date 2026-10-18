@@ -33,7 +33,7 @@ final class SSHAskPassContext {
     private var closed = false
     private var activeAlert: NSAlert?
 
-    init(profile: ConnectionProfile, generation: UUID = UUID(), passwords: any PasswordVault = KeychainPasswords()) throws {
+    init(profile: ConnectionProfile, generation: UUID = UUID(), passwords: any PasswordVault = KeychainPasswords.shared) throws {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               FileManager.default.isExecutableFile(atPath: executable) else {
             throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_locate_the_docklark_authentication_helper_rebuild_and"))
@@ -52,20 +52,32 @@ final class SSHAskPassContext {
         bridge.onRequest = { [weak self] request, fd, pid in
             guard let self, let auth = request.authentication,
                   xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1,
-                  let authorization = try? self.authorize(auth) else {
+                  let token = self.bridge.clientToken(fd) else {
                 self?.bridge.finish(fd, exitCode: 1); return
             }
-            let answer = self.requestAnswer(auth, authorization: authorization, peer: pid, executable: executable)
-            guard !self.closed, xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1,
-                  var data = try? JSONEncoder().encode(SSHAskPassReply(endpoint: authorization.endpoint, password: answer)) else {
-                self.bridge.finish(fd, exitCode: 1); return
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let authorization = try? await self.authorize(auth)
+                // A disconnected socket's descriptor may already have been reused by another client.
+                guard self.bridge.clientToken(fd) == token else { return }
+                guard let authorization, !self.closed,
+                      xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1 else {
+                    self.bridge.finish(fd, exitCode: 1); return
+                }
+                let answer = self.requestAnswer(auth, authorization: authorization, peer: pid, executable: executable)
+                guard self.bridge.clientToken(fd) == token else { return }
+                guard !self.closed,
+                      xs_validate_askpass_peer(pid, self.sshPID, getpid(), executable) == 1,
+                      var data = try? JSONEncoder().encode(SSHAskPassReply(endpoint: authorization.endpoint, password: answer)) else {
+                    self.bridge.finish(fd, exitCode: 1); return
+                }
+                data.append(10); self.bridge.finish(fd, response: data)
             }
-            data.append(10); self.bridge.finish(fd, response: data)
         }
     }
     func bind(sshPID: pid_t) { if !closed && self.sshPID == 0 { self.sshPID = sshPID } }
     // Identity is checked by the socket handler before entering this policy.
-    func authorize(_ request: SSHAskPassRequest) throws -> SSHAskPassReply? {
+    func authorize(_ request: SSHAskPassRequest) async throws -> SSHAskPassReply? {
         guard !closed, sshPID > 1, request.capability == capability, request.generation == generation,
               request.prompt.utf8.count <= 16384, nonces.count < 32,
               nonces.insert(request.nonce).inserted else { return nil }
@@ -74,7 +86,8 @@ final class SSHAskPassContext {
         if !usedPassword, request.kind != "confirm", request.kind != "none",
            SSHPasswordPolicy.isPasswordPrompt(request.prompt, username: config.username, host: config.host) {
             usedPassword = true // Consume before touching Keychain, including errors/missing entries.
-            saved = try passwords.password(account: profile.credentialAccount)
+            saved = try await passwords.password(account: profile.credentialAccount)
+            guard !closed, sshPID > 1, !Task.isCancelled else { return nil }
             if let saved { try SSHPasswordPolicy.validate(saved) }
         }
         return SSHAskPassReply(endpoint: config.endpointLabel, password: saved)

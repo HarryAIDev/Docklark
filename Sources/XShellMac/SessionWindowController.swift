@@ -83,7 +83,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if let selected { window?.makeFirstResponder(selected.terminal) }
         else if let id = selectedTabID { storage[id]?.home?.focus() }
     }
-    func createConnection() { if let edit = editConnection(colors: colorSettings), store.upsert(edit) { open(edit.profile) } }
+    func createConnection() {
+        guard let edit = editConnection(colors: colorSettings) else { return }
+        Task { [weak self] in
+            guard let self, await store.upsert(edit), acceptsCommandRouting else { return }
+            open(edit.profile)
+        }
+    }
     func open(_ profile: ConnectionProfile, startImmediately: Bool = true, at insertionIndex: Int? = nil) {
         guard !closeAfterExit else { return }
         do {
@@ -93,7 +99,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
                 refreshAll(); focusSelected(); searchController?.workspaceChanged(); onSessionChanged?()
                 return
             }
-            let next = try SSHSession(profile: profile, colors: colorSettings)
+            let next = try SSHSession(profile: profile, colors: colorSettings, passwords: store.passwords,
+                                      preparePasswordAccess: store.preparePasswordAccess)
             let homeID = insertionIndex == nil ? selectedTabID.flatMap { storage[$0]?.home?.id } : nil
             if let homeID {
                 next.tabAppearance.colorOverride = storage[homeID]?.appearance.colorOverride

@@ -40,6 +40,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     private let manageCommands: () -> Void
     private let showHelp: () -> Void
     private let showAbout: () -> Void
+    private let showPasswordMigration: () -> Void
     private let isQuitting: () -> Bool
     private let languageSettings = LanguageSettings()
     // Injectable without asking a headless test runner to own the macOS key window.
@@ -49,10 +50,11 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
          windows: @escaping () -> [SessionWindowController], newWindow: @escaping () -> Void,
          manageConnections: @escaping () -> Void, manageCommands: @escaping () -> Void,
          showHelp: @escaping () -> Void, showAbout: @escaping () -> Void,
-         isQuitting: @escaping () -> Bool = { false }) {
+         isQuitting: @escaping () -> Bool = { false }, showPasswordMigration: @escaping () -> Void = {}) {
         self.appearance = appearance; self.store = store; self.windows = windows; self.newWindow = newWindow
         self.manageConnections = manageConnections; self.manageCommands = manageCommands
         self.showHelp = showHelp; self.showAbout = showAbout; self.isQuitting = isQuitting
+        self.showPasswordMigration = showPasswordMigration
         super.init()
     }
 
@@ -62,6 +64,8 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let app = NSMenu(title: AppIdentity.name)
         app.addItem(commandItem(.about, scope: scope))
         app.addItem(languageSettings.makeMenuItem())
+        let migration = NSMenuItem(title: L10n.text("password_vault.migrate"), action: #selector(migratePasswords), keyEquivalent: "")
+        migration.target = self; app.addItem(migration)
         app.addItem(.separator())
         let services = NSMenu(title: L10n.text("workspace_menu_controller.services"))
         let servicesItem = NSMenuItem(title: L10n.text("workspace_menu_controller.services"), action: nil, keyEquivalent: "")
@@ -186,6 +190,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         return item
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(migratePasswords) { return !isQuitting() && store.loadError == nil }
         guard let binding = item.representedObject as? WorkspaceCommandBinding else { return false }
         let command = binding.command
         if command == .selectAll {
@@ -257,6 +262,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .undo, .redo, .cut, .copy, .paste, .selectAll: return false // Native responders own these.
         }
     }
+    @objc private func migratePasswords() { showPasswordMigration() }
 
     @objc func performCommand(_ item: NSMenuItem) {
         guard let binding = item.representedObject as? WorkspaceCommandBinding, validateMenuItem(item) else { return }
