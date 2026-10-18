@@ -85,7 +85,7 @@ final class SFTPTransferSchedulerTests: XCTestCase {
         wait(for: [done], timeout: 8)
         try evidence.lock.withLock { try evidence.results[id]?.get(); XCTAssertEqual(evidence.clients, 3) }
         XCTAssertEqual(gate.maximum, 3)
-        let nodes = store.lock.withLock { store.nodes }
+        let nodes = SFTPTestServer(store: store).nodes
         XCTAssertEqual(nodes["/home/目录/空目录"]?.attributes.kind, .directory)
         for index in 0..<9 {
             XCTAssertEqual(nodes["/home/目录/" + (index == 0 ? ".隐藏" : "file\(index)")]?.data, Data(repeating: UInt8(index), count: 1024))
@@ -105,7 +105,7 @@ final class SFTPTransferSchedulerTests: XCTestCase {
         }
         wait(for: [done], timeout: 8)
         try evidence.lock.withLock { for result in evidence.results.values { try result.get() } }
-        let nodes = store.lock.withLock { store.nodes }
+        let nodes = SFTPTestServer(store: store).nodes
         XCTAssertEqual(nodes["/home/a.zip"]?.data, Data([9]))
         let copies = (1...3).compactMap { nodes["/home/a(\($0)).zip"]?.data }
         XCTAssertEqual(copies.count, 3)
@@ -197,7 +197,7 @@ final class SFTPTransferSchedulerTests: XCTestCase {
         let scheduler = SFTPTransferScheduler(maxConcurrentFiles: 3, factory: { token in
             let transport = ObservedSFTPTransport(store: store, gate: gate, token: token)
             transport.peer.before = { [weak peer = transport.peer] type in
-                if type == 6, let peer, peer.handles.values.contains(where: { $0.path.hasPrefix("/home/bad/") }) {
+                if type == 6, let peer, peer.handles.values.contains(where: { SFTPRemotePath("/home/bad").contains($0.path) }) {
                     peer.failWriteAt = peer.writeCount + 1
                 }
             }

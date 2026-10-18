@@ -16,33 +16,28 @@ public enum SFTPTransferEvent: Sendable {
     case finished(UUID, Result<Void, SFTPError>)
     case activity(SFTPTransferActivity)
     case cleanupWarning(UUID, SFTPTemporaryFileIssue)
+    case nameConverted(UUID, SFTPNameConversion)
 }
 
 private struct SFTPPathAccess {
-    let remote: Bool
-    let path: String
+    let destination: SFTPDestination
     let writes: Bool
     func conflicts(_ other: Self) -> Bool {
-        guard remote == other.remote, writes || other.writes else { return false }
-        return path == other.path || path == "/" || other.path == "/" ||
-            path.hasPrefix(other.path + "/") || other.path.hasPrefix(path + "/")
+        (writes || other.writes) && (destination.contains(other.destination) || other.destination.contains(destination))
     }
 }
 private extension SFTPTransferRequest {
     var accesses: [SFTPPathAccess] {
-        func remotePath(_ value: String) -> String {
-            // Relative SFTP destinations cannot be resolved until REALPATH. Reserve
-            // the whole remote namespace conservatively in that compatibility case.
-            value.hasPrefix("/") ? URL(fileURLWithPath: value).standardizedFileURL.path : "/"
-        }
         switch self {
         case .upload(let source, let target):
-            let destination = target.hasPrefix("/") ? ((target as NSString).appendingPathComponent(source.lastPathComponent)) : "/"
-            return [.init(remote: false, path: source.standardizedFileURL.path, writes: false),
-                    .init(remote: true, path: remotePath(destination), writes: true)]
+            let destination = (try? target.appending(source.lastPathComponent))?.reservation ?? "/"
+            return [.init(destination: .local(source.standardizedFileURL.path), writes: false),
+                    .init(destination: .remote(destination), writes: true)]
         case .download(let source, let target):
-            return [.init(remote: true, path: remotePath(source), writes: false),
-                    .init(remote: false, path: target.appendingPathComponent(name).standardizedFileURL.path, writes: true)]
+            let suggested = source.lastName.flatMap { try? SFTPLocalName.suggested($0, directory: false) }
+            let destination = suggested.map { target.appendingPathComponent($0) } ?? target
+            return [.init(destination: .remote(source.reservation), writes: false),
+                    .init(destination: .local(destination.standardizedFileURL.path), writes: true)]
         }
     }
 }
@@ -166,18 +161,15 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
             currentPath: group.path, completedFiles: group.files, totalFiles: plan.files.count,
             destinationPath: group.destinationPath)))
     }
-    private func reserveDestination(_ path: String, for group: Group) -> Bool {
+    private func reserveDestination(_ destination: SFTPDestination, for group: Group) -> Bool {
         lock.withLock {
             guard !closed, let index = groups.firstIndex(where: { $0 === group }) else { return false }
-            let remote: Bool
-            switch group.request { case .upload: remote = true; case .download: remote = false }
-            let access = SFTPPathAccess(remote: remote, path: URL(fileURLWithPath: path).standardizedFileURL.path, writes: true)
+            let access = SFTPPathAccess(destination: destination, writes: true)
             for (otherIndex, other) in groups.enumerated() where other !== group && (otherIndex < index || other.stage != .waiting) {
                 if other.accesses.contains(where: { $0.conflicts(access) }) { return false }
             }
             // Reserving a directory already protects every descendant in that plan.
-            if !group.accesses.contains(where: { $0.remote == remote && $0.writes &&
-                ($0.path == access.path || access.path.hasPrefix($0.path + "/")) }) {
+            if !group.accesses.contains(where: { $0.writes && $0.destination.contains(access.destination) }) {
                 group.accesses.append(access)
             }
             return true
@@ -288,12 +280,13 @@ public final class SFTPTransferScheduler: @unchecked Sendable {
                 lock.withLock { worker.ready = true }; advance()
             }
             guard let client = worker.client else { throw SFTPError.invalidTarget }
+            client.onNameConversion = { [weak self] value in self?.publish(.nameConverted(work.group.id, value)) }
             client.onCleanupIssue = { [weak self] issue in self?.publish(.cleanupWarning(work.group.id, issue)) }
             if let file = work.file, let plan = work.plan {
                 let item = plan.files[file], path = try plan.path(item)
                 let destination = try client.transfer(item, in: plan) { count in
                     self.lock.withLock {
-                        work.group.bytes += count; work.group.path = path; self.report(work.group)
+                        work.group.bytes += count; work.group.path = path.display; self.report(work.group)
                     }
                 }
                 result = .success(.transferred(destination))

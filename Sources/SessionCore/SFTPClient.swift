@@ -12,6 +12,12 @@ public final class SFTPClient {
     var writtenBytes: UInt64 = 0
     var cleanupFactory: ((SFTPCancellation) throws -> SFTPClient)?
     public private(set) var temporaryFileIssues: [SFTPTemporaryFileIssue] = []
+    public private(set) var nameConversions: [SFTPNameConversion] = []
+    var onNameConversion: ((SFTPNameConversion) -> Void)?
+    func recordNameConversion(source: SFTPRemotePath, destination: String) {
+        let conversion = SFTPNameConversion(source: source, destination: destination)
+        nameConversions.append(conversion); onNameConversion?(conversion)
+    }
     var onCleanupIssue: ((SFTPTemporaryFileIssue) -> Void)?
 
     public convenience init(endpoint: SFTPEndpoint, cancellation: SFTPCancellation) throws {
@@ -19,7 +25,7 @@ public final class SFTPClient {
         cleanupFactory = { token in try SFTPClient(endpoint: endpoint, cancellation: token) }
     }
 
-    func cleanupUpload(_ path: String) {
+    func cleanupUpload(_ path: SFTPRemotePath) {
         do {
             if let cleanupFactory {
                 let token = SFTPCancellation()
@@ -34,7 +40,7 @@ public final class SFTPClient {
             }
         } catch SFTPError.remote(2, _) { // Already absent.
         } catch {
-            let issue = SFTPTemporaryFileIssue(path: path, reason: error.localizedDescription)
+            let issue = SFTPTemporaryFileIssue(path: path.display, reason: error.localizedDescription)
             temporaryFileIssues.append(issue); onCleanupIssue?(issue)
         }
     }
@@ -126,15 +132,15 @@ public final class SFTPClient {
         guard responseType == expected else { throw SFTPError.invalidPacket }
         return reader
     }
-    public func realPath(_ path: String) throws -> String {
+    public func realPath(_ path: SFTPRemotePath) throws -> SFTPRemotePath {
         var reader = try request(16, SFTPWire.path(path), expecting: 104)
         guard try reader.uint32() == 1 else { throw SFTPError.invalidPacket }
-        let result = try reader.string(); _ = try reader.data(); _ = try reader.attributes(); try reader.end()
+        let result = SFTPRemotePath(rawBytes: try reader.data(limit: 16_384)); _ = try reader.data(); _ = try reader.attributes(); try reader.end()
         try SFTPPath.validate(result)
-        guard result.hasPrefix("/") else { throw SFTPError.invalidPacket }
+        guard result.isAbsolute else { throw SFTPError.invalidPacket }
         return result
     }
-    public func attributes(_ path: String) throws -> SFTPAttributes {
+    public func attributes(_ path: SFTPRemotePath) throws -> SFTPAttributes {
         var reader = try request(7, SFTPWire.path(path), expecting: 105)
         let result = try reader.attributes(); try reader.end(); return result
     }
@@ -142,7 +148,7 @@ public final class SFTPClient {
         var reader = try request(8, SFTPWire.string(handle), expecting: 105)
         let result = try reader.attributes(); try reader.end(); return result
     }
-    func requireAbsent(_ path: String) throws {
+    func requireAbsent(_ path: SFTPRemotePath) throws {
         do { _ = try attributes(path) }
         catch let error as SFTPError where error.isMissing { return }
         RuntimeLog.shared.record(.warning, "sftp", "destination_exists", fields: ["client": diagnosticID])
@@ -153,52 +159,62 @@ public final class SFTPClient {
         let result = try reader.data(limit: 256); try reader.end(); return result
     }
     func closeHandle(_ handle: Data) throws { _ = try request(4, SFTPWire.string(handle), expecting: 101) }
-    public func listDirectory(_ path: String) throws -> SFTPDirectoryListing {
+    public func listDirectory(_ path: SFTPRemotePath) throws -> SFTPDirectoryListing {
         let canonical = try realPath(path)
         let handle = try handle(11, body: SFTPWire.path(canonical))
         var closed = false
         defer { if !closed { try? closeHandle(handle) } }
-        var entries: [SFTPEntry] = [], seen = Set<String>(), pages = 0, observed = 0
+        var entries: [SFTPEntry] = [], seen = Set<SFTPName>(), pages = 0, observed = 0
         while true {
             pages += 1; guard pages <= SFTPWire.maximumEntries else { throw SFTPError.limit }
             var reader: SFTPReader
             do { reader = try request(12, SFTPWire.string(handle), expecting: 104) }
             catch SFTPError.remote(1, _) { break }
-            let count = Int(try reader.uint32())
-            guard count > 0, count <= SFTPWire.maximumEntries - observed else { throw SFTPError.limit }
-            observed += count
-            for _ in 0..<count {
-                let name = try reader.string(limit: 255); _ = try reader.data()
-                let attributes = try reader.attributes()
-                if name == "." || name == ".." { continue }
-                try SFTPPath.validateName(name)
-                guard seen.insert(name).inserted else { throw SFTPError.invalidPacket }
-                entries.append(SFTPEntry(name: name, attributes: attributes))
+            do {
+                let count = Int(try reader.uint32())
+                guard count > 0, count <= SFTPWire.maximumEntries - observed else { throw SFTPError.limit }
+                observed += count
+                for _ in 0..<count {
+                    let name = SFTPName(rawBytes: try reader.data(limit: 255)); _ = try reader.data()
+                    let attributes = try reader.attributes()
+                    if name == "." || name == ".." { continue }
+                    try name.validate()
+                    guard seen.insert(name).inserted else { throw SFTPError.invalidPacket }
+                    entries.append(SFTPEntry(rawName: name, attributes: attributes))
+                }
+                try reader.end()
+            } catch {
+                var fields = RuntimeLog.errorFields(error)
+                fields["stage"] = "read_directory_entries"; fields["page"] = String(pages)
+                fields["parsed_entries"] = String(entries.count)
+                fields["failure_kind"] = (error as? SFTPError) == .invalidPath ? "unsafe_name" : "malformed_response"
+                RuntimeLog.shared.record(.error, "sftp", "directory_parse_failed", fields: fields)
+                throw error
             }
-            try reader.end()
         }
         closed = true; try closeHandle(handle)
         RuntimeLog.shared.record(.info, "sftp", "directory_listed", fields: ["client": diagnosticID,
-            "entries": String(entries.count), "pages": String(pages)])
+            "entries": String(entries.count), "pages": String(pages),
+            "non_utf8_names": String(entries.filter { $0.rawName.needsConversion }.count)])
         return SFTPDirectoryListing(path: canonical, entries: entries)
     }
-    public func makeDirectory(_ path: String) throws {
+    public func makeDirectory(_ path: SFTPRemotePath) throws {
         try requireAbsent(path)
         _ = try request(14, SFTPWire.path(path) + SFTPWire.uint32(4) + SFTPWire.uint32(0o700), expecting: 101)
     }
     /// SFTP v3 RENAME is deliberately used instead of the overwrite-capable posix-rename extension.
-    public func rename(_ oldPath: String, to newPath: String) throws {
+    public func rename(_ oldPath: SFTPRemotePath, to newPath: SFTPRemotePath) throws {
         try requireAbsent(newPath)
         _ = try request(18, SFTPWire.path(oldPath) + SFTPWire.path(newPath), expecting: 101)
     }
     /// Directories must be empty. Never implement a GUI delete as a recursive shell command.
-    public func remove(_ path: String, isDirectory: Bool) throws {
+    public func remove(_ path: SFTPRemotePath, isDirectory: Bool) throws {
         _ = try request(isDirectory ? 15 : 13, SFTPWire.path(path), expecting: 101)
     }
-    func openRead(_ path: String) throws -> Data {
+    func openRead(_ path: SFTPRemotePath) throws -> Data {
         try handle(3, body: SFTPWire.path(path) + SFTPWire.uint32(1) + SFTPWire.uint32(0))
     }
-    func createFile(_ path: String) throws -> Data {
+    func createFile(_ path: SFTPRemotePath) throws -> Data {
         // WRITE | CREAT | EXCL; no TRUNC, including for the private staging file.
         try handle(3, body: SFTPWire.path(path) + SFTPWire.uint32(0x2A) + SFTPWire.uint32(4) + SFTPWire.uint32(0o600))
     }
@@ -214,4 +230,16 @@ public final class SFTPClient {
         _ = try request(6, SFTPWire.string(handle) + SFTPWire.uint64(offset) + SFTPWire.string(data), expecting: 101)
         writtenBytes += UInt64(data.count)
     }
+}
+
+// String conveniences encode once; all internal requests use byte paths.
+extension SFTPClient {
+    public func realPath(_ path: String) throws -> SFTPRemotePath { try realPath(SFTPRemotePath(path)) }
+    public func attributes(_ path: String) throws -> SFTPAttributes { try attributes(SFTPRemotePath(path)) }
+    public func listDirectory(_ path: String) throws -> SFTPDirectoryListing { try listDirectory(SFTPRemotePath(path)) }
+    public func makeDirectory(_ path: String) throws { try makeDirectory(SFTPRemotePath(path)) }
+    public func rename(_ path: String, to newPath: String) throws { try rename(SFTPRemotePath(path), to: SFTPRemotePath(newPath)) }
+    public func remove(_ path: String, isDirectory: Bool) throws { try remove(SFTPRemotePath(path), isDirectory: isDirectory) }
+    func openRead(_ path: String) throws -> Data { try openRead(SFTPRemotePath(path)) }
+    func createFile(_ path: String) throws -> Data { try createFile(SFTPRemotePath(path)) }
 }

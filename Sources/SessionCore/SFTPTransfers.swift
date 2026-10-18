@@ -7,10 +7,12 @@ public struct SFTPTemporaryFileIssue: Sendable, Equatable {
 }
 
 public enum SFTPTransferRequest: Sendable {
-    case upload(URL, String), download(String, URL)
+    case upload(URL, SFTPRemotePath), download(SFTPRemotePath, URL)
+    public static func upload(_ source: URL, _ target: String) -> Self { .upload(source, SFTPRemotePath(target)) }
+    public static func download(_ source: String, _ target: URL) -> Self { .download(SFTPRemotePath(source), target) }
     public var diagnosticKind: String { switch self { case .upload: "upload"; case .download: "download" } }
     public var name: String {
-        switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): String(path.split(separator: "/").last ?? "") }
+        switch self { case .upload(let url, _): url.lastPathComponent; case .download(let path, _): path.lastName?.display ?? "" }
     }
     public var description: String {
         switch self { case .upload(let source, let target): L10n.text("sftp_transfers.upload", "\(source.path)", "\(target)"); case .download(let source, let target): L10n.text("sftp_transfers.download", "\(source)", "\(target.path)") }
@@ -18,19 +20,21 @@ public enum SFTPTransferRequest: Sendable {
 }
 
 struct SFTPTransferItem: Sendable {
-    let components: [String]
+    let components: [SFTPName]
     let attributes: SFTPAttributes
     var destinationComponents: [String]? = nil
-    var targetComponents: [String] { destinationComponents ?? components }
+    var targetComponents: [String] {
+        get throws { try destinationComponents ?? components.map { try $0.localString() } }
+    }
 }
 private struct SFTPTransferPlan {
     var items: [SFTPTransferItem] = []
     var totalBytes: UInt64 = 0
     var totalFiles = 0
-    mutating func append(_ components: [String], _ attributes: SFTPAttributes) throws {
+    mutating func append(_ components: [SFTPName], _ attributes: SFTPAttributes) throws {
         guard items.count < SFTPWire.maximumEntries, components.count <= SFTPWire.maximumDepth else { throw SFTPError.limit }
         guard attributes.kind == .file || attributes.kind == .directory else {
-            throw SFTPError.unsupportedFile(SFTPPath.display(components.joined(separator: "/")))
+            throw SFTPError.unsupportedFile(SFTPPath.display(components.map(\.display).joined(separator: "/")))
         }
         if attributes.kind == .file {
             guard let size = attributes.size else { throw SFTPError.invalidPacket }
@@ -46,54 +50,55 @@ private struct SFTPTransferPlan {
 final class SFTPPreparedTransfer: @unchecked Sendable {
     let request: SFTPTransferRequest
     let localParent: SFTPLocalDirectory
-    let remoteBase: String
+    let remoteBase: SFTPRemotePath
     let files: [SFTPTransferItem]
     let totalBytes: UInt64
     let destinationPath: String
     let isDirectory: Bool
     let claims: SFTPDestinationClaims
-    init(request: SFTPTransferRequest, localParent: SFTPLocalDirectory, remoteBase: String,
+    init(request: SFTPTransferRequest, localParent: SFTPLocalDirectory, remoteBase: SFTPRemotePath,
          files: [SFTPTransferItem], totalBytes: UInt64, destinationPath: String,
          isDirectory: Bool, claims: SFTPDestinationClaims) {
         self.request = request; self.localParent = localParent; self.remoteBase = remoteBase
         self.files = files; self.totalBytes = totalBytes
         self.destinationPath = destinationPath; self.isDirectory = isDirectory; self.claims = claims
     }
-    func path(_ item: SFTPTransferItem) throws -> String {
-        let components: [String]
-        switch request { case .upload: components = item.targetComponents; case .download: components = item.components }
-        return try components.reduce(remoteBase) { try SFTPPath.join($0, $1) }
+    func path(_ item: SFTPTransferItem) throws -> SFTPRemotePath {
+        let components: [SFTPName]
+        switch request { case .upload: components = try item.targetComponents.map { SFTPName($0) }; case .download: components = item.components }
+        return try components.reduce(remoteBase) { try $0.appending($1) }
     }
-    func localComponents(_ item: SFTPTransferItem) -> [String] {
-        switch request { case .upload: item.components; case .download: item.targetComponents }
+    func localComponents(_ item: SFTPTransferItem) throws -> [String] {
+        switch request { case .upload: try item.components.map { try $0.localString() }; case .download: try item.targetComponents }
     }
+
 }
 
 extension SFTPClient {
     private func localPlan(parent: SFTPLocalDirectory, name: String) throws -> SFTPTransferPlan {
         var plan = SFTPTransferPlan()
-        func visit(_ directory: SFTPLocalDirectory, _ name: String, _ components: [String]) throws {
+        func visit(_ directory: SFTPLocalDirectory, _ name: String, _ components: [SFTPName]) throws {
             try cancellation.check()
             let attributes = try directory.attributes(name)
             try plan.append(components, attributes)
             if attributes.kind == .directory {
                 let child = try directory.openDirectory(name)
-                for entry in try child.entries().sorted(by: { $0.name < $1.name }) {
-                    try visit(child, entry.name, components + [entry.name])
+                for entry in try child.entries().sorted(by: { $0.rawName.rawBytes.lexicographicallyPrecedes($1.rawName.rawBytes) }) {
+                    try visit(child, entry.name, components + [entry.rawName])
                 }
             }
         }
-        try visit(parent, name, [name]); return plan
+        try visit(parent, name, [SFTPName(name)]); return plan
     }
-    private func remotePlan(_ path: String, name: String) throws -> SFTPTransferPlan {
+    private func remotePlan(_ path: SFTPRemotePath, name: SFTPName) throws -> SFTPTransferPlan {
         var plan = SFTPTransferPlan()
-        func visit(_ path: String, _ components: [String]) throws {
+        func visit(_ path: SFTPRemotePath, _ components: [SFTPName]) throws {
             try cancellation.check()
             let info = try attributes(path)
             try plan.append(components, info)
             if info.kind == .directory {
-                for entry in try listDirectory(path).entries.sorted(by: { $0.name < $1.name }) {
-                    try visit(SFTPPath.join(path, entry.name), components + [entry.name])
+                for entry in try listDirectory(path).entries.sorted(by: { $0.rawName.rawBytes.lexicographicallyPrecedes($1.rawName.rawBytes) }) {
+                    try visit(path.appending(entry.rawName), components + [entry.rawName])
                 }
             }
         }
@@ -101,9 +106,9 @@ extension SFTPClient {
     }
 
     func prepare(_ request: SFTPTransferRequest,
-                 reserveDestination: @escaping @Sendable (String) -> Bool = { _ in true }) throws -> SFTPPreparedTransfer {
+                 reserveDestination: @escaping @Sendable (SFTPDestination) -> Bool = { _ in true }) throws -> SFTPPreparedTransfer {
         try cancellation.check()
-        let parent: SFTPLocalDirectory, remoteBase: String, plan: SFTPTransferPlan
+        let parent: SFTPLocalDirectory, remoteBase: SFTPRemotePath, plan: SFTPTransferPlan
         switch request {
         case .upload(let source, let destination):
             guard source.isFileURL else { throw SFTPError.invalidPath }
@@ -113,37 +118,45 @@ extension SFTPClient {
             plan = try localPlan(parent: parent, name: name)
         case .download(let source, let destination):
             try SFTPPath.validate(source)
-            guard source.hasPrefix("/"), let component = source.split(separator: "/").last else { throw SFTPError.invalidPath }
-            let name = String(component); try SFTPPath.validateName(name)
+            guard source.isAbsolute, let name = source.lastName else { throw SFTPError.invalidPath }
+            try name.validate()
             parent = try SFTPLocalDirectory(url: destination)
             remoteBase = SFTPPath.parent(source); plan = try remotePlan(source, name: name)
         }
         // The whole source tree has now passed preflight. Only target names change.
         let claims = SFTPDestinationClaims(reserve: reserveDestination)
-        var directories: [[String]: [String]] = [:], files: [SFTPTransferItem] = []
+        var directories: [[SFTPName]: [String]] = [:], files: [SFTPTransferItem] = []
         var rootPath = ""
         for var item in plan.items {
             try cancellation.check()
             let sourceParent = Array(item.components.dropLast())
             let targetParent = sourceParent.isEmpty ? [] : directories[sourceParent]!
             let isDirectory = item.attributes.kind == .directory
-            let target = try SFTPCopyName.available(item.components.last!, directory: isDirectory, cancellation: cancellation) { name in
+            let target = try SFTPCopyName.available(item.components.last!.localName, directory: isDirectory, converted: item.components.last!.needsConversion, cancellation: cancellation) { name in
                 let components = targetParent + [name]
-                let path: String
+                let destination: SFTPDestination
                 switch request {
                 case .upload:
-                    path = try components.reduce(remoteBase) { try SFTPPath.join($0, $1) }
+                    let path = try components.reduce(remoteBase) { try $0.appending($1) }
+                    destination = .remote(path)
                     try requireAbsent(path)
-                    guard claims.claim(path, owner: item.components) else { throw SFTPError.collision(SFTPPath.display(path)) }
+                    guard claims.claim(destination, owner: item.components) else { throw SFTPError.collision(path.display) }
                     if isDirectory { try transferMutation(at: path) { try makeDirectory(path) } }
                 case .download:
                     let directory = try parent.walk(targetParent)
-                    path = directory.url.appendingPathComponent(name).path
+                    let path = directory.url.appendingPathComponent(name).path
+                    destination = .local(path)
                     try directory.requireAbsent(name)
-                    guard claims.claim(path, owner: item.components) else { throw SFTPError.collision(SFTPPath.display(path)) }
-                    if isDirectory { _ = try directory.makeDirectory(name) }
+                    guard claims.claim(destination, owner: item.components) else { throw SFTPError.collision(SFTPPath.display(path)) }
+                    if isDirectory {
+                        _ = try directory.makeDirectory(name)
+                        if item.components.last!.needsConversion {
+                            let source = try item.components.reduce(remoteBase) { try $0.appending($1) }
+                            recordNameConversion(source: source, destination: path)
+                        }
+                    }
                 }
-                if sourceParent.isEmpty { rootPath = path }
+                if sourceParent.isEmpty { rootPath = destination.display }
                 return components
             }
             if isDirectory { directories[item.components] = target }
@@ -156,7 +169,7 @@ extension SFTPClient {
 
     /// v3 servers commonly return generic FAILURE for a raced MKDIR/RENAME.
     /// Retry only when a destination now exists, never for permission/transport errors.
-    private func transferMutation(at path: String, operation: () throws -> Void) throws {
+    private func transferMutation(at path: SFTPRemotePath, operation: () throws -> Void) throws {
         do { try operation() }
         catch let error as SFTPError {
             if case .remote(let code, _) = error, code == 4 || code == 11 {
@@ -173,7 +186,7 @@ extension SFTPClient {
                   progress: (UInt64) -> Void) throws -> String {
         try cancellation.check()
         let path = try plan.path(item)
-        let localComponents = plan.localComponents(item)
+        let localComponents = try plan.localComponents(item)
         let directory = try plan.localParent.walk(Array(localComponents.dropLast()))
         let name = localComponents.last!
         switch plan.request {
@@ -189,9 +202,9 @@ extension SFTPClient {
                 let current = handle!; handle = nil; try closeHandle(current)
                 return try SFTPCopyName.available(item.targetComponents.last!, directory: false, cancellation: cancellation) { candidate in
                     let destination = try SFTPPath.join(SFTPPath.parent(path), candidate)
-                    guard plan.claims.claim(destination, owner: item.components) else { throw SFTPError.collision(SFTPPath.display(destination)) }
+                    guard plan.claims.claim(.remote(destination), owner: item.components) else { throw SFTPError.collision(SFTPPath.display(destination)) }
                     try transferMutation(at: destination) { try rename(temporary, to: destination) }
-                    return destination
+                    return destination.display
                 }
             } catch {
                 if let handle { try? closeHandle(handle) }
@@ -207,12 +220,14 @@ extension SFTPClient {
             guard before.kind == .file, let size = before.size, size == item.attributes.size else {
                 throw SFTPError.changedFile(SFTPPath.display(path))
             }
-            let local = try SFTPLocalDownload(directory: directory, name: name, allowExisting: true)
+            let local = try SFTPLocalDownload(directory: directory, name: name, allowExisting: true, converted: item.components.last!.needsConversion)
             do { try downloadContents(handle, size: size, local: local, progress: progress) }
             catch SFTPError.remote(1, _) { throw SFTPError.changedFile(SFTPPath.display(path)) }
             guard try attributes(handle: handle) == before else { throw SFTPError.changedFile(SFTPPath.display(path)) }
             didClose = true; try closeHandle(handle)
-            return try local.finishChoosingName(cancellation: cancellation) { plan.claims.claim($0, owner: item.components) }
+            let destination = try local.finishChoosingName(cancellation: cancellation) { plan.claims.claim(.local($0), owner: item.components) }
+            if item.components.last!.needsConversion { recordNameConversion(source: path, destination: destination) }
+            return destination
         }
     }
 
@@ -231,17 +246,26 @@ extension SFTPClient {
         report(request.description, force: true)
         for item in plan.files {
             let path = try plan.path(item)
-            let destination = try transfer(item, in: plan) { count in bytes += count; report(path) }
+            let destination = try transfer(item, in: plan) { count in bytes += count; report(path.display) }
             if !plan.isDirectory { destinationPath = destination }
             files += 1; report(destination, force: true)
         }
     }
-    public func upload(_ source: URL, to remoteDirectory: String,
+    public func upload(_ source: URL, to remoteDirectory: SFTPRemotePath,
                        progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
         try transferSerially(.upload(source, remoteDirectory), progress: progress)
     }
-    public func download(_ source: String, to localDirectory: URL,
+    public func download(_ source: SFTPRemotePath, to localDirectory: URL,
                          progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
         try transferSerially(.download(source, localDirectory), progress: progress)
+    }
+}
+
+extension SFTPClient {
+    public func upload(_ source: URL, to remoteDirectory: String, progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
+        try upload(source, to: SFTPRemotePath(remoteDirectory), progress: progress)
+    }
+    public func download(_ source: String, to localDirectory: URL, progress: @escaping @Sendable (SFTPProgress) -> Void = { _ in }) throws {
+        try download(SFTPRemotePath(source), to: localDirectory, progress: progress)
     }
 }

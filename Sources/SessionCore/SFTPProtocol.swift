@@ -64,6 +64,11 @@ public final class SFTPCancellation: @unchecked Sendable {
 }
 
 public enum SFTPPath {
+    public static func validate(_ path: SFTPRemotePath) throws { try path.validate() }
+    public static func join(_ directory: SFTPRemotePath, _ name: SFTPName) throws -> SFTPRemotePath { try directory.appending(name) }
+    public static func join(_ directory: SFTPRemotePath, _ name: String) throws -> SFTPRemotePath { try directory.appending(name) }
+    public static func parent(_ path: SFTPRemotePath) -> SFTPRemotePath { path.parent }
+    public static func display(_ path: SFTPRemotePath) -> String { path.display }
     public static func validate(_ path: String) throws {
         guard !path.utf8.contains(0), path.utf8.count <= 16_384 else { throw SFTPError.invalidPath }
     }
@@ -106,12 +111,15 @@ public struct SFTPAttributes: Equatable, Sendable {
     }
 }
 public struct SFTPEntry: Equatable, Sendable {
-    public let name: String
+    public let rawName: SFTPName
+    /// Presentation/local compatibility only. Remote operations must use rawName.
+    public var name: String { rawName.utf8 ?? rawName.display }
     public let attributes: SFTPAttributes
-    public init(name: String, attributes: SFTPAttributes) { self.name = name; self.attributes = attributes }
+    public init(name: String, attributes: SFTPAttributes) { rawName = SFTPName(name); self.attributes = attributes }
+    public init(rawName: SFTPName, attributes: SFTPAttributes) { self.rawName = rawName; self.attributes = attributes }
 }
 public struct SFTPDirectoryListing: Sendable {
-    public let path: String
+    public let path: SFTPRemotePath
     public let entries: [SFTPEntry]
 }
 public struct SFTPProgress: Sendable {
@@ -143,6 +151,7 @@ enum SFTPWire {
     static func uint64(_ value: UInt64) -> Data { Data((0..<8).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }) }
     static func string(_ value: Data) -> Data { uint32(UInt32(value.count)) + value }
     static func string(_ value: String) -> Data { string(Data(value.utf8)) }
+    static func path(_ value: SFTPRemotePath) throws -> Data { try value.validate(); return string(value.rawBytes) }
     static func path(_ value: String) throws -> Data { try SFTPPath.validate(value); return string(value) }
     static func frame(_ payload: Data) throws -> Data {
         guard !payload.isEmpty, payload.count <= maximumPacket else { throw SFTPError.limit }

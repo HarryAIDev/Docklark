@@ -13,13 +13,16 @@ enum SFTPDirectoryScope: Codable, Equatable {
 }
 
 struct SFTPDirectoryShortcuts: Codable, Equatable {
-    var favorites: [String] = []
-    var recent: [String] = []
+    var favorites: [SFTPRemotePath] = []
+    var recent: [SFTPRemotePath] = []
 }
 
 @MainActor
 final class SFTPDirectoryShortcutsStore {
-    static let preferenceKey = "Docklark.SFTP.DirectoryShortcuts"
+    static let preferenceKey = "Docklark.SFTP.DirectoryShortcuts.v2"
+    static let legacyPreferenceKey = "Docklark.SFTP.DirectoryShortcuts"
+    private struct LegacyValue: Decodable { let favorites: [String]; let recent: [String] }
+    private struct LegacyRecord: Decodable { let scope: SFTPDirectoryScope; let value: LegacyValue }
     private struct Record: Codable {
         let scope: SFTPDirectoryScope
         var value: SFTPDirectoryShortcuts
@@ -34,30 +37,43 @@ final class SFTPDirectoryShortcutsStore {
     // Read before each operation so two open windows never overwrite each other's edits.
     private var records: [Record] {
         guard persists else { return transient }
-        return defaults.data(forKey: Self.preferenceKey).flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        if let data = defaults.data(forKey: Self.preferenceKey) {
+            return (try? JSONDecoder().decode([Record].self, from: data)) ?? []
+        }
+        guard let data = defaults.data(forKey: Self.legacyPreferenceKey),
+              let legacy = try? JSONDecoder().decode([LegacyRecord].self, from: data) else { return [] }
+        let migrated = legacy.map { record in
+            Record(scope: record.scope, value: SFTPDirectoryShortcuts(
+                favorites: record.value.favorites.map { SFTPRemotePath($0) }.filter(Self.isDirectoryPath),
+                recent: Array(record.value.recent.map { SFTPRemotePath($0) }.filter(Self.isDirectoryPath).prefix(10))))
+        }
+        if let data = try? JSONEncoder().encode(migrated) { defaults.set(data, forKey: Self.preferenceKey) }
+        return migrated
     }
     func shortcuts(for scope: SFTPDirectoryScope) -> SFTPDirectoryShortcuts {
         records.first { $0.scope == scope }?.value ?? SFTPDirectoryShortcuts()
     }
-    func recordVisit(_ path: String, in scope: SFTPDirectoryScope) {
-        guard Self.isDirectoryPath(path) else { return }
+    func recordVisit(_ path: SFTPRemotePath, in scope: SFTPDirectoryScope) {
+        guard Self.isDirectoryPath(path), scope != .local || path.utf8 != nil else { return }
         update(scope) {
             $0.recent.removeAll { $0 == path }
             $0.recent.insert(path, at: 0)
             $0.recent = Array($0.recent.prefix(10))
         }
     }
-    func setFavorite(_ path: String, in scope: SFTPDirectoryScope, saved: Bool) {
-        guard Self.isDirectoryPath(path) else { return }
+    func setFavorite(_ path: SFTPRemotePath, in scope: SFTPDirectoryScope, saved: Bool) {
+        guard Self.isDirectoryPath(path), scope != .local || path.utf8 != nil else { return }
         update(scope) {
             if saved {
                 if !$0.favorites.contains(path) { $0.favorites.append(path) }
             } else { $0.favorites.removeAll { $0 == path } }
         }
     }
+    func recordVisit(_ path: String, in scope: SFTPDirectoryScope) { recordVisit(SFTPRemotePath(path), in: scope) }
+    func setFavorite(_ path: String, in scope: SFTPDirectoryScope, saved: Bool) { setFavorite(SFTPRemotePath(path), in: scope, saved: saved) }
     func clearRecent(in scope: SFTPDirectoryScope) { update(scope) { $0.recent = [] } }
-    private static func isDirectoryPath(_ path: String) -> Bool {
-        path.hasPrefix("/") && (try? SFTPPath.validate(path)) != nil
+    private static func isDirectoryPath(_ path: SFTPRemotePath) -> Bool {
+        path.isAbsolute && (try? SFTPPath.validate(path)) != nil
     }
     private func update(_ scope: SFTPDirectoryScope, _ change: (inout SFTPDirectoryShortcuts) -> Void) {
         var records = records

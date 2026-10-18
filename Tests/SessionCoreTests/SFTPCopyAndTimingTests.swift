@@ -89,7 +89,7 @@ final class SFTPCopyAndTimingTests: XCTestCase {
         try Data([7]).write(to: source)
         let peer = SFTPTestServer(); peer.nodes["/home/a.txt"] = .init(mode: 0o40700)
         let client = try SFTPClient(transport: peer)
-        let plan = try client.prepare(.upload(source, "/home")) { $0 != "/home/a(1).txt" }
+        let plan = try client.prepare(.upload(source, "/home")) { $0 != .remote("/home/a(1).txt") }
         let path = try client.transfer(try XCTUnwrap(plan.files.first), in: plan) { _ in }
         XCTAssertEqual(path, "/home/a(2).txt")
         XCTAssertEqual(peer.nodes[path]?.data, Data([7]))

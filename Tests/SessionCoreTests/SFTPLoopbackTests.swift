@@ -175,10 +175,11 @@ final class SFTPLoopbackTests: XCTestCase {
     private func legacyTransfer(_ request: SFTPTransferRequest, client: SFTPClient) throws {
         let plan = try client.prepare(request)
         for item in plan.files {
-            let path = try plan.path(item), directory = try plan.localParent.walk(Array(item.components.dropLast()))
+            let path = try plan.path(item), names = try plan.localComponents(item)
+            let directory = try plan.localParent.walk(Array(names.dropLast()))
             switch request {
             case .upload:
-                let local = try directory.openFile(item.components.last!)
+                let local = try directory.openFile(names.last!)
                 let temporary = try SFTPPath.join(SFTPPath.parent(path), ".docklark-\(UUID()).part")
                 let handle = try client.createFile(temporary)
                 var offset: UInt64 = 0
@@ -189,7 +190,7 @@ final class SFTPLoopbackTests: XCTestCase {
                 try local.checkUnchanged(); try client.closeHandle(handle); try client.rename(temporary, to: path)
             case .download:
                 let handle = try client.openRead(path), before = try client.attributes(handle: handle)
-                let local = try SFTPLocalDownload(directory: directory, name: item.components.last!)
+                let local = try SFTPLocalDownload(directory: directory, name: names.last!)
                 var offset: UInt64 = 0
                 while offset < before.size! {
                     let data = try client.read(handle, offset: offset, count: Int(min(UInt64(SFTPWire.blockSize), before.size! - offset)))

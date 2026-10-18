@@ -61,8 +61,8 @@ final class SFTPTests: XCTestCase {
         let client = try SFTPClient(transport: peer), listing = try client.listDirectory(".")
         XCTAssertEqual(listing.path, "/home"); XCTAssertEqual(listing.entries.map(\.name), [name]); XCTAssertTrue(peer.handles.isEmpty)
     }
-    func testUnsafeRemoteNameAndInvalidUTF8AreRejected() throws {
-        for data in [Data("../escape".utf8), Data([255])] {
+    func testUnsafeRemoteNamesAreRejected() throws {
+        for data in [Data("../escape".utf8), Data([0]), Data()] {
             let peer = SFTPTestServer(), client = try SFTPClient(transport: peer)
             peer.transform = { message in
                 guard message.first == 104, peer.types.last == 12 else { return message }

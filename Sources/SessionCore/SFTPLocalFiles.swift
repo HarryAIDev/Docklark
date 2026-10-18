@@ -147,13 +147,14 @@ final class SFTPLocalReadFile {
 final class SFTPLocalDownload {
     private let directory: SFTPLocalDirectory
     private let name: String
+    private let converted: Bool
     private let temporary = ".docklark-\(UUID().uuidString).part"
     private var handle: FileHandle?
     private var committed = false
-    init(directory: SFTPLocalDirectory, name: String, allowExisting: Bool = false) throws {
+    init(directory: SFTPLocalDirectory, name: String, allowExisting: Bool = false, converted: Bool = false) throws {
         try SFTPPath.validateName(name)
         if !allowExisting { try directory.requireAbsent(name) }
-        self.directory = directory; self.name = name
+        self.directory = directory; self.name = name; self.converted = converted
         let fd = xs_create_at(directory.descriptor, temporary)
         guard fd >= 0 else { throw sftpLocalError(L10n.text("sftp_local_files.unable_to_create_download_staging_file")) }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -168,7 +169,7 @@ final class SFTPLocalDownload {
     }
     func finishChoosingName(cancellation: SFTPCancellation, reserve: (String) -> Bool) throws -> String {
         try closeStagingFile()
-        return try SFTPCopyName.available(name, directory: false, cancellation: cancellation) { candidate in
+        return try SFTPCopyName.available(name, directory: false, converted: converted, cancellation: cancellation) { candidate in
             let path = directory.url.appendingPathComponent(candidate).path
             guard reserve(path) else { throw SFTPError.collision(SFTPPath.display(candidate)) }
             try publish(candidate)

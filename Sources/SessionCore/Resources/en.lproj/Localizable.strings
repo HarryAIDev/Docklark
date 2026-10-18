@@ -1155,3 +1155,10 @@
 "password_vault.paused" = "Migration paused. Saved progress is preserved.";
 "password_vault.progress" = "Processed %1$@ / %2$@; %3$@ pending cleanup";
 "password_vault.finished" = "Migration finished: %1$@ processed; %2$@ legacy passwords were missing. New and edited passwords will use the same vault.";
+
+// SFTP byte-preserving names
+"sftp.names.escaped_hint" = "The name contains undisplayable characters. Byte escapes are for display only.";
+"sftp.names.escaped_count" = " · Names with undisplayable characters: %@";
+"sftp.names.converted_count" = "Names converted for this Mac: %@. Double-click the task to view all saved paths.";
+"sftp.names.original" = "Original name: %@";
+"sftp.names.conversion_details" = "Converted Names";

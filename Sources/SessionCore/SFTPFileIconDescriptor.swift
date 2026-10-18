@@ -6,14 +6,15 @@ public enum SFTPFileIconDescriptor: Equatable, Sendable {
     case localFile(String), folder, symbolicLink, filenameExtension(String), executable, generic
 
     public init(entry: SFTPEntry, localDirectory: URL? = nil) {
-        guard (try? SFTPPath.validateName(entry.name)) != nil else { self = .generic; return }
+        guard (try? entry.rawName.validate()) != nil else { self = .generic; return }
         switch entry.attributes.kind {
         case .symbolicLink: self = .symbolicLink; return
         case .other: self = .generic; return
         case .file, .directory: break
         }
         if let directory = localDirectory, directory.isFileURL, directory.path.hasPrefix("/") {
-            self = .localFile(directory.appendingPathComponent(entry.name).path); return
+            guard let name = entry.rawName.utf8 else { self = .generic; return }
+            self = .localFile(directory.appendingPathComponent(name).path); return
         }
         if entry.attributes.kind == .directory { self = .folder; return }
         if let dot = entry.name.lastIndex(of: "."), dot != entry.name.startIndex {
