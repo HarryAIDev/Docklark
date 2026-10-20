@@ -61,7 +61,7 @@ final class WorkspaceViewPreferences {
 }
 
 @MainActor
-final class WorkspaceContextView: NSView {
+final class WorkspaceContextView: WorkspaceBackgroundSurface {
     var contextMenuProvider: (() -> NSMenu)?
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
 }

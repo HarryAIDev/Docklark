@@ -43,6 +43,7 @@ final class DocklarkTerminalView: TerminalView {
     var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
     var paletteIDOverride: String? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
     private(set) var appliedPalette: TerminalPalette?
+    private var workspaceBackgroundOpacity: CGFloat = 1
     var onAppearanceChanged: ((NSColor) -> Void)?
     var historySettings = TerminalHistorySettings.shared {
         didSet { oldValue.unregister(self); historySettings.register(self) }
@@ -71,7 +72,13 @@ final class DocklarkTerminalView: TerminalView {
         let previous = appliedPalette; appliedPalette = palette
         if let previous, TerminalPaletteAppearance.sameColors(previous, palette) { return }
         TerminalPaletteAppearance.apply(palette, to: self)
+        applyBackgroundOpacity(workspaceBackgroundOpacity)
         onAppearanceChanged?(nativeBackgroundColor)
+    }
+    func applyBackgroundOpacity(_ alpha: CGFloat) {
+        workspaceBackgroundOpacity = alpha
+        // Do not reinstall the palette: doing so would discard remote OSC colors.
+        if backgroundOpacity != alpha { backgroundOpacity = alpha }
     }
     func configureColors(id: String?, legacy: SessionCore.TerminalColorScheme?) {
         updatingColorOverride = true; paletteIDOverride = id; colorSchemeOverride = legacy; updatingColorOverride = false

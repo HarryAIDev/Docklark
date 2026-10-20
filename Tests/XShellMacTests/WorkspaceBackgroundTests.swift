@@ -1,0 +1,149 @@
+import AppKit
+import XCTest
+import SessionCore
+@testable import SwiftTerm
+@testable import XShellMac
+
+@MainActor
+final class WorkspaceBackgroundTests: XCTestCase {
+    private func defaults() -> UserDefaults {
+        let name = "Docklark.BackgroundTests.\(UUID())", value = UserDefaults(suiteName: name)!
+        addTeardownBlock { value.removePersistentDomain(forName: name) }
+        return value
+    }
+    private func workspace(_ settings: WindowOpacitySettings) -> SessionWindowController {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
+        let colors = TerminalColorSettings(defaults: defaults()); colors.configure(store: store)
+        let result = SessionWindowController(store: store, allowsConnections: false,
+            recents: RecentConnectionsStore(persists: false), colors: colors, opacity: settings)
+        result.showWindow(nil)
+        addTeardownBlock { @MainActor in
+            result.window?.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return result
+    }
+    private func open(_ workspace: SessionWindowController) throws -> SSHSession {
+        workspace.open(ConnectionProfile(name: "背景测试", host: "example.invalid", username: "offline"), startImmediately: false)
+        return try XCTUnwrap(workspace.selected)
+    }
+    private func settle(_ window: NSWindow?) async throws {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    func testBlurBackgroundSurfacesAndTitlebarKeepContentOpaqueAndLaidOut() async throws {
+        let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        settings.set(enabled: true, percent: 60, blurEnabled: true)
+        let workspace = workspace(settings), window = try XCTUnwrap(workspace.window)
+        let root = try XCTUnwrap(window.contentView as? WorkspaceBackgroundView)
+        let homePane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
+        XCTAssertEqual(homePane.terminalContainer.layer?.backgroundColor?.alpha, 0.6)
+        let session = try open(workspace)
+        try await settle(window)
+        XCTAssertFalse(root.effect.isHidden)
+        XCTAssertEqual(root.effect.blendingMode, .behindWindow)
+        XCTAssertEqual(root.effect.material, .underWindowBackground)
+        XCTAssertEqual(root.titlebarBackground.backgroundOpacity, 0.6)
+        XCTAssertGreaterThan(root.titlebarBackground.frame.height, 0)
+        XCTAssertEqual(window.alphaValue, 1); XCTAssertFalse(window.isOpaque)
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+        XCTAssertEqual(session.terminal.alphaValue, 1)
+        XCTAssertEqual(session.terminal.nativeForegroundColor.alphaComponent, 1)
+        XCTAssertEqual(session.terminal.caretColor.alphaComponent, 1)
+        XCTAssertEqual(session.terminal.selectedTextBackgroundColor.alphaComponent, 1)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 0.6)
+        XCTAssertEqual(session.view.layer?.backgroundColor?.alpha, 0)
+        XCTAssertEqual(homePane.terminalContainer.layer?.backgroundColor?.alpha, 0)
+        XCTAssertEqual(homePane.tabStrip.backgroundOpacity, 0.6)
+        XCTAssertEqual(workspace.commandController.view.backgroundOpacity, 0.6)
+        let toolbar = workspace.commandToolbarHost.convert(workspace.commandToolbarHost.bounds, to: root)
+        XCTAssertLessThanOrEqual(toolbar.maxY, window.contentLayoutRect.maxY + 0.5)
+        settings.set(enabled: true, percent: 60, blurEnabled: false)
+        XCTAssertTrue(root.effect.isHidden); XCTAssertEqual(session.terminal.backgroundOpacity, 0.6)
+        settings.set(enabled: true, percent: 100, blurEnabled: true)
+        XCTAssertTrue(root.effect.isHidden); XCTAssertEqual(session.terminal.backgroundOpacity, 1)
+        settings.restoreDefaults()
+        XCTAssertTrue(window.isOpaque); XCTAssertFalse(window.titlebarAppearsTransparent)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 1)
+    }
+
+    func testBackgroundChangesPreserveRemoteColorsBufferAndSelectionAcrossThemesAndReset() async throws {
+        let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        let workspace = workspace(settings), session = try open(workspace), terminal = session.terminal
+        terminal.feed(text: "background test\r\n\u{1b}]11;#234567\u{7}\u{1b}]4;1;#123456\u{7}")
+        try await settle(workspace.window)
+        terminal.selectAll()
+        let buffer = terminal.getBufferAsData(), selection = terminal.getSelection()
+        terminal.withTerminal { XCTAssertEqual($0.paletteColor(index: 1)?.red, 0x1212) }
+        for alpha in [0.2, 0.6, 0.95] {
+            settings.set(enabled: true, percent: Int(alpha * 100), blurEnabled: true)
+            XCTAssertEqual(terminal.getBufferAsData(), buffer)
+            XCTAssertEqual(terminal.getSelection(), selection)
+            XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0x234567)
+            terminal.withTerminal { XCTAssertEqual($0.paletteColor(index: 1)?.red, 0x1212) }
+        }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            workspace.window?.appearance = NSAppearance(named: appearance)
+            try await settle(workspace.window)
+            XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+            XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0x234567)
+        }
+        workspace.colorSettings.apply(.light)
+        XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0xFFFFFF)
+        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+        terminal.resetConnectionState()
+        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+        terminal.feed(text: "\u{1b}]11;#345678\u{7}")
+        try await settle(workspace.window)
+        XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0x345678)
+        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+    }
+
+    func testSplitAndMovedSessionsAdoptDestinationBackgroundSettings() async throws {
+        let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        settings.set(enabled: true, percent: 55, blurEnabled: true)
+        let source = workspace(settings), first = try open(source), second = try open(source)
+        XCTAssertTrue(SessionMoveCoordinator.shared.move(second.id, from: source, to: source,
+            pane: source.layout.activePane, edge: .right))
+        try await settle(source.window)
+        XCTAssertEqual(source.panes.count, 2)
+        for pane in source.panes.values {
+            XCTAssertEqual(pane.selected?.terminal.backgroundOpacity, 0.55)
+            XCTAssertEqual(pane.terminalContainer.layer?.backgroundColor?.alpha, 0)
+        }
+        let other = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        other.set(enabled: true, percent: 80)
+        let target = workspace(other)
+        XCTAssertTrue(SessionMoveCoordinator.shared.move(second.id, from: source, to: target, pane: target.layout.activePane))
+        XCTAssertTrue(target.session(second.id) === second)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 0.8)
+        settings.set(enabled: true, percent: 30)
+        XCTAssertEqual(first.terminal.backgroundOpacity, 0.3)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 0.8)
+    }
+
+    func testReduceTransparencyOverridesAllWindowsWithoutChangingPreferences() throws {
+        var reduce = false
+        let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { reduce })
+        settings.set(enabled: true, percent: 40, blurEnabled: true)
+        let one = workspace(settings), two = workspace(settings)
+        let first = try open(one), second = try open(two)
+        reduce = true; settings.accessibilityChanged()
+        for workspace in [one, two] {
+            XCTAssertEqual(workspace.window?.alphaValue, 1)
+            XCTAssertEqual(workspace.window?.isOpaque, true)
+            XCTAssertEqual((workspace.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden, true)
+        }
+        XCTAssertEqual(first.terminal.backgroundOpacity, 1)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 1)
+        XCTAssertTrue(settings.enabled); XCTAssertTrue(settings.blurEnabled); XCTAssertEqual(settings.percent, 40)
+        reduce = false; settings.accessibilityChanged()
+        XCTAssertEqual(first.terminal.backgroundOpacity, 0.4)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 0.4)
+        XCTAssertEqual((one.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden, false)
+    }
+}

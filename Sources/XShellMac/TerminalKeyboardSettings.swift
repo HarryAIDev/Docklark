@@ -29,7 +29,6 @@ extension DocklarkTerminalView {
         (keyboardDefaults.object(forKey: "Docklark.Keyboard." + key) as? Bool) ?? fallback
     }
     func extendKeyboardMenu(_ menu: NSMenu) {
-        menu.addItem(.separator())
         for (key, fallback) in [("leftOption", true), ("rightOption", true), ("backspaceBS", false)] {
             let item = ActionMenuItem(L10n.text("terminal_improvements." + key)) { [weak self] in
                 guard let self else { return }

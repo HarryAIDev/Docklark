@@ -266,24 +266,38 @@ final class TerminalAppearanceTests: XCTestCase {
         }
     }
     func testOpacityLiveClampingPersistenceAndOnlyWorkspaceWindows() throws {
-        let fixture = try fixture(), preferences = defaults(), settings = WindowOpacitySettings(defaults: preferences)
+        let fixture = try fixture(), preferences = defaults()
+        preferences.set(true, forKey: "Docklark.WindowTransparencyEnabled")
+        preferences.set(67, forKey: "Docklark.WindowOpacityPercent")
+        let settings = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
         let one = SessionWindowController(store: fixture.0, allowsConnections: false, colors: fixture.1, opacity: settings)
         defer { one.window?.close() }
         let panel = WindowOpacityController(settings: settings)
         defer { panel.window?.close() }
         XCTAssertEqual(one.window?.alphaValue, 1)
+        let first = try open(one)
+        XCTAssertEqual(first.terminal.backgroundOpacity, 0.67, accuracy: 0.001)
+        XCTAssertFalse(settings.blurEnabled)
         settings.set(enabled: true, percent: 67)
-        XCTAssertEqual(one.window!.alphaValue, 0.67, accuracy: 0.001)
+        XCTAssertEqual(one.window!.alphaValue, 1)
         XCTAssertEqual(panel.window?.alphaValue, 1)
         let two = SessionWindowController(store: fixture.0, allowsConnections: false, colors: fixture.1, opacity: settings)
         defer { two.window?.close() }
-        XCTAssertEqual(two.window!.alphaValue, 0.67, accuracy: 0.001)
+        let second = try open(two)
+        XCTAssertEqual(two.window!.alphaValue, 1)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 0.67, accuracy: 0.001)
         XCTAssertEqual(WindowOpacitySettings(defaults: preferences).percent, 67)
         XCTAssertTrue(WindowOpacitySettings(defaults: preferences).enabled)
         settings.set(enabled: false, percent: 67); XCTAssertEqual(one.window?.alphaValue, 1); XCTAssertEqual(two.window?.alphaValue, 1)
-        settings.set(enabled: true, percent: -10); XCTAssertEqual(one.window!.alphaValue, 0.2, accuracy: 0.001)
+        XCTAssertEqual(first.terminal.backgroundOpacity, 1)
+        settings.set(enabled: true, percent: -10); XCTAssertEqual(first.terminal.backgroundOpacity, 0.2, accuracy: 0.001)
         settings.set(enabled: true, percent: 200); XCTAssertEqual(settings.percent, 100)
+        settings.set(enabled: true, percent: 60, blurEnabled: true)
+        XCTAssertTrue(WindowOpacitySettings(defaults: preferences).blurEnabled)
+        XCTAssertEqual(panel.blur.state, .on)
         settings.restoreDefaults(); XCTAssertFalse(settings.enabled); XCTAssertEqual(two.window?.alphaValue, 1)
+        XCTAssertFalse(settings.blurEnabled); XCTAssertEqual(second.terminal.backgroundOpacity, 1)
+        XCTAssertFalse(panel.blur.isEnabled)
     }
     func testEditorsFitAndPalettePreviewChangesWithoutApplying() async throws {
         let fixture = try fixture(), manager = TerminalPaletteManagerController(settings: fixture.1)

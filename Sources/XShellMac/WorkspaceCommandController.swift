@@ -6,7 +6,7 @@ import SessionCore
 final class WorkspaceCommandController: NSObject {
     static let recipientsChanged = Notification.Name("Docklark.CommandRecipientsChanged")
     weak var workspace: SessionWindowController?
-    let view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 72))
+    let view = WorkspaceBackgroundSurface(frame: NSRect(x: 0, y: 0, width: 1280, height: 72))
     let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
     let scopePicker = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     let targetButton = WorkspaceHoverButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)

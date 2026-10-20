@@ -88,6 +88,20 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 }
 @MainActor
 final class HorizontalBar: NSScrollView {
+    var workspaceBackgroundOpacity: CGFloat? {
+        didSet { if workspaceBackgroundOpacity != oldValue { needsDisplay = true } }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        if let alpha = workspaceBackgroundOpacity {
+            NSColor.windowBackgroundColor.withAlphaComponent(alpha).setFill()
+            bounds.fill()
+        }
+        super.draw(dirtyRect)
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
     let row: NSStackView
     var onViewportChanged: (() -> Void)?
     var contextMenuProvider: (() -> NSMenu)?

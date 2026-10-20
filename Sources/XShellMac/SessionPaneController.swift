@@ -19,7 +19,7 @@ final class SessionPaneController: NSViewController {
     let id: UUID
     weak var workspace: SessionWindowController?
     let tabBar = HorizontalBar(height: 30, overlayScrolling: true, row: SessionTabRow())
-    let tabStrip = NSView()
+    let tabStrip = WorkspaceBackgroundSurface()
     let scrollLeftButton = TabNavigationButton(frame: .zero)
     let scrollRightButton = TabNavigationButton(frame: .zero)
     let tabListButton = TabNavigationButton(frame: .zero)
@@ -31,7 +31,7 @@ final class SessionPaneController: NSViewController {
     let terminalContainer = TerminalBackgroundView(frame: .zero)
     let accentStrip = NSView()
     let monitorBar = ResourceMonitorBar()
-    private let monitorHost = NSView()
+    private let monitorHost = WorkspaceBackgroundSurface()
     private(set) var monitorOverflow: HorizontalOverflowView!
     private var terminalMinimumHeight: NSLayoutConstraint!
     let resourceMonitor = ResourceMonitor()
@@ -230,10 +230,18 @@ final class SessionPaneController: NSViewController {
         statusAccessory.updateCount(workspace?.layout.tabs.count ?? 0, unread: workspace?.unreadCount ?? 0)
     }
     func refreshTraffic() { statusAccessory.updateTraffic(selected?.activity.traffic ?? .init()) }
+    func applyBackgroundOpacity(_ alpha: CGFloat) {
+        tabStrip.backgroundOpacity = alpha
+        monitorHost.backgroundOpacity = alpha
+        terminalContainer.backgroundOpacity = alpha
+        // The terminal renders its own default background, including OSC changes.
+        // Only the home/empty pane needs a container background.
+        terminalContainer.showsBackground = selected == nil
+    }
     func refreshStatus() {
         refreshMonitoring()
         updateAccent()
-        terminalContainer.terminalColor = selected?.terminal.nativeBackgroundColor
+        terminalContainer.showsBackground = selected == nil
         let session = selected
         let size = session?.terminal.terminalDimensions
         var status = session?.statusText ?? L10n.text("common.not_connected")

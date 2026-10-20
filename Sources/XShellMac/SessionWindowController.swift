@@ -51,9 +51,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
+        window.styleMask.insert(.fullSizeContentView)
         window.title = L10n.text("session_window_controller.docklark_ssh_workspace")
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
-        contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+        contentController.view = WorkspaceBackgroundView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
         window.contentViewController = contentController
         buildInterface()
         if showsStartPage { insertHome() }
@@ -61,6 +62,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         window.initialFirstResponder = selectedTabID.flatMap { storage[$0]?.home?.addressField }
         SessionMoveCoordinator.shared.register(self)
         opacitySettings.register(window)
+        NotificationCenter.default.addObserver(self, selector: #selector(backgroundSettingsChanged),
+            name: WindowOpacitySettings.changed, object: opacitySettings)
+        applyBackgroundSettings()
         NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged(_:)), name: CatalogStore.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(viewPreferencesChanged(_:)), name: WorkspaceViewPreferences.changed, object: viewPreferences)
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didUnhideNotification] {
@@ -171,7 +175,17 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         for child in [favoriteBar, toolbar, layoutContainer, composer] {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        pin(stack, to: content)
+        content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
+        // Extend only the backdrop under the titlebar, never the interactive content.
+        // A view's safe-area guide survives titlebar/fullscreen transitions.
+        // NSWindow can replace its contentLayoutGuide when its style changes.
+        let guide = content.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: guide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+        ])
     }
     func installCommandToolbar(menus: WorkspaceMenuController) {
         guard commandToolbar == nil else { return }
@@ -266,7 +280,21 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if focusTerminal { focusSelected() }
         if changed { searchController?.workspaceChanged() }
     }
-    private func refreshAll() { panes.values.forEach { $0.refresh() }; refreshStatus(); markVisibleSessionsRead() }
+    private func refreshAll() {
+        panes.values.forEach { $0.refresh() }
+        applyBackgroundSettings()
+        refreshStatus(); markVisibleSessionsRead()
+    }
+    @objc private func backgroundSettingsChanged() { applyBackgroundSettings() }
+    func applyBackgroundSettings() {
+        let alpha = opacitySettings.backgroundOpacity
+        (contentController.view as? WorkspaceBackgroundView)?.apply(opacitySettings)
+        favoriteBar.workspaceBackgroundOpacity = alpha
+        commandToolbarHost.backgroundOpacity = alpha
+        commandController.view.backgroundOpacity = alpha
+        for session in sessions { session.terminal.applyBackgroundOpacity(alpha) }
+        for pane in panes.values { pane.applyBackgroundOpacity(alpha) }
+    }
     private func refreshStatus() {
         updateMinimumSize()
         panes.values.forEach { $0.refreshStatus() }
@@ -412,7 +440,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             (viewPreferences.isVisible(.toolbar) ? 34.0 : 0) + commandController.preferredHeight
         let minimums = paneMinimums
         let minimum = layout.root.minimumSize(paneMinimums: minimums)
-        let size = NSSize(width: ceil(minimum.width), height: ceil(minimum.height + chrome))
+        let insets = window?.contentView?.safeAreaInsets ?? NSEdgeInsets()
+        let size = NSSize(width: ceil(minimum.width + insets.left + insets.right),
+                          height: ceil(minimum.height + chrome + insets.top + insets.bottom))
         if let window, window.contentMinSize != size {
             window.contentMinSize = size
             if let current = window.contentView?.bounds.size, current.width < size.width || current.height < size.height {

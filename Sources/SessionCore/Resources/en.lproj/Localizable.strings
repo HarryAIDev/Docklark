@@ -188,7 +188,7 @@
 "common.type" = "Type";
 "common.username" = "Username";
 "common.window_hidden_monitoring_paused" = "Window Hidden · Monitoring Paused";
-"common.window_opacity" = "Window Opacity…";
+"common.window_opacity" = "Window Background…";
 "common.workspace_windows" = "Workspace Windows";
 "common.yellow" = "Yellow";
 "connection_editor_controller.add" = "Add…";
@@ -666,9 +666,7 @@
 "ssh_session.upload_to" = "Upload to “%1$@”?";
 "ssh_session.waiting_for_ssh_authentication" = "Waiting for SSH authentication";
 "terminal_color_settings.manage_color_schemes" = "Manage Color Schemes…";
-"terminal_key_routing.follow_remote_application_mode" = "Follow Remote Application Mode";
 "terminal_key_routing.keypad_mode" = "Keypad Mode";
-"terminal_key_routing.numeric_recommended" = "Numeric (Recommended)";
 "terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values" = "Color schemes must contain 16 ANSI colors with values from #000000 to #FFFFFF.";
 "terminal_palette.invalid_color_scheme_name_or_id" = "Invalid color scheme name or ID.";
 "terminal_palette_manager_controller.ansi_16_colors_normal_bright" = "ANSI 16 Colors · Normal / Bright";
@@ -775,10 +773,11 @@
 "transfer_window_controller.waiting_for_file_information" = "Waiting for file information…";
 "transfer_window_controller.zmodem_file_transfer" = "ZMODEM File Transfer";
 "transfer_window_controller.zmodem_files" = "ZMODEM %1$@";
-"window_opacity_settings.applies_to_all_workspace_windows_terminal_text_and_controls" = "Applies to all workspace windows. Terminal text and controls also become transparent.";
-"window_opacity_settings.enable_window_transparency" = "Enable window transparency";
-"window_opacity_settings.opacity" = "Opacity";
-"window_opacity_settings.window_opacity" = "Window Opacity";
+"window_opacity_settings.background_help" = "Applies to all workspace backgrounds. Text and controls stay opaque. Uses solid backgrounds when Reduce Transparency is enabled in macOS.";
+"window_opacity_settings.enable_window_transparency" = "Enable background transparency";
+"window_opacity_settings.enable_blur" = "Enable frosted glass";
+"window_opacity_settings.opacity" = "Background opacity";
+"window_opacity_settings.window_opacity" = "Window Background";
 "workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery" = "A session reconnected, closed, became busy, or the delivery scope changed before sending. Select your targets again.";
 "workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is" = "A target is authenticating, cannot accept input, or is transferring files.";
 "workspace_command_controller.add_quick_commands_in_manage_commands" = "Add quick commands in Manage Commands";

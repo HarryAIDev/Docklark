@@ -58,7 +58,7 @@ final class OnboardingStateStore {
         let keys = Set((defaults.persistentDomain(forName: domainName) ?? [:]).keys)
         let known: Set<String> = [AppLanguage.preferenceKey, "Docklark.Appearance", "Docklark.TerminalPaletteID",
             "Docklark.TerminalColorScheme", "Docklark.RecentConnections", "Docklark.WindowTransparencyEnabled",
-            "Docklark.WindowOpacityPercent", "Docklark.Search.MatchColor", "Docklark.Search.CurrentColor",
+            "Docklark.WindowOpacityPercent", "Docklark.WindowBlurEnabled", "Docklark.Search.MatchColor", "Docklark.Search.CurrentColor",
             "Docklark.Transfer.AutoClose", "Docklark.SFTP.MaxConcurrentFiles", "Docklark.Keyboard.KeypadMode",
             "Docklark.RuntimeLog.Verbosity", "Docklark.ResourceMonitor.IntervalSeconds", "Docklark.ResourceMonitor.Enabled"]
         let existing = !keys.isDisjoint(with: known) || keys.contains { $0.hasPrefix("Docklark.Row.") || $0.hasPrefix("Docklark.TabDisplay.") }

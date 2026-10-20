@@ -188,7 +188,7 @@
 "common.type" = "类型";
 "common.username" = "用户名";
 "common.window_hidden_monitoring_paused" = "窗口不可见 · 暂停采集";
-"common.window_opacity" = "窗口透明度…";
+"common.window_opacity" = "窗口背景…";
 "common.workspace_windows" = "工作窗口";
 "common.yellow" = "黄色";
 "connection_editor_controller.add" = "添加…";
@@ -666,9 +666,7 @@
 "ssh_session.upload_to" = "上传到“%1$@”？";
 "ssh_session.waiting_for_ssh_authentication" = "等待 SSH 认证完成";
 "terminal_color_settings.manage_color_schemes" = "管理配色方案…";
-"terminal_key_routing.follow_remote_application_mode" = "跟随远端应用模式";
 "terminal_key_routing.keypad_mode" = "小键盘模式";
-"terminal_key_routing.numeric_recommended" = "数字优先（推荐）";
 "terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values" = "配色方案必须包含 16 个 ANSI 颜色，颜色范围为 #000000～#FFFFFF。";
 "terminal_palette.invalid_color_scheme_name_or_id" = "配色方案名称或 ID 无效。";
 "terminal_palette_manager_controller.ansi_16_colors_normal_bright" = "ANSI 16 色 · 普通色 / 亮色";
@@ -775,10 +773,11 @@
 "transfer_window_controller.waiting_for_file_information" = "等待文件信息…";
 "transfer_window_controller.zmodem_file_transfer" = "ZMODEM 文件传输";
 "transfer_window_controller.zmodem_files" = "ZMODEM %1$@文件";
-"window_opacity_settings.applies_to_all_workspace_windows_terminal_text_and_controls" = "应用于所有工作台窗口，终端文字和控件也会一起变淡。";
-"window_opacity_settings.enable_window_transparency" = "启用窗口透明";
-"window_opacity_settings.opacity" = "不透明度";
-"window_opacity_settings.window_opacity" = "窗口透明度";
+"window_opacity_settings.background_help" = "应用于所有工作台窗口，仅背景透明，文字和控件保持清晰。系统开启“减少透明度”时使用不透明背景。";
+"window_opacity_settings.enable_window_transparency" = "启用背景透明";
+"window_opacity_settings.enable_blur" = "启用毛玻璃";
+"window_opacity_settings.opacity" = "背景不透明度";
+"window_opacity_settings.window_opacity" = "窗口背景";
 "workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery" = "发送前有会话重连、关闭、忙碌或发送范围变化。请重新选择目标。";
 "workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is" = "有目标尚在认证、无法输入或正在传输。";
 "workspace_command_controller.add_quick_commands_in_manage_commands" = "在“管理命令”中添加快捷命令";

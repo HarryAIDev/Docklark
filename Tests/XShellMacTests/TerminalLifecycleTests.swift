@@ -210,6 +210,35 @@ final class TerminalLifecycleTests: XCTestCase {
             f.session.close(); try await f.wait { f.session.state == .closed }
         }
     }
+    func testNumericKeypadTypesDigitsInRealZshAndVimWithLegacyPreference() async throws {
+        let f = try fixture()
+        let name = "Docklark.KeypadPTY.\(UUID())", defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("application", forKey: "Docklark.Keyboard.KeypadMode")
+        f.session.terminal.keyboardDefaults = defaults
+        try await f.local()
+        func digits() {
+            for (text, code) in [("0", UInt16(82)), ("1",83), ("2",84), ("3",85), ("4",86),
+                                 ("5",87), ("6",88), ("7",89), ("8",91), ("9",92)] {
+                f.key(text, code: code, flags: .numericPad)
+            }
+        }
+        let shellFile = f.directory.appendingPathComponent("keypad-shell.txt")
+        // Force the exact remote mode that previously exposed ESC O p...y.
+        f.type("printf '\\033='; printf 'KEYPAD_READY\\n'\r")
+        try await f.wait { f.session.terminal.withTerminal { $0.applicationKeypad } }
+        try await Task.sleep(for: .milliseconds(120))
+        f.type("printf '%s\\n' '"); digits()
+        f.type("' > \(SessionBridge.shellQuote(shellFile.path))")
+        f.key("\u{03}", code: 76, flags: .numericPad)
+        try await f.wait { (try? String(contentsOf: shellFile, encoding: .utf8)) == "0123456789\n" }
+        let file = f.directory.appendingPathComponent("keypad-vim.txt")
+        f.type("vim -Nu NONE -n -i NONE -N \(SessionBridge.shellQuote(file.path))\r")
+        try await f.wait { f.session.terminal.withTerminal { $0.applicationCursor } }
+        try await Task.sleep(for: .milliseconds(120))
+        f.type("i"); digits(); f.type("\u{1b}:wq\r")
+        try await f.wait { (try? String(contentsOf: file, encoding: .utf8)) == "0123456789\n" }
+    }
     func testAcceleratedArrowsEditLongLinesInRealZshAndVim() async throws {
         let f = try fixture(); try await f.local()
         func hold(_ scalar: Int, code: UInt16, repeats: [TimeInterval]) {

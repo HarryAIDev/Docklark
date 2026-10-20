@@ -126,23 +126,41 @@ final class TransferKeyboardRegressionTests: XCTestCase {
             XCTAssertEqual(sink.bytes, Array(expected.utf8))
         }
     }
-    func testNumericKeypadDigitsOperatorsEnterAndApplicationOptOut() async throws {
+    func testNumericKeypadIgnoresLegacyApplicationPreferenceAndRemoteMode() async throws {
         let (terminal, sink, window) = setupTerminal(); defer { window.close() }
-        terminal.feed(text: "\u{1b}[?1h\u{1b}="); try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(terminal.keypadMode, .numeric)
+        terminal.keyboardDefaults.set("application", forKey: "Docklark.Keyboard.KeypadMode")
         let cases: [(String, UInt16)] = [("0",82),("1",83),("2",84),("3",85),("4",86),("5",87),
-            ("6",88),("7",89),("8",91),("9",92),(".",65),("+",69),("-",78),("*",67),("/",75),("=",81),("\u{03}",76)]
-        for (text, code) in cases {
-            XCTAssertTrue(window.routeShortcut(key(text, code: code, flags: .numericPad), isKeyWindow: true))
+            ("6",88),("7",89),("8",91),("9",92),(".",65),(",",65),("+",69),("-",78),("*",67),("/",75),("=",81),("\u{03}",76),("\r",76)]
+        for mode in ["\u{1b}[?1h\u{1b}=", "\u{1b}[?1l\u{1b}>", "\u{1b}[?66h"] {
+            terminal.feed(text: mode); try await Task.sleep(for: .milliseconds(80))
+            sink.bytes = []
+            for (text, code) in cases {
+                XCTAssertTrue(window.routeShortcut(key(text, code: code, flags: .numericPad), isKeyWindow: true))
+                _ = window.routeKeyRelease(key(text, code: code, flags: .numericPad, type: .keyUp), isKeyWindow: true)
+            }
+            XCTAssertEqual(String(decoding: sink.bytes, as: UTF8.self), "0123456789.,+-*/=\r\r")
         }
-        XCTAssertEqual(String(decoding: sink.bytes, as: UTF8.self), "0123456789.+-*/=\r")
-        terminal.keypadMode = .application; sink.bytes = []
-        let event = key("1", code: 83, flags: .numericPad)
-        XCTAssertFalse(window.routeShortcut(event, isKeyWindow: true)); terminal.keyDown(with: event)
-        XCTAssertEqual(sink.bytes, Array("\u{1b}Oq".utf8))
-        XCTAssertEqual(terminal.makeKeyboardMenu().submenu?.items.first(where: { ($0.representedObject as? String) == DocklarkKeypadMode.application.rawValue })?.state, .on)
+        sink.bytes = []
+        let repeated = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .numericPad,
+            timestamp: 1, windowNumber: window.windowNumber, context: nil, characters: "1",
+            charactersIgnoringModifiers: "1", isARepeat: true, keyCode: 83)!
+        XCTAssertTrue(window.routeShortcut(repeated, isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("1".utf8))
+        XCTAssertFalse(terminal.makeKeyboardMenu().submenu!.items.contains { ($0.representedObject as? String) == "application" })
         let second = DocklarkTerminalView(frame: .zero); second.keyboardDefaults = terminal.keyboardDefaults
-        XCTAssertEqual(second.keypadMode, .application)
+        second.terminalDelegate = sink; second.feed(text: "\u{1b}=")
+        try await Task.sleep(for: .milliseconds(80))
+        sink.bytes = []
+        XCTAssertTrue(second.routePhysicalTerminalKey(key("1", code: 83, flags: .numericPad)))
+        XCTAssertEqual(sink.bytes, Array("1".utf8))
+    }
+    func testNumericKeypadStillHonorsExplicitKeyMappings() {
+        let (terminal, sink, window) = setupTerminal(); defer { window.close() }
+        terminal.canPaste = { true }
+        terminal.keyboardDefaults.set(#"[{"keyCode":83,"modifiers":[],"text":"mapped"}]"#, forKey: "Docklark.Keyboard.Mappings")
+        XCTAssertTrue(window.routeShortcut(key("1", code: 83, flags: .numericPad), isKeyWindow: true))
+        XCTAssertTrue(window.routeKeyRelease(key("1", code: 83, type: .keyUp), isKeyWindow: true))
+        XCTAssertEqual(sink.bytes, Array("mapped".utf8))
     }
     func testKeypadPolicyDoesNotStealIMEHostShortcutsOrOtherControls() {
         let (terminal, sink, window) = setupTerminal(); defer { window.close() }
@@ -164,11 +182,15 @@ final class TransferKeyboardRegressionTests: XCTestCase {
     func testEnhancedProtocolKeepsKeypadIdentityAndMatchesNormalizedReleases() async throws {
         let (terminal, sink, window) = setupTerminal(); defer { window.close() }
         let (reference, referenceSink, referenceWindow) = setupTerminal(); defer { referenceWindow.close() }
-        for view in [terminal, reference] { view.feed(text: "\u{1b}[>3u") }
+        terminal.keyboardDefaults.set("application", forKey: "Docklark.Keyboard.KeypadMode")
+        for view in [terminal, reference] { view.feed(text: "\u{1b}=\u{1b}[>3u") }
         try await Task.sleep(for: .milliseconds(80))
         let number = key("1", code: 83, flags: .numericPad)
         XCTAssertFalse(window.routeShortcut(number, isKeyWindow: true)); terminal.keyDown(with: number)
         reference.keyDown(with: number); XCTAssertEqual(sink.bytes, referenceSink.bytes)
+        let release = key("1", code: 83, flags: .numericPad, type: .keyUp)
+        if !window.routeKeyRelease(release, isKeyWindow: true) { terminal.keyUp(with: release) }
+        reference.keyUp(with: release); XCTAssertEqual(sink.bytes, referenceSink.bytes)
         sink.bytes = []; referenceSink.bytes = []
         let press = function(NSHomeFunctionKey, code: 123)
         XCTAssertTrue(window.routeShortcut(press, isKeyWindow: true))

@@ -1276,8 +1276,15 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         }
         set {
             let clamped = max (0.0, min (1.0, newValue))
-            nativeBackgroundColor = _nativeBg.withAlphaComponent (clamped)
-            colorsChanged ()
+            guard _nativeBg.cgColor.alpha != clamped else { return }
+            withTerminal { _ in
+                // Alpha belongs to the host renderer, not the RGB terminal model.
+                // Writing terminal.backgroundColor would rebuild the base16Lab
+                // palette and discard colors installed by remote OSC 4 commands.
+                _nativeBg = _nativeBg.withAlphaComponent (clamped)
+                refreshCachedViewState()
+                colorsChangedLocked()
+            }
         }
     }
 

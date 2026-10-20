@@ -72,12 +72,15 @@ final class AppearanceSettings: NSObject {
 @MainActor
 final class TerminalBackgroundView: NSView {
     var terminalColor: NSColor? { didSet { updateColor() } }
+    var backgroundOpacity: CGFloat = 1 { didSet { if backgroundOpacity != oldValue { updateColor() } } }
+    var showsBackground = true { didSet { if showsBackground != oldValue { updateColor() } } }
     override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; updateColor() }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColor() }
     private func updateColor() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        layer?.backgroundColor = (terminalColor ?? NSColor(calibratedWhite: dark ? 0.12 : 0.94, alpha: 1)).cgColor
+        let color = terminalColor ?? NSColor(calibratedWhite: dark ? 0.12 : 0.94, alpha: 1)
+        layer?.backgroundColor = showsBackground ? color.withAlphaComponent(backgroundOpacity).cgColor : NSColor.clear.cgColor
     }
 }
 

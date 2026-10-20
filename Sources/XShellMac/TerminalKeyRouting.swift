@@ -2,28 +2,12 @@ import SessionCore
 import AppKit
 import SwiftTerm
 
-/// A host compatibility policy, separate from the remote application's cursor mode.
-enum DocklarkKeypadMode: String { case numeric, application }
-
 extension DocklarkTerminalView {
-    var keypadMode: DocklarkKeypadMode {
-        get { DocklarkKeypadMode(rawValue: keyboardDefaults.string(forKey: "Docklark.Keyboard.KeypadMode") ?? "") ?? .numeric }
-        set { keyboardDefaults.set(newValue.rawValue, forKey: "Docklark.Keyboard.KeypadMode") }
-    }
     func makeKeyboardMenu() -> NSMenuItem {
         let item = NSMenuItem(title: L10n.text("workspace_menu_definition.terminal_keyboard"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: item.title); menu.autoenablesItems = false
-        for (title, mode) in [(L10n.text("terminal_key_routing.numeric_recommended"), DocklarkKeypadMode.numeric), (L10n.text("terminal_key_routing.follow_remote_application_mode"), .application)] {
-            let entry = menu.addItem(withTitle: title, action: #selector(changeKeypadMode(_:)), keyEquivalent: "")
-            entry.target = self; entry.representedObject = mode.rawValue
-            entry.state = keypadMode == mode ? .on : .off
-        }
         extendKeyboardMenu(menu)
         item.submenu = menu; return item
-    }
-    @objc private func changeKeypadMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let mode = DocklarkKeypadMode(rawValue: raw) else { return }
-        keypadMode = mode
     }
     /// Intercept only events delivered to the focused terminal by DocklarkWindow.
     /// No global hook, Vim-specific text substitution, or changes to remote TERM/vimrc.
@@ -44,7 +28,9 @@ extension DocklarkTerminalView {
             keyDown(with: normalized)
             return true
         }
-        guard keypadMode == .numeric, keyboardEnhancementFlags.isEmpty,
+        // Ignore the legacy KeypadMode preference. Plain keypad input is always
+        // numeric; DECKPAM must not turn it into ESC O p...y in shells or Vim.
+        guard keyboardEnhancementFlags.isEmpty,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let allowed = Self.keypadCharacters[event.keyCode],
               let text = event.characters, text.count == 1, allowed.contains(text) else { return false }

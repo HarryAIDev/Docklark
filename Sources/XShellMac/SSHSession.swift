@@ -165,10 +165,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         terminal.colorSettings = colors
         terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
         tabAppearance.connectionColor = profile.tabColorRGB
-        view.wantsLayer = true; view.layer?.backgroundColor = terminal.nativeBackgroundColor.cgColor
-        terminal.onAppearanceChanged = { [weak self] color in
-            self?.view.layer?.backgroundColor = color.cgColor; self?.onChanged?()
-        }
+        view.wantsLayer = true; view.layer?.backgroundColor = NSColor.clear.cgColor
+        terminal.onAppearanceChanged = { [weak self] _ in self?.onChanged?() }
         terminal.terminalDelegate = self
         terminal.onHistoryChanged = { [weak self] in self?.onOutputChanged?() }
         terminal.notifyUpdateChanges = true
