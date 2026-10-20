@@ -416,6 +416,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         closeAfterExit = true; stopSession(); return false
     }
     func windowWillClose(_ notification: Notification) {
+        (window?.contentView as? WorkspaceBackgroundView)?.stopBackdropBlur()
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }
         commandToolbar?.stop(); isClosed = true; commandController.stop(); stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()

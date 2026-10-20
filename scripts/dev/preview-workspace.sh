@@ -2,8 +2,8 @@
 # Build an isolated Debug app for native pointer/keyboard acceptance.
 # --live permits real connections using a separate validation catalog and app identity.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--live" ) ]]; then
-    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--live]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--glass" && "$1" != "--live" ) ]]; then
+    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--glass|--live]\n' "$0" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -14,6 +14,7 @@ app="$root/build/preview.noindex/Docklark Preview.app"
 if [[ "${1:-}" == "--live" ]]; then app="$root/build/preview.noindex/Docklark.app"; fi
 if [[ "${1:-}" == "--onboarding" ]]; then app="$root/build/preview.noindex/Docklark Onboarding Preview.app"; fi
 if [[ "${1:-}" == "--activity" ]]; then app="$root/build/preview.noindex/Docklark Activity Preview.app"; fi
+if [[ "${1:-}" == "--glass" ]]; then app="$root/build/preview.noindex/Docklark Glass Preview.app"; fi
 # Remove only the obsolete resource layout left by earlier development previews.
 if [[ -d "$app/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/XShellMac_SessionCore.bundle"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -36,6 +37,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>DocklarkOfflinePreview</key><true/>
 </dict></plist>
 PLIST
+if [[ "${1:-}" == "--glass" ]]; then
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.glass-preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Glass Preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkGlassPreview bool true' "$app/Contents/Info.plist"
+fi
 if [[ "${1:-}" == "--sftp" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :DocklarkSFTPPreview bool true' "$app/Contents/Info.plist"
 fi

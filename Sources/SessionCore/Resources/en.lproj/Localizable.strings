@@ -773,7 +773,8 @@
 "transfer_window_controller.waiting_for_file_information" = "Waiting for file information…";
 "transfer_window_controller.zmodem_file_transfer" = "ZMODEM File Transfer";
 "transfer_window_controller.zmodem_files" = "ZMODEM %1$@";
-"window_opacity_settings.background_help" = "Lower background opacity reveals more of the backdrop. Glass strength 0 turns off blur. Text and controls stay opaque; macOS Reduce Transparency uses solid backgrounds.";
+"window_opacity_settings.background_help" = "Background opacity controls the tint. Higher glass strength blurs background text and detail more; 0 turns blur off. Foreground text stays sharp. macOS Reduce Transparency uses solid backgrounds.";
+"window_opacity_settings.fixed_blur_help" = "This system uses fixed-strength native glass and cannot adjust the blur radius. Background opacity remains adjustable. macOS Reduce Transparency uses solid backgrounds.";
 "window_opacity_settings.blur_strength" = "Glass strength";
 "window_opacity_settings.enable_window_transparency" = "Enable background transparency";
 "window_opacity_settings.enable_blur" = "Enable frosted glass";

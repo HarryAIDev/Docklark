@@ -17,14 +17,15 @@ final class WindowOpacitySettings: NSObject {
     var backgroundOpacity: CGFloat {
         guard transparencyAllowed else { return 1 }
         let value = CGFloat(percent) / 100
-        // The native glass already supplies a tint. A linear second tint hides
-        // almost all of its backdrop at ordinary slider values (50–80%).
+        // Keep useful backdrop color at ordinary glass slider values (50–80%).
+        // This controls tint only; blur radius is independent of opacity.
         return blurEnabled ? value * value * value : value
     }
-    var blurAlpha: CGFloat {
-        transparencyAllowed && blurEnabled && percent < 100 ? CGFloat(blurPercent) / 100 : 0
+    var blurRadius: Int {
+        guard transparencyAllowed, blurEnabled, percent < 100, blurPercent > 0 else { return 0 }
+        return max(1, Int((Double(blurPercent) * Double(WindowBackdropBlur.maximumRadius) / 100).rounded()))
     }
-    var effectiveBlur: Bool { blurAlpha > 0 }
+    var effectiveBlur: Bool { blurRadius > 0 }
     init(defaults: UserDefaults = .standard,
          reduceTransparency: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }) {
         self.defaults = defaults
@@ -43,8 +44,14 @@ final class WindowOpacitySettings: NSObject {
     private func apply(to window: NSWindow) {
         window.alphaValue = 1
         window.isOpaque = !transparencyAllowed
-        window.backgroundColor = transparencyAllowed ? .clear : .windowBackgroundColor
+        // A tiny backing fill keeps WindowServer corner/shadow compositing stable
+        // while leaving the visible tint entirely to the workspace surfaces.
+        window.backgroundColor = transparencyAllowed
+            ? (effectiveBlur ? NSColor(calibratedWhite: 0, alpha: 0.001) : .clear)
+            : .windowBackgroundColor
         window.titlebarAppearsTransparent = transparencyAllowed
+        // Changing the window's backing can reset compositor properties.
+        (window.contentView as? WorkspaceBackgroundView)?.apply(self, forceBackdropRefresh: true)
     }
     func register(_ window: NSWindow) { windows.add(window); apply(to: window) }
     func unregister(_ window: NSWindow) { windows.remove(window) }
@@ -99,7 +106,9 @@ final class WindowOpacityController: NSWindowController {
         for value in [percent, blurPercent] { value.widthAnchor.constraint(equalToConstant: 42).isActive = true }
         let row = NSStackView(views: [opacityTitle, slider, percent]); row.spacing = 10
         let blurRow = NSStackView(views: [blurTitle, blurSlider, blurPercent]); blurRow.spacing = 10
-        let note = label(L10n.text("window_opacity_settings.background_help"), small: true)
+        let help = L10n.text(WindowBackdropBlur.isAvailable
+            ? "window_opacity_settings.background_help" : "window_opacity_settings.fixed_blur_help")
+        let note = label(help, small: true)
         note.maximumNumberOfLines = 0; note.lineBreakMode = .byWordWrapping
         note.widthAnchor.constraint(equalToConstant: 524).isActive = true
         let restore = ActionButton(L10n.text("common.restore_defaults")) { [weak settings] in settings?.restoreDefaults() }
@@ -114,7 +123,8 @@ final class WindowOpacityController: NSWindowController {
         blur.state = settings.blurEnabled ? .on : .off; blur.isEnabled = settings.enabled
         slider.integerValue = settings.percent; slider.isEnabled = settings.enabled
         percent.stringValue = "\(settings.percent)%"
-        blurSlider.integerValue = settings.blurPercent; blurSlider.isEnabled = settings.enabled && settings.blurEnabled
+        blurSlider.integerValue = settings.blurPercent
+        blurSlider.isEnabled = settings.enabled && settings.blurEnabled && WindowBackdropBlur.isAvailable
         blurPercent.stringValue = "\(settings.blurPercent)%"
     }
     @objc private func update() {

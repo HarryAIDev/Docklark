@@ -44,9 +44,11 @@ final class WorkspaceBackgroundTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(homePane.terminalContainer.layer?.backgroundColor?.alpha), 0.216, accuracy: 0.001)
         let session = try open(workspace)
         try await settle(window)
-        XCTAssertFalse(root.effect.isHidden)
+        XCTAssertTrue(root.usesWindowServerBlur || !root.effect.isHidden)
+        XCTAssertEqual(root.requestedBlurRadius, 120)
         XCTAssertEqual(root.effect.blendingMode, .behindWindow)
-        XCTAssertEqual(root.effect.material, .hudWindow)
+        XCTAssertEqual(root.effect.material, .underWindowBackground)
+        XCTAssertEqual(root.effect.alphaValue, 1)
         XCTAssertEqual(root.titlebarBackground.backgroundOpacity, 0.216, accuracy: 0.001)
         XCTAssertGreaterThan(root.titlebarBackground.frame.height, 0)
         XCTAssertEqual(window.alphaValue, 1); XCTAssertFalse(window.isOpaque)
@@ -144,7 +146,8 @@ final class WorkspaceBackgroundTests: XCTestCase {
         reduce = false; settings.accessibilityChanged()
         XCTAssertEqual(first.terminal.backgroundOpacity, 0.064, accuracy: 0.001)
         XCTAssertEqual(second.terminal.backgroundOpacity, 0.064, accuracy: 0.001)
-        XCTAssertEqual((one.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden, false)
+        let root = try XCTUnwrap(one.window?.contentView as? WorkspaceBackgroundView)
+        XCTAssertTrue(root.usesWindowServerBlur || !root.effect.isHidden)
     }
 
     func testGlassRevealsMoreBackdropThroughoutTheSliderRange() {
@@ -181,8 +184,9 @@ final class WorkspaceBackgroundTests: XCTestCase {
         let two = workspace(settings)
         for window in [one.window, two.window] {
             let root = try XCTUnwrap(window?.contentView as? WorkspaceBackgroundView)
-            XCTAssertEqual(root.effect.alphaValue, 0.35, accuracy: 0.001)
-            XCTAssertFalse(root.effect.isHidden)
+            XCTAssertEqual(root.effect.alphaValue, 1)
+            XCTAssertEqual(root.requestedBlurRadius, 42)
+            XCTAssertTrue(root.usesWindowServerBlur || !root.effect.isHidden)
             XCTAssertEqual(window?.alphaValue, 1)
         }
         // Strength changes must not darken the text or change the separate tint.
@@ -192,6 +196,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
         XCTAssertEqual(settings.blurPercent, 0)
         XCTAssertEqual(session.terminal.backgroundOpacity, 0.216, accuracy: 0.001)
         XCTAssertTrue((one.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden == true)
+        XCTAssertEqual((one.window?.contentView as? WorkspaceBackgroundView)?.requestedBlurRadius, 0)
         settings.set(enabled: true, percent: 0, blurPercent: 200)
         XCTAssertEqual(settings.blurPercent, 100); XCTAssertEqual(session.terminal.backgroundOpacity, 0)
         XCTAssertEqual((two.window?.contentView as? WorkspaceBackgroundView)?.effect.alphaValue, 1)

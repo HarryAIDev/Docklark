@@ -44,6 +44,7 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private var managers: [CatalogManagerController] = []
     private weak var activityTarget: SSHSession?
     private var activityTimer: Timer?
+    private var glassBackdrop: NSWindow?
     private lazy var workspaceMenus = WorkspaceMenuController(appearance: appearance, store: store,
         windows: { [weak self] in self?.controllers ?? [] }, newWindow: { [weak self] in _ = self?.makeWindow() },
         manageConnections: { [weak self] in self?.showManager(.connections) },
@@ -69,6 +70,10 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
                                              ("workspace_preview.terminal_traffic", #selector(previewTraffic), "5")] {
                 let entry = appMenu.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: shortcut); entry.target = self
             }
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkGlassPreview") as? Bool == true {
+            let entry = appMenu.addItem(withTitle: "Export Blur Comparison…", action: #selector(exportGlassEvidence), keyEquivalent: "4")
+            entry.target = self
         }
         appMenu.addItem(withTitle: L10n.text("workspace_preview.quit_offline_preview"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = menu; appearance.apply(.dark)
@@ -114,9 +119,25 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             window.selected?.terminal.onReconnect = nil
             window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE UI TEST\r\n\r\n[\(index + 1)] \(name)\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
         }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkGlassPreview") as? Bool == true,
+           let foreground = window.window {
+            glassBackdrop = WorkspaceGlassPreview.install(behind: foreground)
+            WindowOpacitySettings.shared.set(enabled: true, percent: 60, blurEnabled: true, blurPercent: 90)
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc private func newHome() { controllers.last?.addHomeTab() }
+    @objc private func exportGlassEvidence() {
+        guard let foreground = controllers.last?.window, let glassBackdrop else { return }
+        Task {
+            do {
+                let directory = try await WorkspaceGlassPreview.exportEvidence(foreground: foreground, backdrop: glassBackdrop, settings: .shared)
+                message("Blur Comparison Saved", directory.path)
+            } catch {
+                message("Blur Comparison", error.localizedDescription)
+            }
+        }
+    }
     @objc private func previewBackgroundOutput() {
         activityTarget?.receivePreviewOutput("[INFO] background terminal received new output\r\n")
     }
