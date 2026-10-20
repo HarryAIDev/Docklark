@@ -5,6 +5,10 @@ import AppKit
 final class WindowOpacitySettings: NSObject {
     static let shared = WindowOpacitySettings()
     static let changed = Notification.Name("Docklark.WindowOpacityChanged")
+    static let defaultEnabled = true
+    static let defaultPercent = 90
+    static let defaultBlurEnabled = true
+    static let defaultBlurPercent = 50
     private let defaults: UserDefaults
     private let windows = NSHashTable<NSWindow>.weakObjects()
     private var controller: WindowOpacityController?
@@ -30,12 +34,14 @@ final class WindowOpacitySettings: NSObject {
          reduceTransparency: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }) {
         self.defaults = defaults
         self.reduceTransparency = reduceTransparency
-        enabled = defaults.bool(forKey: "Docklark.WindowTransparencyEnabled")
-        blurEnabled = defaults.bool(forKey: "Docklark.WindowBlurEnabled")
+        enabled = defaults.object(forKey: "Docklark.WindowTransparencyEnabled") == nil
+            ? Self.defaultEnabled : defaults.bool(forKey: "Docklark.WindowTransparencyEnabled")
+        blurEnabled = defaults.object(forKey: "Docklark.WindowBlurEnabled") == nil
+            ? Self.defaultBlurEnabled : defaults.bool(forKey: "Docklark.WindowBlurEnabled")
         let storedBlur = defaults.object(forKey: "Docklark.WindowBlurPercent") as? NSNumber
-        blurPercent = min(100, max(0, storedBlur?.intValue ?? 100))
+        blurPercent = min(100, max(0, storedBlur?.intValue ?? Self.defaultBlurPercent))
         let stored = defaults.object(forKey: "Docklark.WindowOpacityPercent") as? NSNumber
-        percent = min(100, max(0, stored?.intValue ?? 100))
+        percent = min(100, max(0, stored?.intValue ?? Self.defaultPercent))
         super.init()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
@@ -69,7 +75,10 @@ final class WindowOpacitySettings: NSObject {
         for window in windows.allObjects { apply(to: window) }
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
-    func restoreDefaults() { set(enabled: false, percent: 100, blurEnabled: false, blurPercent: 100) }
+    func restoreDefaults() {
+        set(enabled: Self.defaultEnabled, percent: Self.defaultPercent,
+            blurEnabled: Self.defaultBlurEnabled, blurPercent: Self.defaultBlurPercent)
+    }
     func makeMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: L10n.text("common.window_opacity"), action: #selector(showSettings), keyEquivalent: "")
         item.target = self; return item
@@ -85,10 +94,10 @@ final class WindowOpacityController: NSWindowController {
     private unowned let settings: WindowOpacitySettings
     let enabled = NSButton(checkboxWithTitle: L10n.text("window_opacity_settings.enable_window_transparency"), target: nil, action: nil)
     let blur = NSButton(checkboxWithTitle: L10n.text("window_opacity_settings.enable_blur"), target: nil, action: nil)
-    let slider = NSSlider(value: 100, minValue: 0, maxValue: 100, target: nil, action: nil)
-    let percent = label("100%")
-    let blurSlider = NSSlider(value: 100, minValue: 0, maxValue: 100, target: nil, action: nil)
-    let blurPercent = label("100%")
+    let slider = NSSlider(value: Double(WindowOpacitySettings.defaultPercent), minValue: 0, maxValue: 100, target: nil, action: nil)
+    let percent = label("\(WindowOpacitySettings.defaultPercent)%")
+    let blurSlider = NSSlider(value: Double(WindowOpacitySettings.defaultBlurPercent), minValue: 0, maxValue: 100, target: nil, action: nil)
+    let blurPercent = label("\(WindowOpacitySettings.defaultBlurPercent)%")
     init(settings: WindowOpacitySettings) {
         self.settings = settings
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 270),

@@ -269,6 +269,7 @@ final class TerminalAppearanceTests: XCTestCase {
         let fixture = try fixture(), preferences = defaults()
         preferences.set(true, forKey: "Docklark.WindowTransparencyEnabled")
         preferences.set(67, forKey: "Docklark.WindowOpacityPercent")
+        preferences.set(false, forKey: "Docklark.WindowBlurEnabled")
         let settings = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
         let one = SessionWindowController(store: fixture.0, allowsConnections: false, colors: fixture.1, opacity: settings)
         defer { one.window?.close() }
@@ -295,9 +296,10 @@ final class TerminalAppearanceTests: XCTestCase {
         settings.set(enabled: true, percent: 60, blurEnabled: true)
         XCTAssertTrue(WindowOpacitySettings(defaults: preferences).blurEnabled)
         XCTAssertEqual(panel.blur.state, .on)
-        settings.restoreDefaults(); XCTAssertFalse(settings.enabled); XCTAssertEqual(two.window?.alphaValue, 1)
-        XCTAssertFalse(settings.blurEnabled); XCTAssertEqual(second.terminal.backgroundOpacity, 1)
-        XCTAssertFalse(panel.blur.isEnabled)
+        settings.restoreDefaults(); XCTAssertTrue(settings.enabled); XCTAssertEqual(two.window?.alphaValue, 1)
+        XCTAssertTrue(settings.blurEnabled); XCTAssertEqual(second.terminal.backgroundOpacity, 0.729, accuracy: 0.001)
+        XCTAssertEqual(settings.percent, 90); XCTAssertEqual(settings.blurPercent, 50)
+        XCTAssertTrue(panel.blur.isEnabled)
     }
     func testEditorsFitAndPalettePreviewChangesWithoutApplying() async throws {
         let fixture = try fixture(), manager = TerminalPaletteManagerController(settings: fixture.1)

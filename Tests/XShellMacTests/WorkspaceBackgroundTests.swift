@@ -35,9 +35,35 @@ final class WorkspaceBackgroundTests: XCTestCase {
         window?.contentView?.layoutSubtreeIfNeeded()
     }
 
+    func testDefaultPresetPreservesSavedDisabledAndZeroValuesAndRestoresPanel() {
+        _ = NSApplication.shared
+        let preferences = defaults()
+        let initial = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
+        XCTAssertTrue(initial.enabled); XCTAssertTrue(initial.blurEnabled)
+        XCTAssertEqual(initial.percent, 90); XCTAssertEqual(initial.blurPercent, 50)
+
+        preferences.set(false, forKey: "Docklark.WindowTransparencyEnabled")
+        preferences.set(false, forKey: "Docklark.WindowBlurEnabled")
+        preferences.set(0, forKey: "Docklark.WindowOpacityPercent")
+        preferences.set(0, forKey: "Docklark.WindowBlurPercent")
+        let saved = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
+        XCTAssertFalse(saved.enabled); XCTAssertFalse(saved.blurEnabled)
+        XCTAssertEqual(saved.percent, 0); XCTAssertEqual(saved.blurPercent, 0)
+
+        let panel = WindowOpacityController(settings: saved)
+        defer { panel.window?.close() }
+        saved.restoreDefaults()
+        XCTAssertEqual(panel.enabled.state, .on); XCTAssertEqual(panel.blur.state, .on)
+        XCTAssertEqual(panel.slider.integerValue, 90); XCTAssertEqual(panel.blurSlider.integerValue, 50)
+        XCTAssertEqual(panel.percent.stringValue, "90%"); XCTAssertEqual(panel.blurPercent.stringValue, "50%")
+        let restored = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
+        XCTAssertTrue(restored.enabled); XCTAssertTrue(restored.blurEnabled)
+        XCTAssertEqual(restored.percent, 90); XCTAssertEqual(restored.blurPercent, 50)
+    }
+
     func testBlurBackgroundSurfacesAndTitlebarKeepContentOpaqueAndLaidOut() async throws {
         let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
-        settings.set(enabled: true, percent: 60, blurEnabled: true)
+        settings.set(enabled: true, percent: 60, blurEnabled: true, blurPercent: 100)
         let workspace = workspace(settings), window = try XCTUnwrap(workspace.window)
         let root = try XCTUnwrap(window.contentView as? WorkspaceBackgroundView)
         let homePane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
@@ -69,8 +95,9 @@ final class WorkspaceBackgroundTests: XCTestCase {
         settings.set(enabled: true, percent: 100, blurEnabled: true)
         XCTAssertTrue(root.effect.isHidden); XCTAssertEqual(session.terminal.backgroundOpacity, 1)
         settings.restoreDefaults()
-        XCTAssertTrue(window.isOpaque); XCTAssertFalse(window.titlebarAppearsTransparent)
-        XCTAssertEqual(session.terminal.backgroundOpacity, 1)
+        XCTAssertFalse(window.isOpaque); XCTAssertTrue(window.titlebarAppearsTransparent)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 0.729, accuracy: 0.001)
+        XCTAssertEqual(root.requestedBlurRadius, 60)
     }
 
     func testBackgroundChangesPreserveRemoteColorsBufferAndSelectionAcrossThemesAndReset() async throws {
@@ -118,7 +145,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
             XCTAssertEqual(pane.terminalContainer.layer?.backgroundColor?.alpha, 0)
         }
         let other = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
-        other.set(enabled: true, percent: 80)
+        other.set(enabled: true, percent: 80, blurEnabled: false)
         let target = workspace(other)
         XCTAssertTrue(SessionMoveCoordinator.shared.move(second.id, from: source, to: target, pane: target.layout.activePane))
         XCTAssertTrue(target.session(second.id) === second)
@@ -170,7 +197,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
         let preferences = defaults()
         preferences.set(true, forKey: "Docklark.WindowBlurEnabled")
         let settings = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
-        XCTAssertEqual(settings.blurPercent, 100) // Existing installations retain full native glass.
+        XCTAssertEqual(settings.blurPercent, 50)
         settings.set(enabled: true, percent: 60)
         let one = workspace(settings), session = try open(one)
         let panel = WindowOpacityController(settings: settings)
@@ -203,7 +230,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
         settings.set(enabled: true, percent: 0, blurEnabled: false)
         XCTAssertFalse(panel.blurSlider.isEnabled); XCTAssertEqual(settings.blurPercent, 100)
         settings.restoreDefaults()
-        XCTAssertFalse(panel.blurSlider.isEnabled)
-        XCTAssertEqual(settings.blurPercent, 100); XCTAssertEqual(settings.percent, 100)
+        XCTAssertEqual(panel.blurSlider.isEnabled, WindowBackdropBlur.isAvailable)
+        XCTAssertEqual(settings.blurPercent, 50); XCTAssertEqual(settings.percent, 90)
     }
 }
