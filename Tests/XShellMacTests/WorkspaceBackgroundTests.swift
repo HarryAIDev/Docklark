@@ -41,13 +41,13 @@ final class WorkspaceBackgroundTests: XCTestCase {
         let workspace = workspace(settings), window = try XCTUnwrap(workspace.window)
         let root = try XCTUnwrap(window.contentView as? WorkspaceBackgroundView)
         let homePane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
-        XCTAssertEqual(homePane.terminalContainer.layer?.backgroundColor?.alpha, 0.6)
+        XCTAssertEqual(try XCTUnwrap(homePane.terminalContainer.layer?.backgroundColor?.alpha), 0.216, accuracy: 0.001)
         let session = try open(workspace)
         try await settle(window)
         XCTAssertFalse(root.effect.isHidden)
         XCTAssertEqual(root.effect.blendingMode, .behindWindow)
-        XCTAssertEqual(root.effect.material, .underWindowBackground)
-        XCTAssertEqual(root.titlebarBackground.backgroundOpacity, 0.6)
+        XCTAssertEqual(root.effect.material, .hudWindow)
+        XCTAssertEqual(root.titlebarBackground.backgroundOpacity, 0.216, accuracy: 0.001)
         XCTAssertGreaterThan(root.titlebarBackground.frame.height, 0)
         XCTAssertEqual(window.alphaValue, 1); XCTAssertFalse(window.isOpaque)
         XCTAssertTrue(window.titlebarAppearsTransparent)
@@ -55,11 +55,11 @@ final class WorkspaceBackgroundTests: XCTestCase {
         XCTAssertEqual(session.terminal.nativeForegroundColor.alphaComponent, 1)
         XCTAssertEqual(session.terminal.caretColor.alphaComponent, 1)
         XCTAssertEqual(session.terminal.selectedTextBackgroundColor.alphaComponent, 1)
-        XCTAssertEqual(session.terminal.backgroundOpacity, 0.6)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 0.216, accuracy: 0.001)
         XCTAssertEqual(session.view.layer?.backgroundColor?.alpha, 0)
         XCTAssertEqual(homePane.terminalContainer.layer?.backgroundColor?.alpha, 0)
-        XCTAssertEqual(homePane.tabStrip.backgroundOpacity, 0.6)
-        XCTAssertEqual(workspace.commandController.view.backgroundOpacity, 0.6)
+        XCTAssertEqual(homePane.tabStrip.backgroundOpacity, 0.216, accuracy: 0.001)
+        XCTAssertEqual(workspace.commandController.view.backgroundOpacity, 0.216, accuracy: 0.001)
         let toolbar = workspace.commandToolbarHost.convert(workspace.commandToolbarHost.bounds, to: root)
         XCTAssertLessThanOrEqual(toolbar.maxY, window.contentLayoutRect.maxY + 0.5)
         settings.set(enabled: true, percent: 60, blurEnabled: false)
@@ -89,18 +89,18 @@ final class WorkspaceBackgroundTests: XCTestCase {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             workspace.window?.appearance = NSAppearance(named: appearance)
             try await settle(workspace.window)
-            XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+            XCTAssertEqual(terminal.backgroundOpacity, 0.857375, accuracy: 0.001)
             XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0x234567)
         }
         workspace.colorSettings.apply(.light)
         XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0xFFFFFF)
-        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+        XCTAssertEqual(terminal.backgroundOpacity, 0.857375, accuracy: 0.001)
         terminal.resetConnectionState()
-        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+        XCTAssertEqual(terminal.backgroundOpacity, 0.857375, accuracy: 0.001)
         terminal.feed(text: "\u{1b}]11;#345678\u{7}")
         try await settle(workspace.window)
         XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, 0x345678)
-        XCTAssertEqual(terminal.backgroundOpacity, 0.95, accuracy: 0.001)
+        XCTAssertEqual(terminal.backgroundOpacity, 0.857375, accuracy: 0.001)
     }
 
     func testSplitAndMovedSessionsAdoptDestinationBackgroundSettings() async throws {
@@ -112,7 +112,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
         try await settle(source.window)
         XCTAssertEqual(source.panes.count, 2)
         for pane in source.panes.values {
-            XCTAssertEqual(pane.selected?.terminal.backgroundOpacity, 0.55)
+            XCTAssertEqual(try XCTUnwrap(pane.selected?.terminal.backgroundOpacity), 0.166375, accuracy: 0.001)
             XCTAssertEqual(pane.terminalContainer.layer?.backgroundColor?.alpha, 0)
         }
         let other = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
@@ -122,7 +122,7 @@ final class WorkspaceBackgroundTests: XCTestCase {
         XCTAssertTrue(target.session(second.id) === second)
         XCTAssertEqual(second.terminal.backgroundOpacity, 0.8)
         settings.set(enabled: true, percent: 30)
-        XCTAssertEqual(first.terminal.backgroundOpacity, 0.3)
+        XCTAssertEqual(first.terminal.backgroundOpacity, 0.027, accuracy: 0.001)
         XCTAssertEqual(second.terminal.backgroundOpacity, 0.8)
     }
 
@@ -142,8 +142,63 @@ final class WorkspaceBackgroundTests: XCTestCase {
         XCTAssertEqual(second.terminal.backgroundOpacity, 1)
         XCTAssertTrue(settings.enabled); XCTAssertTrue(settings.blurEnabled); XCTAssertEqual(settings.percent, 40)
         reduce = false; settings.accessibilityChanged()
-        XCTAssertEqual(first.terminal.backgroundOpacity, 0.4)
-        XCTAssertEqual(second.terminal.backgroundOpacity, 0.4)
+        XCTAssertEqual(first.terminal.backgroundOpacity, 0.064, accuracy: 0.001)
+        XCTAssertEqual(second.terminal.backgroundOpacity, 0.064, accuracy: 0.001)
         XCTAssertEqual((one.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden, false)
+    }
+
+    func testGlassRevealsMoreBackdropThroughoutTheSliderRange() {
+        let settings = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        var previous: CGFloat = -1
+        for (percent, tint) in [(0, 0.0), (20, 0.008), (50, 0.125), (70, 0.343), (85, 0.614125), (100, 1.0)] {
+            settings.set(enabled: true, percent: percent, blurEnabled: true)
+            XCTAssertEqual(settings.backgroundOpacity, tint, accuracy: 0.00001)
+            XCTAssertGreaterThan(settings.backgroundOpacity, previous)
+            previous = settings.backgroundOpacity
+            if percent > 0 && percent < 100 {
+                XCTAssertLessThan(settings.backgroundOpacity, CGFloat(percent) / 100)
+            }
+            settings.set(enabled: true, percent: percent, blurEnabled: false)
+            XCTAssertEqual(settings.backgroundOpacity, CGFloat(percent) / 100, accuracy: 0.00001)
+        }
+    }
+
+    func testBlurSliderControlsOnlyEffectStrengthAndPersistsAcrossWindows() throws {
+        let preferences = defaults()
+        preferences.set(true, forKey: "Docklark.WindowBlurEnabled")
+        let settings = WindowOpacitySettings(defaults: preferences, reduceTransparency: { false })
+        XCTAssertEqual(settings.blurPercent, 100) // Existing installations retain full native glass.
+        settings.set(enabled: true, percent: 60)
+        let one = workspace(settings), session = try open(one)
+        let panel = WindowOpacityController(settings: settings)
+        defer { panel.window?.close() }
+        XCTAssertTrue(panel.blurSlider.isContinuous); XCTAssertTrue(panel.blurSlider.isEnabled)
+        panel.blurSlider.integerValue = 35
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(panel.blurSlider.action), to: panel.blurSlider.target, from: panel.blurSlider))
+        XCTAssertEqual(settings.blurPercent, 35)
+        XCTAssertEqual(panel.blurPercent.stringValue, "35%")
+        XCTAssertEqual(WindowOpacitySettings(defaults: preferences).blurPercent, 35)
+        let two = workspace(settings)
+        for window in [one.window, two.window] {
+            let root = try XCTUnwrap(window?.contentView as? WorkspaceBackgroundView)
+            XCTAssertEqual(root.effect.alphaValue, 0.35, accuracy: 0.001)
+            XCTAssertFalse(root.effect.isHidden)
+            XCTAssertEqual(window?.alphaValue, 1)
+        }
+        // Strength changes must not darken the text or change the separate tint.
+        XCTAssertEqual(session.terminal.alphaValue, 1)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 0.216, accuracy: 0.001)
+        settings.set(enabled: true, percent: 60, blurPercent: -10)
+        XCTAssertEqual(settings.blurPercent, 0)
+        XCTAssertEqual(session.terminal.backgroundOpacity, 0.216, accuracy: 0.001)
+        XCTAssertTrue((one.window?.contentView as? WorkspaceBackgroundView)?.effect.isHidden == true)
+        settings.set(enabled: true, percent: 0, blurPercent: 200)
+        XCTAssertEqual(settings.blurPercent, 100); XCTAssertEqual(session.terminal.backgroundOpacity, 0)
+        XCTAssertEqual((two.window?.contentView as? WorkspaceBackgroundView)?.effect.alphaValue, 1)
+        settings.set(enabled: true, percent: 0, blurEnabled: false)
+        XCTAssertFalse(panel.blurSlider.isEnabled); XCTAssertEqual(settings.blurPercent, 100)
+        settings.restoreDefaults()
+        XCTAssertFalse(panel.blurSlider.isEnabled)
+        XCTAssertEqual(settings.blurPercent, 100); XCTAssertEqual(settings.percent, 100)
     }
 }

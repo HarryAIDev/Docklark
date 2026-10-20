@@ -773,7 +773,8 @@
 "transfer_window_controller.waiting_for_file_information" = "等待文件信息…";
 "transfer_window_controller.zmodem_file_transfer" = "ZMODEM 文件传输";
 "transfer_window_controller.zmodem_files" = "ZMODEM %1$@文件";
-"window_opacity_settings.background_help" = "应用于所有工作台窗口，仅背景透明，文字和控件保持清晰。系统开启“减少透明度”时使用不透明背景。";
+"window_opacity_settings.background_help" = "降低背景不透明度可增强通透感，毛玻璃强度 0 表示关闭模糊。文字和控件保持清晰；系统开启“减少透明度”时使用不透明背景。";
+"window_opacity_settings.blur_strength" = "毛玻璃强度";
 "window_opacity_settings.enable_window_transparency" = "启用背景透明";
 "window_opacity_settings.enable_blur" = "启用毛玻璃";
 "window_opacity_settings.opacity" = "背景不透明度";

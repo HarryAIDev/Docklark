@@ -25,7 +25,7 @@ final class WorkspaceBackgroundView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        effect.material = .underWindowBackground
+        effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.isHidden = true
@@ -35,6 +35,9 @@ final class WorkspaceBackgroundView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     func apply(_ settings: WindowOpacitySettings) {
+        // Blend native frosted glass with the unblurred backdrop. This is effect
+        // strength, not a private blur-radius override or opacity on the content.
+        effect.alphaValue = settings.blurAlpha
         effect.isHidden = !settings.effectiveBlur
         titlebarBackground.backgroundOpacity = settings.backgroundOpacity
         needsLayout = true

@@ -290,7 +290,7 @@ final class TerminalAppearanceTests: XCTestCase {
         XCTAssertTrue(WindowOpacitySettings(defaults: preferences).enabled)
         settings.set(enabled: false, percent: 67); XCTAssertEqual(one.window?.alphaValue, 1); XCTAssertEqual(two.window?.alphaValue, 1)
         XCTAssertEqual(first.terminal.backgroundOpacity, 1)
-        settings.set(enabled: true, percent: -10); XCTAssertEqual(first.terminal.backgroundOpacity, 0.2, accuracy: 0.001)
+        settings.set(enabled: true, percent: -10); XCTAssertEqual(first.terminal.backgroundOpacity, 0, accuracy: 0.001)
         settings.set(enabled: true, percent: 200); XCTAssertEqual(settings.percent, 100)
         settings.set(enabled: true, percent: 60, blurEnabled: true)
         XCTAssertTrue(WindowOpacitySettings(defaults: preferences).blurEnabled)
