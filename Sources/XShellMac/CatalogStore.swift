@@ -36,7 +36,7 @@ final class CatalogStore {
         }
         return true
     }
-    private func retainConnectionFolders(_ catalog: inout Catalog) {
+    private func retainGroups(_ catalog: inout Catalog) {
         var folders = Set(catalog.connectionFolders)
         for connection in catalog.connections {
             // Preserve legacy labels as-is; only materialize valid directory paths.
@@ -45,6 +45,7 @@ final class CatalogStore {
             }
         }
         catalog.connectionFolders = folders.sorted()
+        catalog.retainCommandGroups()
     }
     var passwordAccounts: [String] {
         value.connections.filter { $0.authenticationMethod == .password }.map(\.credentialAccount)
@@ -70,17 +71,20 @@ final class CatalogStore {
         notifySaved(next)
     }
     @discardableResult
-    func modify(_ body: (inout Catalog) -> Void) -> Bool {
+    func modify(_ body: (inout Catalog) throws -> Void) -> Bool {
         guard canWrite() else { return false }
         guard !isSavingCredentials else {
             reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save")); return false
         }
-        var next = value; body(&next); retainConnectionFolders(&next)
-        // Metadata-only callers stay synchronous. Credential deletions must use the async transaction.
-        guard obsoletePasswords(in: next).isEmpty else {
-            reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.async_required")); return false
+        do {
+            var next = value; next.retainCommandGroups()
+            try body(&next); retainGroups(&next)
+            // Metadata-only callers stay synchronous. Credential deletions must use the async transaction.
+            guard obsoletePasswords(in: next).isEmpty else {
+                reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.async_required")); return false
+            }
+            try file.save(next); notifySaved(next); return true
         }
-        do { try file.save(next); notifySaved(next); return true }
         catch { reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false }
     }
     @discardableResult
@@ -90,7 +94,7 @@ final class CatalogStore {
         guard canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
         do {
-            var next = value; try body(&next); retainConnectionFolders(&next)
+            var next = value; try body(&next); retainGroups(&next)
             try file.save(next); await didSave(next); return true
         } catch {
             reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false
@@ -117,7 +121,7 @@ final class CatalogStore {
         var next = value
         if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
         else { next.connections.append(profile) }
-        retainConnectionFolders(&next)
+        retainGroups(&next)
         do {
             try next.validate()
             var previousPassword: String?
@@ -164,34 +168,4 @@ final class CatalogStore {
             else { catalog.commands.append(command) }
         }
     }
-}
-
-@MainActor
-func editCommand(_ existing: QuickCommand? = nil) -> QuickCommand? {
-    let current = existing ?? QuickCommand()
-    let name = NSTextField(string: current.name), group = NSTextField(string: current.group)
-    let mode = NSPopUpButton(frame: .zero, pullsDown: false)
-    mode.addItems(withTitles: CommandMode.allCases.map(\.title)); mode.selectItem(at: CommandMode.allCases.firstIndex(of: current.mode) ?? 0)
-    let danger = NSButton(checkboxWithTitle: L10n.text("catalog_store.dangerous_command_confirm_before_each_send"), target: nil, action: nil)
-    danger.state = current.dangerous ? .on : .off
-    let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 150))
-    text.isRichText = false; text.isAutomaticQuoteSubstitutionEnabled = false
-    text.isAutomaticDashSubstitutionEnabled = false; text.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-    text.string = current.text
-    let scroll = NSScrollView(frame: text.frame); scroll.hasVerticalScroller = true; scroll.documentView = text; scroll.borderType = .bezelBorder
-    let grid = NSGridView(views: [[label(L10n.text("common.name")), name], [label(L10n.text("common.group")), group], [label(L10n.text("common.send_mode")), mode], [label(L10n.text("catalog_store.confirmation")), danger]])
-    grid.columnSpacing = 10; grid.rowSpacing = 8
-    let stack = NSStackView(views: [grid, scroll]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-    stack.frame = NSRect(x: 0, y: 0, width: 540, height: 290)
-    scroll.widthAnchor.constraint(equalToConstant: 540).isActive = true; scroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
-    name.widthAnchor.constraint(greaterThanOrEqualToConstant: 380).isActive = true
-    let alert = NSAlert(); alert.messageText = existing == nil ? L10n.text("catalog_store.new_quick_command") : L10n.text("catalog_store.edit_quick_command")
-    alert.informativeText = L10n.text("catalog_store.commands_are_saved_locally_do_not_include_passwords_private")
-    alert.accessoryView = stack; alert.addButton(withTitle: L10n.text("common.save")); alert.addButton(withTitle: L10n.text("common.cancel"))
-    while alert.runModal() == .alertFirstButtonReturn {
-        let value = QuickCommand(id: current.id, name: name.stringValue, group: group.stringValue, text: text.string,
-                                 mode: CommandMode.allCases[max(0, mode.indexOfSelectedItem)], dangerous: danger.state == .on)
-        do { try value.validate(); return value } catch { message(L10n.text("catalog_store.invalid_command_configuration"), error.localizedDescription) }
-    }
-    return nil
 }

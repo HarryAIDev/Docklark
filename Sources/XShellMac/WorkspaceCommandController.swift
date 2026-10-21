@@ -68,6 +68,7 @@ final class WorkspaceCommandController: NSObject {
         targetButton.bezelStyle = .rounded; targetButton.target = self; targetButton.action = #selector(chooseTargets)
         targetButton.setAccessibilityLabel(L10n.text("workspace_command_controller.choose_command_recipient_windows_and_sessions"))
         groups.target = self; groups.action = #selector(groupChanged)
+        groups.identifier = NSUserInterfaceItemIdentifier("Docklark.Workspace.CommandGroups")
         groups.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 132 : 112).isActive = true
         let manage = ActionButton(L10n.text("workspace_command_controller.manage_commands")) { [weak self] in self?.workspace?.onManageCommands?() }
         manage.hoverFeedback.enabled = true
@@ -236,15 +237,17 @@ final class WorkspaceCommandController: NSObject {
     }
 
     func reloadCatalog() {
-        let old = groups.titleOfSelectedItem
-        let values = [L10n.text("workspace_command_controller.all_commands")] + Array(Set(workspace?.store.value.commands.map(\.group) ?? [])).sorted()
-        groups.removeAllItems(); groups.addItems(withTitles: values)
-        if let old, values.contains(old) { groups.selectItem(withTitle: old) }
+        let old = groups.selectedItem?.representedObject as? String
+        CommandGroupDialogs.populate(groups, groups: workspace?.store.value.allCommandGroups ?? [], selected: old)
+        let all = NSMenuItem(title: L10n.text("workspace_command_controller.all_commands"), action: nil, keyEquivalent: "")
+        groups.menu?.insertItem(all, at: 0)
+        if let old, let item = groups.itemArray.first(where: { $0.representedObject as? String == old }) { groups.select(item) }
+        else { groups.select(all) }
         renderCommands()
     }
     @objc private func groupChanged() { renderCommands() }
     private func renderCommands() {
-        let group = groups.indexOfSelectedItem == 0 ? nil : groups.titleOfSelectedItem
+        let group = groups.selectedItem?.representedObject as? String
         let commands = (workspace?.store.value.commands ?? []).filter { group == nil || $0.group == group }
         let buttons: [NSView] = commands.map { command in
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
@@ -252,7 +255,7 @@ final class WorkspaceCommandController: NSObject {
             button.prepareInvocation = { [weak self] in self?.prepareQuickCommand(command) ?? {} }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
-            button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint")
+            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint")
             return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
@@ -293,7 +296,8 @@ final class WorkspaceCommandController: NSObject {
         guard let store = workspace?.store else { return }
         let existing = id.flatMap { key in store.value.commands.first { $0.id == key } }
         guard id == nil || existing != nil else { return }
-        if let command = editCommand(existing) { _ = store.upsert(command) }
+        let group = groups.selectedItem?.representedObject as? String ?? CommandGroup.defaultName
+        if let command = editCommand(store: store, existing: existing, defaultGroup: group) { _ = store.upsert(command) }
     }
     private func duplicateQuickCommand(_ id: UUID) {
         guard let store = workspace?.store, var command = store.value.commands.first(where: { $0.id == id }) else { return }

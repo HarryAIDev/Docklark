@@ -110,10 +110,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         colors.configure(store: store)
         if let id = onboardingState.defaults.string(forKey: "Docklark.TerminalPaletteID") { colors.apply(id: id) }
         buildMenu()
-        store.onChange = { [weak self] in
-            guard let self else { return }
-            self.connections?.reload(); self.commands?.reload()
-        }
         newWindow(nil); NSApp.activate(ignoringOtherApps: true)
         if allowsConnections, !store.passwordAccounts.isEmpty {
             Task { [weak migration] in await migration?.offerAtStartup() }

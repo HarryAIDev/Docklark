@@ -95,7 +95,7 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
     public var text: String
     public var mode: CommandMode
     public var dangerous: Bool
-    public init(id: UUID = UUID(), name: String = "", group: String = "常用", text: String = "",
+    public init(id: UUID = UUID(), name: String = "", group: String = CommandGroup.defaultName, text: String = "",
                 mode: CommandMode = .preview, dangerous: Bool = false) {
         self.id = id; self.name = name; self.group = group; self.text = text
         self.mode = mode; self.dangerous = dangerous
@@ -110,7 +110,7 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
         }
     }
 }
-private func validateLabel(_ value: String, field: String) throws {
+func validateLabel(_ value: String, field: String) throws {
     guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf8.count <= 256,
           !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
         throw ConfigurationError(L10n.text("catalog.cannot_be_empty_exceed_256_bytes_or_contain_control", "\(field)"))
@@ -124,14 +124,17 @@ public struct Catalog: Codable, Equatable, Sendable {
     public var terminalPalettes: [TerminalPalette] = []
     /// Explicit paths retain empty folders; legacy connection groups are also shown.
     public var connectionFolders: [String] = []
+    /// Independent names retain empty quick-command groups without changing command identities.
+    public var commandGroups: [String] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes, connectionFolders }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes, connectionFolders, commandGroups }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         connections = try values.decode([ConnectionProfile].self, forKey: .connections)
         commands = try values.decode([QuickCommand].self, forKey: .commands)
         connectionFolders = try values.decodeIfPresent([String].self, forKey: .connectionFolders) ?? []
+        commandGroups = try values.decodeIfPresent([String].self, forKey: .commandGroups) ?? []
         terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
     }
     public func validate() throws {
@@ -144,6 +147,11 @@ public struct Catalog: Codable, Equatable, Sendable {
             throw ConfigurationError(L10n.text("catalog.the_configuration_contains_too_many_folders_or_duplicate_folders"))
         }
         try connectionFolders.forEach { try ConnectionFolder.validate($0) }
+        // Allow 10,000 legacy command groups plus the fixed default group.
+        guard commandGroups.count <= 10001, Set(commandGroups).count == commandGroups.count else {
+            throw ConfigurationError(L10n.text("command_groups.invalid_list"))
+        }
+        try commandGroups.forEach { try CommandGroup.validate($0) }
         guard terminalPalettes.count <= 1000, Set(terminalPalettes.map(\.id)).count == terminalPalettes.count,
               terminalPalettes.allSatisfy({ $0.id.hasPrefix("custom.") }) else {
             throw ConfigurationError(L10n.text("catalog.custom_color_schemes_exceed_the_limit_or_contain_invalid"))

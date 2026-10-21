@@ -1165,3 +1165,29 @@
 "sftp.names.converted_count" = "Names converted for this Mac: %@. Double-click the task to view all saved paths.";
 "sftp.names.original" = "Original name: %@";
 "sftp.names.conversion_details" = "Converted Names";
+
+// Quick-command groups
+"command_groups.default" = "Common";
+"command_groups.invalid_list" = "The configuration contains too many command groups or duplicate group names.";
+"command_groups.duplicate" = "A command group with this name already exists. Choose another name.";
+"command_groups.choose_destination" = "Choose an existing destination group different from the group being deleted.";
+"command_groups.selection_changed" = "The selected commands have changed. Select them again and retry.";
+"command_groups.default_protected" = "The Common group cannot be renamed or deleted.";
+"command_groups.missing" = "This command group no longer exists. Select another group.";
+"command_groups.new" = "New Group…";
+"command_groups.rename" = "Rename Group…";
+"command_groups.delete" = "Delete Group…";
+"command_groups.move" = "Move to Group…";
+"command_groups.name_hint" = "Enter a group name. Groups are independent; a slash is part of the name.";
+"command_groups.delete_title" = "Delete Group “%1$@”";
+"command_groups.delete_detail.one" = "Move %1$@ command to the selected group, then delete this group. The command will be preserved.";
+"command_groups.delete_detail.other" = "Move %1$@ commands to the selected group, then delete this group. All commands will be preserved.";
+"command_groups.delete_accept" = "Move and Delete Group";
+"command_groups.delete_empty" = "This group is empty. Delete the group?";
+"command_groups.move_detail.one" = "Move %1$@ selected command to this group.";
+"command_groups.move_detail.other" = "Move %1$@ selected commands to this group.";
+"command_groups.move_accept" = "Move";
+"command_groups.search" = "Search command names, groups, or command text";
+"command_groups.status.one" = "Showing %1$@ command, %2$@ selected.";
+"command_groups.status.other" = "Showing %1$@ commands, %2$@ selected.";
+"command_groups.delete_commands" = "The selected saved commands will be deleted.";

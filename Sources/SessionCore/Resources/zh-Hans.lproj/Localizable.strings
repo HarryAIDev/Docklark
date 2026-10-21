@@ -1165,3 +1165,29 @@
 "sftp.names.converted_count" = "已转换 %@ 个名称以便保存到 Mac；双击任务可查看全部实际保存路径。";
 "sftp.names.original" = "原名称：%@";
 "sftp.names.conversion_details" = "名称转换详情";
+
+// Quick-command groups
+"command_groups.default" = "常用";
+"command_groups.invalid_list" = "配置包含过多快捷命令分组或重复分组名。";
+"command_groups.duplicate" = "已存在同名快捷命令分组，请使用其他名称。";
+"command_groups.choose_destination" = "请选择已存在的目标分组，且不能选择正在删除的分组。";
+"command_groups.selection_changed" = "所选快捷命令已发生变化，请重新选择后再试。";
+"command_groups.default_protected" = "“常用”分组不能重命名或删除。";
+"command_groups.missing" = "此快捷命令分组已不存在，请重新选择。";
+"command_groups.new" = "新建分组…";
+"command_groups.rename" = "重命名分组…";
+"command_groups.delete" = "删除分组…";
+"command_groups.move" = "移动到分组…";
+"command_groups.name_hint" = "请输入分组名称。分组为单层结构，斜杠作为名称的一部分。";
+"command_groups.delete_title" = "删除分组“%1$@”";
+"command_groups.delete_detail.one" = "将 %1$@ 条命令移入所选分组后，删除当前分组。命令会完整保留。";
+"command_groups.delete_detail.other" = "将 %1$@ 条命令移入所选分组后，删除当前分组。命令会完整保留。";
+"command_groups.delete_accept" = "迁移并删除分组";
+"command_groups.delete_empty" = "此分组为空，确定删除分组？";
+"command_groups.move_detail.one" = "将选中的 %1$@ 条命令移入此分组。";
+"command_groups.move_detail.other" = "将选中的 %1$@ 条命令移入此分组。";
+"command_groups.move_accept" = "移动";
+"command_groups.search" = "搜索命令名称、分组或命令内容";
+"command_groups.status.one" = "显示 %1$@ 条命令，已选 %2$@ 条。";
+"command_groups.status.other" = "显示 %1$@ 条命令，已选 %2$@ 条。";
+"command_groups.delete_commands" = "将删除选中的已保存快捷命令。";

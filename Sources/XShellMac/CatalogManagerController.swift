@@ -2,11 +2,11 @@ import AppKit
 import SessionCore
 
 @MainActor
-private final class ConnectionFolderNode: NSObject {
+private final class CatalogGroupNode: NSObject {
     let path: String?
     let title: String
     let favorites: Bool
-    var children: [ConnectionFolderNode] = []
+    var children: [CatalogGroupNode] = []
     init(path: String?, title: String, favorites: Bool = false) {
         self.path = path; self.title = title; self.favorites = favorites
     }
@@ -14,7 +14,7 @@ private final class ConnectionFolderNode: NSObject {
 
 @MainActor
 final class CatalogManagerController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate,
-    NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
+    NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSMenuDelegate, NSWindowDelegate {
     enum Kind { case connections, commands }
     let kind: Kind
     let store: CatalogStore
@@ -25,8 +25,8 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private let status = label("", small: true)
     private var profiles: [ConnectionProfile] = []
     private var commands: [QuickCommand] = []
-    private var roots: [ConnectionFolderNode] = []
-    private var folderNodes: [String: ConnectionFolderNode] = [:]
+    private var roots: [CatalogGroupNode] = []
+    private var folderNodes: [String: CatalogGroupNode] = [:]
     private var folder: String?
     private var favoritesOnly = false
     private var rebuilding = false
@@ -37,7 +37,17 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private var connectButton: NSButton!
     private var upButton: NSButton!
     private var downButton: NSButton!
+    private var removeGroupButton: NSButton?
+    private var moveGroupButton: NSButton?
     private var keyManager: SSHKeyManagerController?
+    var requestCommandGroupName: @MainActor (String?) -> String? = CommandGroupDialogs.name
+    var chooseCommandGroup: ([String], String, String, String) -> String? = { CommandGroupDialogs.destination($0, title: $1, detail: $2, accept: $3) }
+    var confirmEmptyCommandGroupDeletion: (String) -> Bool = {
+        confirm(L10n.text("command_groups.delete_title", CommandGroup.displayName($0)), L10n.text("command_groups.delete_empty"), accept: L10n.text("common.delete"))
+    }
+    var confirmCommandDeletion: (Int) -> Bool = {
+        confirm(L10n.plural("catalog_manager_controller.delete_selected_entries", count: $0), L10n.text("command_groups.delete_commands"), accept: L10n.text("common.delete"))
+    }
 
     init(kind: Kind, store: CatalogStore) {
         self.kind = kind; self.store = store
@@ -46,24 +56,30 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         super.init(window: window); window.isReleasedWhenClosed = false
         window.title = kind == .connections ? L10n.text("common.connection_manager") : L10n.text("catalog_manager_controller.quick_command_manager")
         window.minSize = NSSize(width: 1000, height: 420)
-        search.placeholderString = L10n.text("catalog_manager_controller.search_names_folders_hosts_usernames_or_notes"); search.delegate = self
+        search.placeholderString = L10n.text(kind == .connections ? "catalog_manager_controller.search_names_folders_hosts_usernames_or_notes" : "command_groups.search"); search.delegate = self
         let columns: [(String, String, CGFloat)] = kind == .connections
             ? [("name", L10n.text("common.name"), 160), ("host", L10n.text("common.host"), 180), ("username", L10n.text("common.username"), 130),
                ("protocol", L10n.text("catalog_manager_controller.protocol"), 55), ("port", L10n.text("common.port"), 65), ("group", L10n.text("common.folder"), 140),
                ("notes", L10n.text("catalog_manager_controller.notes"), 200), ("modified", L10n.text("common.modified"), 150), ("favorite", L10n.text("common.favorites"), 60)]
-            : [("name", L10n.text("common.name"), 180), ("group", L10n.text("common.group"), 140), ("detail", L10n.text("catalog_manager_controller.command"), 500), ("mode", L10n.text("common.send_mode"), 150)]
+            : [("name", L10n.text("common.name"), 160), ("group", L10n.text("common.group"), 130), ("detail", L10n.text("catalog_manager_controller.command"), 330), ("mode", L10n.text("common.send_mode"), 150)]
         for (id, title, width) in columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title; column.width = width; column.minWidth = 40
             if kind == .connections, id != "protocol" { column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true) }
+            if kind == .commands {
+                column.resizingMask = id == "detail" ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
+                if id == "detail" { column.minWidth = 140 }
+            }
             table.addTableColumn(column)
         }
         table.dataSource = self; table.delegate = self; table.usesAlternatingRowBackgroundColors = true
-        table.allowsMultipleSelection = kind == .connections; table.rowHeight = 28
+        table.allowsMultipleSelection = true; table.rowHeight = 28
+        table.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogEntries")
         table.target = self; table.doubleAction = #selector(doubleClick)
-        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.columnAutoresizingStyle = kind == .connections ? .noColumnAutoresizing : .sequentialColumnAutoresizingStyle
         table.menu = NSMenu(); table.menu?.delegate = self
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.documentView = table
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true; scroll.documentView = table
         let add = ActionButton(L10n.text("catalog_manager_controller.new")) { [weak self] in self?.add() }
         let dropdown = NSPopUpButton(frame: .zero, pullsDown: true)
         dropdown.addItem(withTitle: "▾")
@@ -74,11 +90,13 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         removeButton = ActionButton(L10n.text("common.delete")) { [weak self] in self?.remove() }
         upButton = ActionButton(L10n.text("catalog_manager_controller.move_up")) { [weak self] in self?.move(-1) }
         downButton = ActionButton(L10n.text("catalog_manager_controller.move_down")) { [weak self] in self?.move(1) }
-        favoriteButton = ActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("catalog_manager_controller.rename_group")) { [weak self] in self?.extra() }
+        favoriteButton = ActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("command_groups.rename")) { [weak self] in self?.extra() }
         connectButton = ActionButton(kind == .connections ? L10n.text("common.connect") : L10n.text("catalog_manager_controller.edit_command")) { [weak self] in self?.doubleClick() }
         var primaryViews: [NSView] = [add]
         if kind == .connections { primaryViews.append(dropdown) }
-        primaryViews += [editButton, duplicateButton, removeButton, upButton, downButton, favoriteButton, connectButton]
+        primaryViews += [editButton, duplicateButton, removeButton, upButton, downButton]
+        if kind == .connections { primaryViews.append(favoriteButton) }
+        primaryViews.append(connectButton)
         let buttons = NSStackView(views: primaryViews)
         buttons.spacing = 5
         let tools = NSStackView(views: kind == .connections ? [
@@ -90,33 +108,56 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             ActionButton(L10n.text("catalog_manager_controller.key_manager")) { [weak self] in self?.manageKeys() },
             ActionButton(L10n.text("catalog_manager_controller.clear_sorting")) { [weak self] in self?.table.sortDescriptors = [] }
         ] : [])
+        if kind == .commands {
+            let addGroup = ActionButton(L10n.text("command_groups.new")) { [weak self] in self?.addCommandGroup() }
+            let removeGroup = ActionButton(L10n.text("command_groups.delete")) { [weak self] in self?.removeCommandGroup() }
+            let moveGroup = ActionButton(L10n.text("command_groups.move")) { [weak self] in self?.moveToCommandGroup() }
+            addGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Add")
+            favoriteButton.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Rename")
+            removeGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Remove")
+            moveGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Move")
+            removeGroupButton = removeGroup; moveGroupButton = moveGroup
+            [addGroup, favoriteButton!, removeGroup, moveGroup].forEach { tools.addArrangedSubview($0) }
+        }
         tools.spacing = 6
         let sidebar = NSScrollView(); sidebar.hasVerticalScroller = true; sidebar.documentView = outline
         let folderColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("folder")); folderColumn.width = 195
         outline.addTableColumn(folderColumn); outline.outlineTableColumn = folderColumn
         outline.headerView = nil; outline.dataSource = self; outline.delegate = self; outline.rowHeight = 28
         outline.selectionHighlightStyle = .sourceList
+        outline.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogGroups")
         let root = NSView(); window.contentView = root
         for view in [search, buttons, tools, sidebar, scroll, status] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
-        sidebar.isHidden = kind != .connections
         NSLayoutConstraint.activate([
             search.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             buttons.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), buttons.leadingAnchor.constraint(equalTo: search.leadingAnchor),
             buttons.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
             tools.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 6), tools.leadingAnchor.constraint(equalTo: search.leadingAnchor),
-            tools.heightAnchor.constraint(equalToConstant: kind == .connections ? 28 : 0),
+            tools.heightAnchor.constraint(equalToConstant: 28),
+            tools.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
             sidebar.topAnchor.constraint(equalTo: tools.bottomAnchor, constant: 8), sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: kind == .connections ? 210 : 0),
+            sidebar.widthAnchor.constraint(equalToConstant: 210),
             sidebar.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: sidebar.topAnchor), scroll.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 1),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
             status.leadingAnchor.constraint(equalTo: search.leadingAnchor), status.trailingAnchor.constraint(equalTo: search.trailingAnchor),
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10), status.heightAnchor.constraint(equalToConstant: 20)
         ])
-        reload(); window.center()
+        NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged(_:)), name: CatalogStore.changed, object: store)
+        window.delegate = self
+        reload(); window.center(); fitCommandColumns()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    func windowDidResize(_ notification: Notification) { fitCommandColumns() }
+    private func fitCommandColumns() {
+        guard kind == .commands, let scroll = table.enclosingScrollView else { return }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        guard scroll.contentView.bounds.width > 0 else { return }
+        table.setFrameSize(NSSize(width: scroll.contentView.bounds.width, height: table.frame.height))
+        table.sizeToFit()
+    }
+    @objc private func catalogChanged(_ notification: Notification) { reload() }
     private var selectedProfiles: [ConnectionProfile] { table.selectedRowIndexes.compactMap { profiles.indices.contains($0) ? profiles[$0] : nil } }
     private var selectedIDs: Set<UUID> {
         kind == .connections ? Set(selectedProfiles.map(\.id)) : Set(table.selectedRowIndexes.compactMap { commands.indices.contains($0) ? commands[$0].id : nil })
@@ -126,19 +167,27 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         rebuilding = true
         let expanded = Set(folderNodes.filter { outline.isItemExpanded($0.value) }.keys)
         folderNodes = [:]
-        roots = [ConnectionFolderNode(path: nil, title: L10n.text("catalog_manager_controller.all_connections")), ConnectionFolderNode(path: nil, title: L10n.text("common.favorites_2"), favorites: true)]
-        for path in store.value.allConnectionFolders {
-            folderNodes[path] = ConnectionFolderNode(path: path, title: "📁 " + (path == "默认" ? L10n.text("folder.default") : ConnectionFolder.leaf(of: path)))
-        }
-        for path in store.value.allConnectionFolders {
-            guard let node = folderNodes[path] else { continue }
-            if let parent = ConnectionFolder.parent(of: path), let parentNode = folderNodes[parent] { parentNode.children.append(node) }
-            else { roots.append(node) }
+        if kind == .connections {
+            roots = [CatalogGroupNode(path: nil, title: L10n.text("catalog_manager_controller.all_connections")), CatalogGroupNode(path: nil, title: L10n.text("common.favorites_2"), favorites: true)]
+            for path in store.value.allConnectionFolders {
+                folderNodes[path] = CatalogGroupNode(path: path, title: "📁 " + (path == "默认" ? L10n.text("folder.default") : ConnectionFolder.leaf(of: path)))
+            }
+            for path in store.value.allConnectionFolders {
+                guard let node = folderNodes[path] else { continue }
+                if let parent = ConnectionFolder.parent(of: path), let parentNode = folderNodes[parent] { parentNode.children.append(node) }
+                else { roots.append(node) }
+            }
+        } else {
+            roots = [CatalogGroupNode(path: nil, title: L10n.text("workspace_command_controller.all_commands"))]
+            for name in store.value.allCommandGroups {
+                let node = CatalogGroupNode(path: name, title: CommandGroup.displayName(name))
+                folderNodes[name] = node; roots.append(node)
+            }
         }
         if let folder, folderNodes[folder] == nil { self.folder = nil }
         outline.reloadData()
         for path in expanded { if let node = folderNodes[path] { outline.expandItem(node) } }
-        if let folder {
+        if kind == .connections, let folder {
             for path in ConnectionFolder.ancestors(of: folder) { if let node = folderNodes[path] { outline.expandItem(node) } }
         }
         let node = folder.flatMap { folderNodes[$0] } ?? roots[favoritesOnly ? 1 : 0]
@@ -158,7 +207,10 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
                 return comparison == (sort.ascending ? .orderedAscending : .orderedDescending)
             }
         }
-        commands = store.value.commands.filter { query.isEmpty || [$0.name, $0.group, $0.text].contains { $0.localizedCaseInsensitiveContains(query) } }
+        commands = store.value.commands.filter {
+            (folder == nil || $0.group == folder) &&
+                (query.isEmpty || [$0.name, $0.group, CommandGroup.displayName($0.group), $0.text].contains { $0.localizedCaseInsensitiveContains(query) })
+        }
         table.reloadData()
         let visible = kind == .connections ? profiles.map(\.id) : commands.map(\.id)
         table.selectRowIndexes(IndexSet(visible.indices.filter { ids.contains(visible[$0]) }), byExtendingSelection: false)
@@ -167,13 +219,19 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private func refreshButtons() {
         let count = selectedIDs.count
         editButton.isEnabled = count == 1; duplicateButton.isEnabled = count == 1
-        removeButton.isEnabled = count > 0; connectButton.isEnabled = count > 0
-        favoriteButton.isEnabled = count > 0
+        removeButton.isEnabled = count > 0; connectButton.isEnabled = kind == .connections ? count > 0 : count == 1
+        favoriteButton.isEnabled = kind == .connections ? count > 0 : folder != nil && folder != CommandGroup.defaultName
+        removeGroupButton?.isEnabled = favoriteButton.isEnabled
+        moveGroupButton?.isEnabled = count > 0
         if kind == .connections { favoriteButton.title = !selectedProfiles.isEmpty && selectedProfiles.allSatisfy(\.favorite) ? L10n.text("catalog_manager_controller.remove_from_favorites") : L10n.text("catalog_manager_controller.add_to_favorites") }
         upButton.isEnabled = count == 1 && table.sortDescriptors.isEmpty && search.stringValue.isEmpty
         downButton.isEnabled = upButton.isEnabled
+        if kind == .commands {
+            upButton.isEnabled = upButton.isEnabled && table.selectedRow > 0
+            downButton.isEnabled = downButton.isEnabled && table.selectedRow < commands.count - 1
+        }
         let total = kind == .connections ? profiles.count : commands.count
-        status.stringValue = L10n.plural("catalog_manager_controller.showing_items_selected_changes_affect_saved_settings_only_running", count: total, "\(count)")
+        status.stringValue = L10n.plural(kind == .connections ? "catalog_manager_controller.showing_items_selected_changes_affect_saved_settings_only_running" : "command_groups.status", count: total, "\(count)")
     }
     private func cell(_ item: ConnectionProfile, key: String) -> String {
         switch key {
@@ -195,7 +253,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         else {
             guard commands.indices.contains(row) else { return nil }; let item = commands[row]
             switch key {
-            case "group": text = item.group
+            case "group": text = CommandGroup.displayName(item.group)
             case "detail": text = item.text.replacingOccurrences(of: "\n", with: " ⏎ ")
             case "mode": text = (item.dangerous ? "⚠ " : "") + item.mode.title
             default: text = item.name
@@ -205,18 +263,31 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     func tableViewSelectionDidChange(_ notification: Notification) { if !rebuilding { refreshButtons() } }
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) { if !rebuilding { reload() } }
-    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? ConnectionFolderNode)?.children.count ?? roots.count }
-    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? ConnectionFolderNode)?.children ?? roots)[index] }
-    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? ConnectionFolderNode).map { !$0.children.isEmpty } ?? false }
-    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { label((item as? ConnectionFolderNode)?.title ?? "") }
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? CatalogGroupNode)?.children.count ?? roots.count }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? CatalogGroupNode)?.children ?? roots)[index] }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? CatalogGroupNode).map { !$0.children.isEmpty } ?? false }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { label((item as? CatalogGroupNode)?.title ?? "") }
     func outlineViewSelectionDidChange(_ notification: Notification) {
-        guard !rebuilding, let node = outline.item(atRow: outline.selectedRow) as? ConnectionFolderNode else { return }
+        guard !rebuilding, let node = outline.item(atRow: outline.selectedRow) as? CatalogGroupNode else { return }
         folder = node.path; favoritesOnly = node.favorites; reload()
     }
     func controlTextDidChange(_ obj: Notification) { reload() }
     func menuNeedsUpdate(_ menu: NSMenu) {
         if table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) { table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false) }
         menu.removeAllItems(); menu.autoenablesItems = false
+        if kind == .commands {
+            let count = selectedIDs.count
+            let entries: [(String, Bool, () -> Void)] = [
+                (L10n.text("common.edit"), count == 1, { [weak self] in self?.edit() }),
+                (L10n.text("common.duplicate"), count == 1, { [weak self] in self?.duplicate() }),
+                (L10n.text("command_groups.move"), count > 0, { [weak self] in self?.moveToCommandGroup() }),
+                (L10n.text("common.delete"), count > 0, { [weak self] in self?.remove() })
+            ]
+            for (title, enabled, action) in entries {
+                let item = ActionMenuItem(title, action: action); item.isEnabled = enabled; menu.addItem(item)
+            }
+            return
+        }
         let entries: [(String, () -> Void)] = [
             (kind == .connections ? L10n.text("common.connect") : L10n.text("common.edit"), { [weak self] in self?.doubleClick() }),
             (L10n.text("catalog_manager_controller.properties_2"), { [weak self] in self?.edit() }), (L10n.text("catalog_manager_controller.duplicate"), { [weak self] in self?.duplicate() }),
@@ -238,18 +309,19 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     private func add() {
         if kind == .connections { if let value = connectionEditor() { saveConnection(value) } }
-        else if let value = editCommand(), store.upsert(value) { reload() }
+        else if let value = editCommand(store: store, defaultGroup: folder ?? CommandGroup.defaultName), store.upsert(value) { reload() }
     }
     private func edit() {
         if kind == .connections, selectedProfiles.count == 1, let value = connectionEditor(selectedProfiles[0]) { saveConnection(value) }
-        else if kind == .commands, commands.indices.contains(table.selectedRow), let value = editCommand(commands[table.selectedRow]), store.upsert(value) { reload() }
+        else if kind == .commands, selectedIDs.count == 1, commands.indices.contains(table.selectedRow),
+                let value = editCommand(store: store, existing: commands[table.selectedRow]), store.upsert(value) { reload() }
     }
     private func duplicate() {
         if kind == .connections, selectedProfiles.count == 1 {
             var copy = selectedProfiles[0]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2"); copy.modifiedAt = Date()
             // Never create a broken password profile by copying only its UUID. Re-enter the secret.
             if let edit = connectionEditor(copy, requiresPassword: true) { saveConnection(edit) }
-        } else if kind == .commands, commands.indices.contains(table.selectedRow) {
+        } else if kind == .commands, selectedIDs.count == 1, commands.indices.contains(table.selectedRow) {
             var copy = commands[table.selectedRow]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2")
             if store.upsert(copy) { reload() }
         }
@@ -262,6 +334,10 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         }
     }
     private func mutate(_ body: (inout Catalog) throws -> Void) {
+        if kind == .commands {
+            if store.modify(body) { reload() }
+            return
+        }
         do {
             let previous = store.value
             var next = previous; try body(&next)
@@ -280,7 +356,12 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     private func remove() {
         let ids = selectedIDs
-        guard !ids.isEmpty, confirm(L10n.plural("catalog_manager_controller.delete_selected_entries", count: ids.count), L10n.text("catalog_manager_controller.open_sessions_will_stay_connected_deleting_a_connection_removes"), accept: L10n.text("common.delete")) else { return }
+        guard !ids.isEmpty else { return }
+        if kind == .commands {
+            guard confirmCommandDeletion(ids.count) else { return }
+        } else {
+            guard confirm(L10n.plural("catalog_manager_controller.delete_selected_entries", count: ids.count), L10n.text("catalog_manager_controller.open_sessions_will_stay_connected_deleting_a_connection_removes"), accept: L10n.text("common.delete")) else { return }
+        }
         mutate { if kind == .connections { $0.connections.removeAll { ids.contains($0.id) } } else { $0.commands.removeAll { ids.contains($0.id) } } }
     }
     private func move(_ delta: Int) {
@@ -289,7 +370,9 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             if kind == .connections, let index = profiles.firstIndex(where: { $0.id == id }), profiles.indices.contains(index + delta),
                let a = catalog.connections.firstIndex(where: { $0.id == id }),
                let b = catalog.connections.firstIndex(where: { $0.id == profiles[index + delta].id }) { catalog.connections.swapAt(a, b) }
-            else if kind == .commands, let index = catalog.commands.firstIndex(where: { $0.id == id }) { catalog.commands = Catalog.moved(catalog.commands, from: index, by: delta) }
+            else if kind == .commands, let index = commands.firstIndex(where: { $0.id == id }), commands.indices.contains(index + delta),
+                    let a = catalog.commands.firstIndex(where: { $0.id == id }),
+                    let b = catalog.commands.firstIndex(where: { $0.id == commands[index + delta].id }) { catalog.commands.swapAt(a, b) }
         }
     }
     private func extra() {
@@ -297,12 +380,39 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         if kind == .connections {
             let newValue = !selectedProfiles.allSatisfy(\.favorite)
             mutate { catalog in for index in catalog.connections.indices where ids.contains(catalog.connections[index].id) { catalog.connections[index].favorite = newValue; catalog.connections[index].modifiedAt = Date() } }
-        } else if commands.indices.contains(table.selectedRow) {
-            let item = commands[table.selectedRow]
-            if let name = askText(L10n.text("catalog_manager_controller.rename_command_group"), value: item.group) {
-                mutate { catalog in for index in catalog.commands.indices where catalog.commands[index].group == item.group { catalog.commands[index].group = name } }
-            }
+        } else { renameCommandGroup() }
+    }
+    private func addCommandGroup() {
+        guard let name = requestCommandGroupName(nil), store.modify({ try $0.addCommandGroup(name) }) else { return }
+        folder = name.trimmingCharacters(in: .whitespacesAndNewlines); reload()
+    }
+    private func renameCommandGroup() {
+        guard let source = folder, source != CommandGroup.defaultName,
+              let name = requestCommandGroupName(source), store.modify({ try $0.renameCommandGroup(source, to: name) }) else { return }
+        folder = name.trimmingCharacters(in: .whitespacesAndNewlines); reload()
+    }
+    private func removeCommandGroup() {
+        guard let source = folder, source != CommandGroup.defaultName else { return }
+        let count = store.value.commands.filter { $0.group == source }.count
+        let destination: String
+        if count == 0 {
+            guard confirmEmptyCommandGroupDeletion(source) else { return }
+            destination = CommandGroup.defaultName
+        } else {
+            guard let selected = chooseCommandGroup(store.value.allCommandGroups.filter { $0 != source },
+                L10n.text("command_groups.delete_title", CommandGroup.displayName(source)),
+                L10n.plural("command_groups.delete_detail", count: count), L10n.text("command_groups.delete_accept")) else { return }
+            destination = selected
         }
+        guard store.modify({ try $0.removeCommandGroup(source, movingCommandsTo: destination) }) else { return }
+        folder = destination; reload()
+    }
+    private func moveToCommandGroup() {
+        let ids = selectedIDs; guard !ids.isEmpty else { return }
+        guard let destination = chooseCommandGroup(store.value.allCommandGroups, L10n.text("command_groups.move"),
+            L10n.plural("command_groups.move_detail", count: ids.count), L10n.text("command_groups.move_accept")),
+              store.modify({ try $0.moveCommands(ids, to: destination) }) else { return }
+        reload()
     }
     private func askText(_ title: String, value: String) -> String? {
         let field = NSTextField(string: value); field.frame.size = NSSize(width: 420, height: 26)
