@@ -93,10 +93,12 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(controller.composer.undoManager).canRedo)
         try await wait { homes.allSatisfy { FileManager.default.fileExists(atPath: $0.appendingPathComponent("composer-sent").path) } }
         for home in homes { XCTAssertEqual(try String(contentsOf: home.appendingPathComponent("composer-sent"), encoding: .utf8), "SENT") }
-        controller.useCommand(QuickCommand(name: "危险标记测试", text: "printf BLOCKED > must-not-exist", mode: .execute, dangerous: true))
+        controller.useCommand(QuickCommand(name: "危险标记测试", text: "printf BLOCKED > must-not-exist", mode: .execute, dangerous: true),
+                              scope: .selectedSessions, selected: Set(sessions.map(\.id)))
         XCTAssertEqual(confirmations, 1)
         for home in homes { XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("must-not-exist").path)) }
-        controller.useCommand(QuickCommand(name: "取消后保留编辑", text: "printf BLOCKED > must-not-exist", mode: .preview, dangerous: true))
+        controller.useCommand(QuickCommand(name: "取消后保留编辑", text: "printf BLOCKED > must-not-exist", mode: .preview, dangerous: true),
+                              scope: .selectedSessions, selected: Set(sessions.map(\.id)))
         controller.composer.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
         controller.composer.breakUndoCoalescing()
         let draft = controller.composer.string
@@ -115,7 +117,7 @@ final class ComposerRoutingRegressionTests: XCTestCase {
         try await wait { FileManager.default.fileExists(atPath: homes[1].appendingPathComponent("temporary-target").path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: homes[0].appendingPathComponent("temporary-target").path))
         XCTAssertFalse(controller.hasTemporaryScope); XCTAssertEqual(controller.currentPlan()?.scope, .activeSession)
-        controller.useCommand(QuickCommand(name: "原范围", text: "printf BASE > ordinary-target", mode: .execute))
+        controller.useCommand(QuickCommand(name: "原范围", text: "printf BASE > ordinary-target", mode: .execute), scope: .activeSession)
         try await wait { FileManager.default.fileExists(atPath: homes[0].appendingPathComponent("ordinary-target").path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: homes[1].appendingPathComponent("ordinary-target").path))
         controller.useCommand(QuickCommand(name: "已失效预览", text: "echo NEVER", mode: .preview),

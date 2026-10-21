@@ -792,6 +792,7 @@
 "workspace_command_controller.confirm_execute" = "Confirm & Execute";
 "workspace_command_controller.confirm_send" = "Confirm & Send";
 "workspace_command_controller.enter_sends_and_executes_only_quick_commands_marked_as" = "Enter sends and executes. Only quick commands marked as dangerous require confirmation.";
+"workspace_command_controller.quick_command_focus_hint" = "Terminal focus: use this command's mode in that terminal. Composer focus: load a draft and press Enter or Send. Right-click to choose a delivery scope.";
 "workspace_command_controller.enter_sends_and_executes_shift_enter_inserts_a_newline" = "Enter sends and executes; Shift+Enter inserts a newline. Commands are sent to the scope selected on the left. Enter passwords and verification codes directly in the appropriate terminal.";
 "workspace_command_controller.execute" = "Execute";
 "workspace_command_controller.in_sessions.one" = "%2$@ in %1$@ Session?";

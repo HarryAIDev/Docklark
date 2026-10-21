@@ -792,6 +792,7 @@
 "workspace_command_controller.confirm_execute" = "确认执行";
 "workspace_command_controller.confirm_send" = "确认发送";
 "workspace_command_controller.enter_sends_and_executes_only_quick_commands_marked_as" = "回车直接发送并执行 · 仅标记为危险的快捷命令需确认";
+"workspace_command_controller.quick_command_focus_hint" = "焦点在终端：按命令模式操作该终端。焦点在撰写栏：仅加载草稿，回车或点击发送后执行。右键可指定发送范围。";
 "workspace_command_controller.enter_sends_and_executes_shift_enter_inserts_a_newline" = "回车发送并执行，Shift + 回车换行。按左侧范围直接发送；密码和验证码请在对应终端输入。";
 "workspace_command_controller.execute" = "执行";
 "workspace_command_controller.in_sessions.one" = "确认向 %1$@ 个会话%2$@？";

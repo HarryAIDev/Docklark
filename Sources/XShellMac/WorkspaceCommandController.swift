@@ -29,6 +29,11 @@ final class WorkspaceCommandController: NSObject {
         let scope: CommandSendScope
         let selected: Set<UUID>
     }
+    private struct TerminalTarget {
+        let sessionID: UUID
+        let generation: UUID
+        let paneID: UUID
+    }
     private var stagedRequest: ScopeRequest?
     var hasTemporaryScope: Bool { stagedRequest != nil }
     var preferredHeight: Double {
@@ -39,6 +44,7 @@ final class WorkspaceCommandController: NSObject {
     var workspaceProvider: () -> [SessionWindowController] = { SessionMoveCoordinator.shared.registeredWorkspaces }
     // Test injection avoids dismissing a real modal dialog from a test runner.
     var approveDelivery: ((String, String) -> Bool)?
+    var reportMessage: (String, String) -> Void = { message($0, $1) }
 
     init(workspace: SessionWindowController) {
         self.workspace = workspace
@@ -242,9 +248,12 @@ final class WorkspaceCommandController: NSObject {
         let commands = (workspace?.store.value.commands ?? []).filter { group == nil || $0.group == group }
         let buttons: [NSView] = commands.map { command in
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
+            button.refusesFirstResponder = true
+            button.prepareInvocation = { [weak self] in self?.prepareQuickCommand(command) ?? {} }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
-            button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)"; return button
+            button.toolTip = "\(command.group) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint")
+            return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
     }
@@ -324,23 +333,73 @@ final class WorkspaceCommandController: NSObject {
         useCommand(command, scope: .selectedSessions, selected: selected)
     }
     func useCommand(_ command: QuickCommand) {
-        useCommand(command, request: nil)
+        prepareQuickCommand(command)()
+    }
+    /// Capture at mouse-down, or immediately for accessibility/programmatic activation.
+    func prepareQuickCommand(_ command: QuickCommand) -> () -> Void {
+        let target: TerminalTarget?
+        if let workspace, let terminal = workspace.window?.firstResponder as? DocklarkTerminalView,
+           let session = workspace.sessions.first(where: { $0.terminal === terminal }),
+           let pane = workspace.layout.containing(session.id), pane.selected == session.id {
+            target = TerminalTarget(sessionID: session.id, generation: session.inputGeneration, paneID: pane.id)
+        } else { target = nil }
+        return { [weak self] in self?.useQuickCommand(command, target: target) }
+    }
+    private func focusedSession(for target: TerminalTarget) -> SSHSession? {
+        guard let workspace, workspace.acceptsCommandRouting, let window = workspace.window,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              let session = workspace.session(target.sessionID), session.ownerWindow === window,
+              session.terminal.window === window, window.firstResponder === session.terminal,
+              session.inputGeneration == target.generation,
+              let pane = workspace.layout.containing(session.id), pane.id == target.paneID, pane.selected == session.id else { return nil }
+        return session
+    }
+    private func useQuickCommand(_ command: QuickCommand, target: TerminalTarget?) {
+        guard let target else {
+            // Composer focus (or no recognized input focus) always stages a draft.
+            stageCommand(command, request: stagedRequest); return
+        }
+        guard let session = focusedSession(for: target) else {
+            reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); return
+        }
+        if command.mode == .preview {
+            stageCommand(command, request: ScopeRequest(scope: .selectedSessions, selected: [session.id])); return
+        }
+        guard session.canAcceptInput else {
+            reportMessage(L10n.text("common.command_not_sent"), L10n.text("ssh_session.the_terminal_cannot_accept_input_a_transfer_is_active")); return
+        }
+        let execute = command.mode == .execute
+        guard validateText(command.text, execute: execute),
+              confirmDelivery(command.text, execute: execute, required: command.dangerous, dangerous: command.dangerous, targets: [session]) else { return }
+        // A confirmation can reconnect, close, move or refocus a session. Never retarget.
+        guard focusedSession(for: target) === session, session.canAcceptInput else {
+            reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); refresh(); return
+        }
+        do {
+            if try !session.sendInteractiveInput(command.text, execute: execute, expectedGeneration: target.generation) {
+                reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.no_commands_were_added_to_the_send_queue"))
+            }
+        } catch { reportMessage(L10n.text("common.command_not_sent"), error.localizedDescription) }
+    }
+    private func stageCommand(_ command: QuickCommand, request: ScopeRequest?) {
+        guard let plan = makePlan(request) else { return }
+        stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
+        workspace?.focusComposer(); refresh()
     }
     func useCommand(_ command: QuickCommand, scope: CommandSendScope, selected: Set<UUID> = []) {
         useCommand(command, request: ScopeRequest(scope: scope, selected: selected))
     }
     private func useCommand(_ command: QuickCommand, request: ScopeRequest?) {
-        guard let plan = makePlan(request), plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
+        guard let plan = makePlan(request), plan.canSend else { reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
         if command.mode == .preview {
-            stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
-            workspace?.focusComposer(); refresh()
+            stageCommand(command, request: request)
         } else { _ = deliver(command.text, execute: command.mode == .execute, dangerous: command.dangerous, plan: plan, request: request) }
     }
     @objc private func submit() { sendComposer() }
     func sendComposer() {
         guard !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let plan = currentPlan(), let previous = stagedPlan ?? lastPlan, previous.hasSameTargets(as: plan) else {
-            message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets")); refresh(); return
+            reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets")); refresh(); return
         }
         if deliver(composer.string, execute: true, dangerous: stagedDanger, plan: plan, request: stagedRequest) {
             clearDraft(); composer.scrollRangeToVisible(NSRange(location: 0, length: 0)); refresh()
@@ -348,29 +407,37 @@ final class WorkspaceCommandController: NSObject {
     }
     @discardableResult
     private func deliver(_ text: String, execute: Bool, dangerous: Bool, plan: CommandDeliveryPlan, request: ScopeRequest?) -> Bool {
-        guard NSApp.modalWindow == nil, plan.canSend else { message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is")); return false }
-        do { try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate() }
-        catch { message(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
+        guard NSApp.modalWindow == nil, plan.canSend else { reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_target_is_authenticating_cannot_accept_input_or_is")); return false }
+        guard validateText(text, execute: execute) else { return false }
         let ids = Set(plan.recipients.map(\.sessionID))
         let targets = members.filter { ids.contains($0.1.id) }.map(\.1)
-        if dangerous || plan.requiresConfirmation {
-            let title = dangerous ? L10n.plural("workspace_command_controller.send_a_dangerous_command_to_sessions", count: targets.count) : L10n.plural("workspace_command_controller.in_sessions", count: targets.count, "\(execute ? L10n.text("workspace_command_controller.execute") : L10n.text("common.send"))")
-            let details = targets.map { WorkspaceMenuRules.displayTitle($0.displayName) + " · " + $0.endpointLabel }.joined(separator: "\n") +
-                "\n\n" + String(text.prefix(1000)) + L10n.text("workspace_command_controller.n_nmultiple_sessions_on_the_same_host_will_each")
-            guard approveDelivery?(title, details) ?? confirm(title, details, accept: execute ? L10n.text("workspace_command_controller.confirm_execute") : L10n.text("workspace_command_controller.confirm_send")) else { return false }
-        }
+        guard confirmDelivery(text, execute: execute, required: dangerous || plan.requiresConfirmation, dangerous: dangerous, targets: targets) else { return false }
         // Recheck every recipient even without a dialog. Dangerous-command confirmation
         // runs an event loop, so it must not bypass identity/generation/readiness checks.
         guard let current = makePlan(request), plan.canDeliver(comparedWith: current) else {
-            message(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); refresh(); return false
+            reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.a_session_reconnected_closed_became_busy_or_the_delivery")); refresh(); return false
         }
         var sent: [String] = []
         for recipient in plan.recipients {
             guard let session = targets.first(where: { $0.id == recipient.sessionID }),
                   session.sendCommand(text, execute: execute, expectedGeneration: recipient.generation, focusTerminal: false) else {
-                message(L10n.text("workspace_command_controller.command_delivery_incomplete"), sent.isEmpty ? L10n.text("workspace_command_controller.no_commands_were_added_to_the_send_queue") : L10n.text("workspace_command_controller.queued_sending_stopped_before_the_remaining_targets_do_not", "\(sent.joined(separator: "、"))")); return false
+                reportMessage(L10n.text("workspace_command_controller.command_delivery_incomplete"), sent.isEmpty ? L10n.text("workspace_command_controller.no_commands_were_added_to_the_send_queue") : L10n.text("workspace_command_controller.queued_sending_stopped_before_the_remaining_targets_do_not", "\(sent.joined(separator: "、"))")); return false
             }
             sent.append(WorkspaceMenuRules.displayTitle(session.displayName))
+        }
+        return true
+    }
+    private func validateText(_ text: String, execute: Bool) -> Bool {
+        do { try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate() }
+        catch { reportMessage(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
+        return true
+    }
+    private func confirmDelivery(_ text: String, execute: Bool, required: Bool, dangerous: Bool, targets: [SSHSession]) -> Bool {
+        if required {
+            let title = dangerous ? L10n.plural("workspace_command_controller.send_a_dangerous_command_to_sessions", count: targets.count) : L10n.plural("workspace_command_controller.in_sessions", count: targets.count, "\(execute ? L10n.text("workspace_command_controller.execute") : L10n.text("common.send"))")
+            let details = targets.map { WorkspaceMenuRules.displayTitle($0.displayName) + " · " + $0.endpointLabel }.joined(separator: "\n") +
+                "\n\n" + String(text.prefix(1000)) + L10n.text("workspace_command_controller.n_nmultiple_sessions_on_the_same_host_will_each")
+            guard approveDelivery?(title, details) ?? confirm(title, details, accept: execute ? L10n.text("workspace_command_controller.confirm_execute") : L10n.text("workspace_command_controller.confirm_send")) else { return false }
         }
         return true
     }

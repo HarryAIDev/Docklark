@@ -497,10 +497,20 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             message(L10n.text("common.command_not_sent"), L10n.text("ssh_session.the_terminal_cannot_accept_input_a_transfer_is_active")); return false
         }
         do {
-            try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
-            guard enqueue(Array(text.utf8) + (execute ? [13] : [])) else { return false }
+            guard try enqueueCommandText(text, execute: execute) else { return false }
             if focusTerminal { ownerWindow?.makeFirstResponder(terminal) }; return true
         } catch { message(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
+    }
+    /// Explicit input to a captured terminal can answer authentication prompts, just like typing.
+    /// Composer/broadcast delivery must continue to use sendCommand and canSendCommands.
+    @discardableResult
+    func sendInteractiveInput(_ text: String, execute: Bool, expectedGeneration: UUID) throws -> Bool {
+        guard canAcceptInput, expectedGeneration == inputGeneration else { return false }
+        return try enqueueCommandText(text, execute: execute)
+    }
+    private func enqueueCommandText(_ text: String, execute: Bool) throws -> Bool {
+        try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
+        return enqueue(Array(text.utf8) + (execute ? [13] : []))
     }
     @discardableResult
     private func enqueue(_ bytes: [UInt8]) -> Bool {

@@ -21,6 +21,9 @@ final class ActionMenuItem: NSMenuItem {
 @MainActor
 final class ActionButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
+    // Opt-in snapshot before AppKit starts mouse tracking, which can run an event loop.
+    var prepareInvocation: (() -> (() -> Void))?
+    private var preparedInvocation: (() -> Void)?
     private let actionFile: String
     private let actionLine: UInt
     init(_ title: String, file: String = #fileID, line: UInt = #line, action: @escaping () -> Void) {
@@ -32,9 +35,15 @@ final class ActionButton: WorkspaceHoverButton {
         font = .systemFont(ofSize: 12)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func mouseDown(with event: NSEvent) {
+        if !event.modifierFlags.contains(.control) { preparedInvocation = prepareInvocation?() }
+        defer { preparedInvocation = nil }
+        super.mouseDown(with: event)
+    }
     @objc private func invoke() {
         let trace = RuntimeTrace("ui", "button_action", file: actionFile, line: actionLine)
-        handler?(); trace.finish(handler == nil ? "no_handler" : "returned")
+        let invocation = preparedInvocation ?? prepareInvocation?() ?? handler
+        invocation?(); trace.finish(invocation == nil ? "no_handler" : "returned")
     }
 }
 @MainActor

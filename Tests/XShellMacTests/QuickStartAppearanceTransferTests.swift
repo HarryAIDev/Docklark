@@ -6,12 +6,12 @@ import SessionCore
 
 @MainActor
 final class QuickStartAppearanceTransferTests: XCTestCase {
-    private func workspace(showsStartPage: Bool = true) throws -> SessionWindowController {
+    private func workspace(showsStartPage: Bool = true, opacity: WindowOpacitySettings = .shared) throws -> SessionWindowController {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = CatalogStore(url: directory.appendingPathComponent("catalog.json"))
         let workspace = SessionWindowController(store: store, allowsConnections: false,
-            recents: RecentConnectionsStore(persists: false), showsStartPage: showsStartPage)
+            recents: RecentConnectionsStore(persists: false), showsStartPage: showsStartPage, opacity: opacity)
         workspace.showWindow(nil)
         addTeardownBlock { @MainActor in workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
         return workspace
@@ -87,7 +87,10 @@ final class QuickStartAppearanceTransferTests: XCTestCase {
         XCTAssertTrue(RecentConnectionsStore(defaults: defaults).value.entries.isEmpty)
     }
     func testIndependentColorsLiveProfileOverridesAndBufferPreservation() async throws {
-        let workspace = try workspace(); workspace.window?.appearance = NSAppearance(named: .aqua)
+        // Compare palette colors independently of the workspace's default glass opacity.
+        let opacity = WindowOpacitySettings(defaults: defaults(), reduceTransparency: { false })
+        opacity.set(enabled: false, percent: 100)
+        let workspace = try workspace(opacity: opacity); workspace.window?.appearance = NSAppearance(named: .aqua)
         let colorDefaults = defaults(), colors = TerminalColorSettings(defaults: colorDefaults)
         XCTAssertEqual(colors.scheme, .dark)
         var profile = ConnectionProfile(name: "颜色示例", host: "example.invalid", username: "u")
