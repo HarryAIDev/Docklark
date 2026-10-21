@@ -5,6 +5,9 @@ import SessionCore
 final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let workspaceID = UUID()
     lazy var commandController = WorkspaceCommandController(workspace: self)
+    lazy var connectionActions = ConnectionActions(store: store, colors: colorSettings,
+        canPerform: { [weak self] in self?.acceptsCommandRouting == true },
+        onConnect: { [weak self] in self?.open($0) })
     var acceptsCommandRouting: Bool { !isClosed && !closeAfterExit }
     let store: CatalogStore
     let recents: RecentConnectionsStore
@@ -165,6 +168,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         toolbar.identifier = NSUserInterfaceItemIdentifier("Docklark.ToolbarHost")
         let composer = commandController.view
         favoriteBar.scrollsVerticallyToHorizontally = true; favoriteBar.coordinatesButtonHover = true
+        favoriteBar.identifier = NSUserInterfaceItemIdentifier("Docklark.FavoritesBar")
         favoriteBar.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
         commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
         let stack = NSStackView(views: [favoriteBar, toolbar, layoutContainer, composer])
@@ -230,9 +234,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         }
         storage.values.compactMap(\.home).forEach { $0.reload() }
         let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
-            let button = ActionButton(profile.name) { [weak self] in self?.open(profile) }
+            let id = profile.id
+            let button = ActionButton(profile.name) { [weak self] in self?.connectionActions.connect([id]) }
+            button.identifier = NSUserInterfaceItemIdentifier("Docklark.Favorite." + id.uuidString)
             button.hoverFeedback.enabled = true
-            button.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
+            button.contextMenuProvider = { [weak self] in self?.connectionActions.menu(for: [id]) ?? NSMenu() }
             button.toolTip = "\(ConnectionFolder.displayPath(profile.group)) · \(profile.username)@\(profile.host):\(profile.port)"; return button
         }
         favoriteBar.replace([label(L10n.text("common.favorites_2"), small: true)] + (favorites.isEmpty ? [label(L10n.text("session_window_controller.add_favorites_in_connection_manager"), small: true)] : favorites))

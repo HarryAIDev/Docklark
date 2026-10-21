@@ -19,6 +19,10 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     let kind: Kind
     let store: CatalogStore
     var onConnect: ((ConnectionProfile) -> Void)?
+    private var isClosed = false
+    lazy var connectionActions = ConnectionActions(store: store,
+        canPerform: { [weak self] in self.map { !$0.isClosed } ?? false },
+        onConnect: { [weak self] in self?.onConnect?($0) })
     private let search = NSSearchField()
     private let table = NSTableView()
     private let outline = NSOutlineView()
@@ -149,6 +153,8 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         reload(); window.center(); fitCommandColumns()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func showWindow(_ sender: Any?) { isClosed = false; super.showWindow(sender) }
+    func windowWillClose(_ notification: Notification) { isClosed = true }
     func windowDidResize(_ notification: Notification) { fitCommandColumns() }
     private func fitCommandColumns() {
         guard kind == .commands, let scroll = table.enclosingScrollView else { return }
@@ -288,39 +294,28 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             }
             return
         }
-        let entries: [(String, () -> Void)] = [
-            (kind == .connections ? L10n.text("common.connect") : L10n.text("common.edit"), { [weak self] in self?.doubleClick() }),
-            (L10n.text("catalog_manager_controller.properties_2"), { [weak self] in self?.edit() }), (L10n.text("catalog_manager_controller.duplicate"), { [weak self] in self?.duplicate() }),
-            (favoriteButton.title, { [weak self] in self?.extra() }), (L10n.text("common.delete_2"), { [weak self] in self?.remove() })
-        ]
-        for (title, action) in entries { let item = ActionMenuItem(title, action: action); item.isEnabled = !selectedIDs.isEmpty; menu.addItem(item) }
-        if kind == .connections { menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() }) }
+        connectionActions.populate(menu, ids: selectedIDs, defaultFolder: folder ?? "默认")
     }
     @objc private func doubleClick() {
         if kind == .commands { edit(); return }
-        let values = selectedProfiles
-        guard !values.isEmpty else { return }
-        if values.count > 1, !confirm(L10n.plural("catalog_manager_controller.connect_to_selected_hosts", count: values.count), L10n.text("catalog_manager_controller.each_connection_opens_in_its_own_ssh_tab_input"), accept: L10n.text("common.connect")) { return }
-        values.forEach { onConnect?($0) }
+        connectionActions.connect(selectedIDs)
     }
-    private func connectionEditor(_ profile: ConnectionProfile? = nil, requiresPassword: Bool = false) -> ConnectionEdit? {
-        ConnectionEditorController(existing: profile, defaultGroup: folder ?? "默认", groups: store.value.allConnectionFolders,
-            keyReferences: store.value.connections.map(\.identityFile), requiresPassword: requiresPassword).run()
+    private func connectionEditor() -> ConnectionEdit? {
+        ConnectionEditorController(defaultGroup: folder ?? "默认", groups: store.value.allConnectionFolders,
+            keyReferences: store.value.connections.map(\.identityFile)).run()
     }
     private func add() {
         if kind == .connections { if let value = connectionEditor() { saveConnection(value) } }
         else if let value = editCommand(store: store, defaultGroup: folder ?? CommandGroup.defaultName), store.upsert(value) { reload() }
     }
     private func edit() {
-        if kind == .connections, selectedProfiles.count == 1, let value = connectionEditor(selectedProfiles[0]) { saveConnection(value) }
+        if kind == .connections, selectedProfiles.count == 1 { connectionActions.edit(selectedProfiles[0].id) }
         else if kind == .commands, selectedIDs.count == 1, commands.indices.contains(table.selectedRow),
                 let value = editCommand(store: store, existing: commands[table.selectedRow]), store.upsert(value) { reload() }
     }
     private func duplicate() {
         if kind == .connections, selectedProfiles.count == 1 {
-            var copy = selectedProfiles[0]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2"); copy.modifiedAt = Date()
-            // Never create a broken password profile by copying only its UUID. Re-enter the secret.
-            if let edit = connectionEditor(copy, requiresPassword: true) { saveConnection(edit) }
+            connectionActions.duplicate(selectedProfiles[0].id)
         } else if kind == .commands, selectedIDs.count == 1, commands.indices.contains(table.selectedRow) {
             var copy = commands[table.selectedRow]; copy.id = UUID(); copy.name = String(copy.name.prefix(60)) + L10n.text("common.copy_2")
             if store.upsert(copy) { reload() }
@@ -357,12 +352,9 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private func remove() {
         let ids = selectedIDs
         guard !ids.isEmpty else { return }
-        if kind == .commands {
-            guard confirmCommandDeletion(ids.count) else { return }
-        } else {
-            guard confirm(L10n.plural("catalog_manager_controller.delete_selected_entries", count: ids.count), L10n.text("catalog_manager_controller.open_sessions_will_stay_connected_deleting_a_connection_removes"), accept: L10n.text("common.delete")) else { return }
-        }
-        mutate { if kind == .connections { $0.connections.removeAll { ids.contains($0.id) } } else { $0.commands.removeAll { ids.contains($0.id) } } }
+        if kind == .connections { connectionActions.remove(ids); return }
+        guard confirmCommandDeletion(ids.count) else { return }
+        mutate { $0.commands.removeAll { ids.contains($0.id) } }
     }
     private func move(_ delta: Int) {
         guard selectedIDs.count == 1, let id = selectedIDs.first, table.sortDescriptors.isEmpty, search.stringValue.isEmpty else { return }
@@ -379,7 +371,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let ids = selectedIDs
         if kind == .connections {
             let newValue = !selectedProfiles.allSatisfy(\.favorite)
-            mutate { catalog in for index in catalog.connections.indices where ids.contains(catalog.connections[index].id) { catalog.connections[index].favorite = newValue; catalog.connections[index].modifiedAt = Date() } }
+            connectionActions.setFavorite(newValue, ids: ids)
         } else { renameCommandGroup() }
     }
     private func addCommandGroup() {
@@ -415,11 +407,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         reload()
     }
     private func askText(_ title: String, value: String) -> String? {
-        let field = NSTextField(string: value); field.frame.size = NSSize(width: 420, height: 26)
-        let alert = NSAlert(); alert.messageText = title; alert.accessoryView = field
-        alert.informativeText = L10n.text("catalog_manager_controller.separate_folders_with_for_example_production_aws")
-        alert.addButton(withTitle: L10n.text("common.ok")); alert.addButton(withTitle: L10n.text("common.cancel")); alert.window.initialFirstResponder = field
-        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+        requestConnectionFolder(title, value: value)
     }
     private func addFolder() {
         guard let path = askText(L10n.text("catalog_manager_controller.new_group_folder_2"), value: folder.map { $0 + L10n.text("catalog_manager_controller.new_group") } ?? L10n.text("catalog_manager_controller.new_group_2")) else { return }
@@ -439,8 +427,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         mutate { try $0.removeConnectionFolder(folder) }
     }
     private func moveToFolder() {
-        let ids = selectedIDs; guard !ids.isEmpty else { return }
-        if let destination = askText(L10n.text("catalog_manager_controller.move_selected_connections_to_folder"), value: folder ?? "默认") { mutate { try $0.moveConnections(ids, to: destination) } }
+        connectionActions.move(selectedIDs, defaultFolder: folder ?? "默认")
     }
     private func importConnections() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false

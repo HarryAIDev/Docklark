@@ -88,10 +88,10 @@ final class CatalogStore {
         catch { reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false }
     }
     @discardableResult
-    func modifyConnections(_ body: (inout Catalog) throws -> Void) async -> Bool {
+    func modifyConnections(ifCurrent: () -> Bool = { true }, _ body: (inout Catalog) throws -> Void) async -> Bool {
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
-        guard canWrite(), !Task.isCancelled else { return false }
+        guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
         do {
             var next = value; try body(&next); retainGroups(&next)
@@ -109,13 +109,14 @@ final class CatalogStore {
         try await body()
     }
     @discardableResult
-    func upsert(_ edit: ConnectionEdit) async -> Bool {
-        guard canWrite() else { return false }
+    func upsert(_ edit: ConnectionEdit, ifCurrent: () -> Bool = { true }) async -> Bool {
+        guard ifCurrent(), canWrite() else { return false }
         if edit.profile.authenticationMethod == .password, let preparePasswordAccess,
            !(await preparePasswordAccess(edit.profile.credentialAccount)) { return false }
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
-        guard canWrite(), !Task.isCancelled else { return false }
+        // A UI request may outlive its connection/window while awaiting access or another save.
+        guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
         let profile = edit.profile
         var next = value

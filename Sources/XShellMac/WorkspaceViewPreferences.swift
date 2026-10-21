@@ -161,6 +161,7 @@ class WorkspaceHoverPopUpButton: NSPopUpButton, WorkspaceHoverTarget, HoverToolt
 @MainActor
 class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget, HoverTooltipTarget {
     var contextMenuProvider: (() -> NSMenu)?
+    var presentContextMenu: (NSMenu, NSEvent, NSView) -> Void = { NSMenu.popUpContextMenu($0, with: $1, for: $2) }
     lazy var hoverFeedback = ButtonHoverFeedback(self)
     lazy var tooltipFeedback = HoverTooltipFeedback(self)
     override var toolTip: String? {
@@ -184,11 +185,17 @@ class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget, HoverTooltipTarget {
     override func viewWillMove(toSuperview newSuperview: NSView?) { tooltipFeedback.invalidate(); super.viewWillMove(toSuperview: newSuperview) }
     override func viewDidHide() { super.viewDidHide(); tooltipFeedback.invalidate(); hoverFeedback.setHovered(false, animated: false) }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
+    private func showContextMenu(for event: NSEvent) -> Bool {
+        guard let menu = contextMenuProvider?() else { return false }
+        presentContextMenu(menu, event, self); return true
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        HoverTooltipController.shared.dismiss()
+        if !showContextMenu(for: event) { super.rightMouseDown(with: event) }
+    }
     override func mouseDown(with event: NSEvent) {
         HoverTooltipController.shared.dismiss()
-        if event.modifierFlags.contains(.control), let menu = contextMenuProvider?() {
-            NSMenu.popUpContextMenu(menu, with: event, for: self); return
-        }
+        if event.modifierFlags.contains(.control), showContextMenu(for: event) { return }
         super.mouseDown(with: event)
     }
 }
