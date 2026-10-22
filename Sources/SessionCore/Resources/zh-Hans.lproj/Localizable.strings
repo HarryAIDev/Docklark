@@ -397,6 +397,7 @@
 "session_window_controller.disconnect_close" = "断开并关闭";
 "session_window_controller.docklark_ssh_workspace" = "Docklark · 运维工作台";
 "session_window_controller.enter_a_six_digit_hexadecimal_color_such_as_d9d9d9" = "请输入六位十六进制颜色，例如 #D9D9D9。";
+"session_window_controller.favorite_connection_tooltip" = "%1$@\n%2$@\n目录：%3$@";
 "session_window_controller.only_this_tab_will_disconnect_temporary_files_from_active" = "只断开这个标签。传输中的临时文件将清理。";
 "session_window_controller.reconnect" = "重新连接“%1$@”？";
 "session_window_controller.rename_tab" = "重命名当前标签";

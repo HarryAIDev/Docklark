@@ -186,9 +186,13 @@ private final class HoverTooltipPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     func setText(_ text: String, maximumSize: NSSize) -> NSSize {
         textField.stringValue = text
-        let measured = (text as NSString).boundingRect(with: NSSize(width: max(1, maximumSize.width - 16), height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: textField.font!])
-        let size = NSSize(width: min(maximumSize.width, ceil(measured.width) + 16), height: min(maximumSize.height, ceil(measured.height) + 10))
+        let cell = textField.cell!
+        var textBounds = NSRect(x: 0, y: 0, width: max(1, maximumSize.width - 16), height: CGFloat.greatestFiniteMagnitude)
+        let width = min(maximumSize.width, ceil(cell.cellSize(forBounds: textBounds).width) + 16)
+        // Measure the actual cell again at its final width so its padding and wrapping fit vertically.
+        textBounds.size.width = max(1, width - 16)
+        let height = min(maximumSize.height, ceil(cell.cellSize(forBounds: textBounds).height) + 10)
+        let size = NSSize(width: width, height: height)
         textField.frame = NSRect(x: 8, y: 5, width: size.width - 16, height: size.height - 10)
         contentView?.setFrameSize(size)
         return size

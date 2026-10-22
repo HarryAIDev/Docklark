@@ -35,6 +35,14 @@ final class HoverTooltipTests: XCTestCase {
         let point = point(at: view); tooltip.pointerLocation = { _ in point }; tooltip.updatePointer(in: view.window)
     }
     private func waitForTooltip() async throws { try await Task.sleep(for: .milliseconds(380)) }
+    private func captureTooltip(named name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"], let panel = tooltip.tooltipWindow else { return }
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        panel.contentView?.displayIfNeeded()
+        let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", String(panel.windowNumber), directory + "/" + name + ".png"]
+        try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
+    }
 
     func testTooltipWaits300MillisecondsAndPreservesInputFocusInBothThemes() async throws {
         let (window, button, _, _) = try await fixture()
@@ -54,13 +62,49 @@ final class HoverTooltipTests: XCTestCase {
             XCTAssertFalse(tooltip.tooltipWindow?.canBecomeKey ?? true)
             XCTAssertTrue(window.firstResponder === responder); XCTAssertTrue(NSApp.keyWindow === keyWindow)
             print("Tooltip \(name) presentation: \(Int(delay * 1000)) ms")
-            if let directory = ProcessInfo.processInfo.environment["XSHELL_UI_EVIDENCE"], let panel = tooltip.tooltipWindow {
-                try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-                let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                capture.arguments = ["-x", "-o", "-l", String(panel.windowNumber), directory + "/tooltip-\(name).png"]
-                try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
-            }
+            try captureTooltip(named: "tooltip-" + name)
             tooltip.dismiss()
+        }
+    }
+
+    func testConnectionTooltipTextFitsWhenReusingPanelInBothThemes() async throws {
+        let (window, button, _, _) = try await fixture()
+        let responder = window.firstResponder
+        let longHost = Array(repeating: "long-host-name", count: 12).joined(separator: ".") + ".example.test"
+        let cases = [
+            ("original", "默认 · tester@192.0.2.10:2222"),
+            ("favorite", "开发服务器\ntester@server.example.test:22\n目录：默认"),
+            ("long-name", String(repeating: "很长的连接名称与说明 ", count: 15) + "\ntester@host.example.test:22\n目录：正式/数据库"),
+            ("long-address", "长地址服务器\ntester@\(longHost):2222\n目录：正式/数据库"),
+            ("short", "短提示")
+        ]
+        var reusedPanel: NSWindow?
+        for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            var heights: [CGFloat] = []
+            for (name, text) in cases {
+                button.toolTip = text; hover(button); try await waitForTooltip()
+                XCTAssertTrue(tooltip.isVisible); XCTAssertEqual(tooltip.displayedText, text)
+                let panel = try XCTUnwrap(tooltip.tooltipWindow), content = try XCTUnwrap(panel.contentView)
+                content.layoutSubtreeIfNeeded()
+                let field = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first)
+                XCTAssertEqual(field.stringValue, text)
+                // Inspect the final control's required drawing area, not just the stored tooltip string.
+                let required = try XCTUnwrap(field.cell).cellSize(forBounds:
+                    NSRect(x: 0, y: 0, width: field.bounds.width, height: CGFloat.greatestFiniteMagnitude))
+                XCTAssertGreaterThanOrEqual(field.bounds.height, ceil(required.height), "\(theme)/\(name): clipped text")
+                XCTAssertGreaterThanOrEqual(field.bounds.width, ceil(required.width), "\(theme)/\(name): clipped text")
+                XCTAssertTrue(content.bounds.contains(field.frame)); XCTAssertTrue(field.visibleRect.contains(field.bounds))
+                XCTAssertTrue(try XCTUnwrap(window.screen).visibleFrame.contains(panel.frame))
+                XCTAssertLessThanOrEqual(panel.frame.width, 376)
+                XCTAssertTrue(window.firstResponder === responder)
+                if let reusedPanel { XCTAssertTrue(panel === reusedPanel) }
+                else { reusedPanel = panel }
+                heights.append(panel.frame.height)
+                try captureTooltip(named: "tooltip-\(name)-\(theme)")
+                tooltip.dismiss()
+            }
+            XCTAssertLessThan(try XCTUnwrap(heights.last), heights[1])
         }
     }
 

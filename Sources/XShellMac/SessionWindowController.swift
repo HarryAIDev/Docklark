@@ -239,7 +239,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             button.identifier = NSUserInterfaceItemIdentifier("Docklark.Favorite." + id.uuidString)
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.connectionActions.menu(for: [id]) ?? NSMenu() }
-            button.toolTip = "\(ConnectionFolder.displayPath(profile.group)) · \(profile.username)@\(profile.host):\(profile.port)"; return button
+            button.toolTip = L10n.text("session_window_controller.favorite_connection_tooltip", profile.name,
+                "\(profile.username)@\(profile.host):\(profile.port)", ConnectionFolder.displayPath(profile.group))
+            return button
         }
         favoriteBar.replace([label(L10n.text("common.favorites_2"), small: true)] + (favorites.isEmpty ? [label(L10n.text("session_window_controller.add_favorites_in_connection_manager"), small: true)] : favorites))
         commandController.reloadCatalog()
