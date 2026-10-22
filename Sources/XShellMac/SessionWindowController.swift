@@ -385,6 +385,22 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let index = pane.tabs.firstIndex(of: pane.selected ?? UUID()) ?? 0
         select(pane.tabs[(index + delta + pane.tabs.count) % pane.tabs.count])
     }
+    func selectWindowRelative(_ delta: Int) {
+        guard acceptsSessionMoves else { return }
+        let ids = layout.tabs.filter { id in
+            guard let entry = storage[id], !closingIDs.contains(id) else { return false }
+            return entry.session?.state != .closing && entry.session?.state != .closed
+        }
+        guard ids.count > 1, delta % ids.count != 0 else { return }
+        let focused = (window?.firstResponder as? DocklarkTerminalView).flatMap { terminal in
+            sessions.first { $0.terminal === terminal && layout.containing($0.id)?.selected == $0.id }?.id
+        }
+        let current = focused ?? selectedTabID
+        let index = current.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? ids.count - 1 : 0)
+        let next = (index + delta % ids.count + ids.count) % ids.count
+        commandController.preserveDraftForTabNavigation()
+        select(ids[next])
+    }
     func canMove(_ id: UUID) -> Bool {
         acceptsSessionMoves && storage[id] != nil && storage[id]?.session?.isClosing != true && !closingIDs.contains(id)
     }

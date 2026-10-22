@@ -252,11 +252,13 @@ final class DocklarkTerminalView: TerminalView {
 @MainActor
 final class DocklarkWindow: NSWindow {
     private let arrowKeys = TerminalArrowKeyRouting()
+    private let tabKeys = WorkspaceTabKeyRouting()
     private var interruptPresses: [UInt16: TerminalInterruptPress] = [:]
     private var navigationPresses: [UInt16: TerminalInterruptPress] = [:]
     func hasInterruptPress(_ keyCode: UInt16) -> Bool { interruptPresses[keyCode] != nil }
     func hasNavigationPress(_ keyCode: UInt16) -> Bool { navigationPresses[keyCode] != nil }
     func hasArrowPress(_ keyCode: UInt16) -> Bool { arrowKeys.owns(keyCode) }
+    func hasTabSwitchPress(_ keyCode: UInt16) -> Bool { tabKeys.owns(keyCode) }
     func cancelArrowKeys(for terminal: DocklarkTerminalView? = nil) { arrowKeys.invalidate(for: terminal) }
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -271,6 +273,7 @@ final class DocklarkWindow: NSWindow {
     }
     override func resignKey() {
         arrowKeys.invalidate()
+        tabKeys.invalidate()
         (firstResponder as? DocklarkTerminalView)?.cancelMouseGestures()
         interruptPresses.removeAll()
         for (code, press) in navigationPresses { press.terminal?.navigationKeyPresses.removeValue(forKey: code) }
@@ -279,6 +282,7 @@ final class DocklarkWindow: NSWindow {
     }
     override func close() {
         arrowKeys.invalidate()
+        tabKeys.reset()
         super.close()
     }
     override func sendEvent(_ event: NSEvent) {
@@ -304,6 +308,7 @@ final class DocklarkWindow: NSWindow {
     }
     func routeKeyRelease(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
         guard event.type == .keyUp else { return false }
+        if tabKeys.keyUp(event) { return true }
         if arrowKeys.keyUp(event, in: self, isKeyWindow: isKeyWindow) { return true }
         if let press = navigationPresses.removeValue(forKey: event.keyCode) {
             if isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
@@ -330,6 +335,7 @@ final class DocklarkWindow: NSWindow {
     /// The OS supplies isKeyWindow in production. Explicit state makes positive and negative
     /// routing branches testable without requesting focus from a headless CI WindowServer.
     func routeShortcut(_ event: NSEvent, isKeyWindow: Bool) -> Bool {
+        if tabKeys.keyDown(event, in: self, isKeyWindow: isKeyWindow) { return true }
         // Menu tracking keeps the terminal as first responder. Its navigation
         // keys belong to AppKit until the menu closes, not to the remote shell.
         guard RunLoop.current.currentMode != .eventTracking else { arrowKeys.invalidate(); return false }

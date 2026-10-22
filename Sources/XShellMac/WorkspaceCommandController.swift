@@ -162,6 +162,20 @@ final class WorkspaceCommandController: NSObject {
     private func clearDraft() {
         composer.replaceDraft(with: ""); stagedDanger = false; stagedPlan = nil; stagedRequest = nil
     }
+    /// Keyboard navigation keeps the draft with its original recipients. Reuse the
+    /// visible temporary-target UI instead of silently retargeting text to another host.
+    func preserveDraftForTabNavigation() {
+        refresh()
+        guard !composer.string.isEmpty, let previous = lastPlan,
+              [.activeSession, .currentPane, .visibleSessions].contains(previous.scope) else { return }
+        let request = ScopeRequest(scope: .selectedSessions, selected: Set(previous.recipients.map(\.sessionID)))
+        guard let plan = makePlan(request), let workspace else { return }
+        let expected = CommandDeliveryPlan(scope: .selectedSessions, windowID: workspace.workspaceID,
+            activeSession: nil, selected: request.selected, candidates: previous.recipients)
+        guard expected.hasSameTargets(as: plan) else { return }
+        stagedRequest = request; stagedPlan = plan; lastPlan = plan
+        refresh()
+    }
     @objc func cancelTemporaryCommand() { clearDraft(); lastPlan = nil; refresh() }
     func setScope(_ value: CommandSendScope) {
         if stagedRequest != nil { clearDraft(); lastPlan = nil }
