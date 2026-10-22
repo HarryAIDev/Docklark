@@ -6,7 +6,7 @@ import XCTest
 final class ConnectionCategoryNavigationTests: XCTestCase {
     func testCategoriesUseHorizontalControlWithoutRotatedNativeTabs() async throws {
         _ = NSApplication.shared
-        let editor = ConnectionEditorController()
+        let editor = makeConnectionEditor()
         defer { editor.window?.close() }
         let window = try XCTUnwrap(editor.window); window.makeKeyAndOrderFront(nil)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -20,7 +20,7 @@ final class ConnectionCategoryNavigationTests: XCTestCase {
     }
     func testCategorySelectionSynchronizesInBothDirectionsAndKeepsInput() async throws {
         _ = NSApplication.shared
-        let editor = ConnectionEditorController()
+        let editor = makeConnectionEditor()
         defer { editor.window?.close() }
         editor.nameField.stringValue = "未保存的名称"; editor.hostField.stringValue = "example.test"
         for _ in 0..<3 {
@@ -36,7 +36,7 @@ final class ConnectionCategoryNavigationTests: XCTestCase {
     }
     func testBasicRowsFitBelowHorizontalNavigation() async throws {
         _ = NSApplication.shared
-        let editor = ConnectionEditorController()
+        let editor = makeConnectionEditor()
         defer { editor.window?.close() }
         let window = try XCTUnwrap(editor.window); window.makeKeyAndOrderFront(nil)
         let root = try XCTUnwrap(window.contentView); root.layoutSubtreeIfNeeded()

@@ -70,11 +70,11 @@ final class LanguageSettingsTests: XCTestCase {
 
     func testDefaultFolderPickerPreservesStoredPathAndUserInput() {
         _ = NSApplication.shared
-        let editor = ConnectionEditorController(groups: ["默认", "生产/数据库"])
+        let editor = makeConnectionEditor(groups: ["默认", "生产/数据库"])
         defer { editor.window?.close() }
-        XCTAssertEqual(editor.groupField.stringValue, L10n.text("folder.default"))
+        XCTAssertEqual(editor.groupPicker.titleOfSelectedItem, L10n.text("folder.default"))
         XCTAssertEqual(editor.selectedGroupPath, "默认")
-        editor.groupField.stringValue = "自定义目录"
+        XCTAssertTrue(editor.groupPicker.createFolder("自定义目录"))
         XCTAssertEqual(editor.selectedGroupPath, "自定义目录")
     }
 
@@ -97,7 +97,7 @@ final class LanguageSettingsTests: XCTestCase {
     func testDefaultDisplayNameDoesNotChangeAnExistingCustomDefaultFolder() {
         _ = NSApplication.shared
         for path in ["默认", "Default"] {
-            let editor = ConnectionEditorController(existing: ConnectionProfile(group: path), groups: ["默认", "Default"])
+            let editor = makeConnectionEditor(existing: ConnectionProfile(group: path), groups: ["默认", "Default"])
             XCTAssertEqual(editor.selectedGroupPath, path)
             editor.window?.close()
         }

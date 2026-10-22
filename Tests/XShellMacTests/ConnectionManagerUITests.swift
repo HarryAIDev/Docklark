@@ -8,12 +8,12 @@ final class ConnectionManagerUITests: XCTestCase {
     private func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
     func testCategoryEditorKeepsAuthenticationRowsAndAddsSSHSections() async throws {
         _ = NSApplication.shared
-        let controller = ConnectionEditorController(defaultGroup: "正式/数据库", groups: ["默认", "正式/数据库"])
+        let controller = makeConnectionEditor(defaultGroup: "正式/数据库", groups: ["默认", "正式/数据库"])
         defer { controller.window?.close() }
         let window = try XCTUnwrap(controller.window); window.makeKeyAndOrderFront(nil)
         let root = try XCTUnwrap(window.contentView); root.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.categoryTabs.numberOfTabViewItems, 4)
-        XCTAssertEqual(controller.groupField.stringValue, "正式/数据库")
+        XCTAssertEqual(controller.groupPicker.titleOfSelectedItem, "正式/数据库")
         XCTAssertEqual(controller.formRows.count, 11)
         XCTAssertFalse(window.styleMask.contains(.resizable))
         let titles = descendants(root).compactMap { ($0 as? NSButton)?.title }

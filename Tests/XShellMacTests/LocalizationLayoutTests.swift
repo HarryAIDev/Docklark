@@ -31,7 +31,7 @@ final class LocalizationLayoutTests: XCTestCase {
         menus.installMenuRow(in: workspace)
         try capture(workspace.window, name: "workspace")
 
-        let editor = ConnectionEditorController(groups: ["默认", "生产/数据库"])
+        let editor = makeConnectionEditor(groups: ["默认", "生产/数据库"])
         defer { editor.window?.close() }
         try capture(editor.window, name: "connection")
         let page = try XCTUnwrap(editor.categoryTabs.selectedTabViewItem?.view)

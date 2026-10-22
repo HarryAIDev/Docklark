@@ -58,7 +58,7 @@ extension DocklarkTerminalView {
     }
     private func editKeyMappings() {
         let input = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 180))
-        input.isRichText = false; input.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        input.isRichText = false; input.allowsUndo = true; input.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         input.string = keyboardDefaults.string(forKey: "Docklark.Keyboard.Mappings") ?? "[]"
         let scroll = NSScrollView(frame: input.frame); scroll.documentView = input; scroll.hasVerticalScroller = true
         let alert = NSAlert(); alert.messageText = L10n.text("terminal_improvements.key_mappings")

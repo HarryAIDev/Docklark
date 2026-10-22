@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class DocklarkApplication: NSApplication {
     override func sendEvent(_ event: NSEvent) {
+        if TextEditingShortcuts.route(event, window: keyWindow, isKeyWindow: true) { return }
         if Self.routeTerminalInterruptRelease(event, window: keyWindow as? DocklarkWindow, isKeyWindow: true) { return }
         if Self.routeTerminalInsert(event, window: keyWindow as? DocklarkWindow, isKeyWindow: true) { return }
         super.sendEvent(event)

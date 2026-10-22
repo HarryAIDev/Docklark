@@ -194,6 +194,12 @@
 "connection_editor_controller.add" = "添加…";
 "connection_editor_controller.authentication" = "认证方式";
 "connection_editor_controller.check_connection_settings" = "请检查连接资料";
+"connection_editor.new_menu" = "展开新建菜单";
+"connection_editor.new_folder" = "新建目录…";
+"connection_editor.folder_name" = "新目录";
+"connection_editor.choose_private_key" = "请选择私钥";
+"connection_editor.no_private_keys" = "暂无私钥，可选择文件或在密钥管理中创建 / 导入";
+"connection_editor.local_key" = "本地文件：%1$@";
 "connection_editor_controller.choose_a_private_key_file_or_create_import_one" = "选择私钥文件，或从密钥管理中创建 / 导入";
 "connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "选择现有私钥；只保存绝对路径。创建、验证或导入密钥请使用密钥管理。";
 "connection_editor_controller.choose_file" = "选择文件";
@@ -604,7 +610,7 @@
 "ssh_key_manager_controller.public_keys_can_be_shared_with_your_server_administrator" = "公钥可以提供给服务器管理员；私钥必须妥善保管，导出后由你管理其安全性。";
 "ssh_key_manager_controller.public_private_key" = "公钥 + 私钥";
 "ssh_key_manager_controller.select_an_entry_with_a_private_key" = "请选择包含私钥的记录";
-"ssh_key_manager_controller.select_private_key_authentication_in_connection_properties_then_choose" = "在连接属性中选择“私钥”认证，再从“密钥管理”选择这把密钥。";
+"ssh_key_manager_controller.select_private_key_authentication_in_connection_properties_then_choose" = "在连接属性中选择“私钥”认证，再从私钥下拉菜单中选择这把密钥。";
 "ssh_key_manager_controller.the_passphrase_is_used_only_to_validate_the_private" = "私钥口令仅用于验证并提取匹配公钥；不保存口令，不改变原私钥的加密方式。";
 "ssh_key_manager_controller.the_private_key_will_not_be_copied_to_the" = "私钥不会复制到剪贴板。导出文件保留原加密方式，请勿发送给他人或上传到代码仓库。";
 "ssh_key_manager_controller.to_protect_existing_files_exports_never_overwrite_them_choose" = "为保护原文件，导出不覆盖已有文件，请使用新的文件名。";

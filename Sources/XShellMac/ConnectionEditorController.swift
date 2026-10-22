@@ -10,18 +10,17 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private let isNew: Bool
     private let requiresPassword: Bool
     private let colors: TerminalColorSettings
-    private let keyReferences: [String]
-    private var groupPaths: [String] = []
+    private let store: CatalogStore
     let nameField = NSTextField()
     let hostField = NSTextField()
     let portField = NSTextField()
     let userField = NSTextField()
-    let groupField = NSComboBox()
+    let groupPicker: ConnectionFolderPicker
     let authenticationPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let terminalColorPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let tabColorPicker: TabColorPicker
     let passwordField = NSSecureTextField()
-    let keyField = NSTextField()
+    let keyPicker: ConnectionPrivateKeyPicker
     let categoryTabs = NSTabView()
     let categoryPicker = NSSegmentedControl()
     private let notes = NSTextView()
@@ -37,10 +36,12 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private(set) var formRows: [NSView] = []
     private(set) var result: ConnectionEdit?
 
-    init(existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared,
-         defaultGroup: String = "默认", groups: [String] = [], keyReferences: [String] = [], requiresPassword: Bool = false) {
+    init(store: CatalogStore, existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared,
+         defaultGroup: String = "默认", keyLibrary: SSHKeyLibrary = .standard, requiresPassword: Bool = false) {
         current = existing ?? ConnectionProfile(group: defaultGroup, authentication: .password)
-        self.colors = colors; self.keyReferences = keyReferences; self.requiresPassword = requiresPassword
+        self.colors = colors; self.store = store; self.requiresPassword = requiresPassword
+        groupPicker = ConnectionFolderPicker(store: store, selected: current.group)
+        keyPicker = ConnectionPrivateKeyPicker(library: keyLibrary, selected: current.identityFile)
         tabColorPicker = TabColorPicker(value: current.tabColorRGB)
         forwardEditor = SSHForwardListEditor(items: current.sshOptions?.forwards ?? [])
         isNew = existing == nil
@@ -51,12 +52,6 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         panel.isReleasedWhenClosed = false; panel.delegate = self
         nameField.stringValue = current.name; hostField.stringValue = current.host
         portField.stringValue = String(current.port); userField.stringValue = current.username
-        groupPaths = Array(Set(groups + [current.group])).sorted()
-        groupField.addItems(withObjectValues: groupPaths.map(ConnectionFolder.displayPath))
-        groupField.completes = true
-        if let index = groupPaths.firstIndex(of: current.group) { groupField.selectItem(at: index) }
-        keyField.stringValue = current.identityFile; keyField.isEditable = false; keyField.isSelectable = true
-        keyField.placeholderString = L10n.text("connection_editor_controller.choose_a_private_key_file_or_create_import_one")
         passwordField.placeholderString = isNew || requiresPassword || current.authenticationMethod != .password ? L10n.text("connection_editor_controller.enter_ssh_login_password") : L10n.text("connection_editor_controller.leave_blank_to_keep_the_saved_password_for_this")
         favorite.state = current.favorite ? .on : .off
         authenticationPicker.addItems(withTitles: Self.authenticationMethods.map(\.title))
@@ -76,7 +71,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
                 terminalColorPicker.lastItem?.representedObject = selected; terminalColorPicker.select(terminalColorPicker.lastItem)
             }
         }
-        notes.string = current.notes ?? ""; notes.isRichText = false
+        notes.string = current.notes ?? ""; notes.isRichText = false; notes.allowsUndo = true
         notes.frame = NSRect(x: 0, y: 0, width: 600, height: 240)
         notes.isVerticallyResizable = true; notes.isHorizontallyResizable = false
         notes.textContainer?.widthTracksTextView = true
@@ -88,13 +83,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         buildInterface(); authenticationChanged(); panel.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(existing:)") }
-    var selectedGroupPath: String {
-        let index = groupField.indexOfSelectedItem
-        if groupPaths.indices.contains(index), groupField.stringValue == ConnectionFolder.displayPath(groupPaths[index]) {
-            return groupPaths[index]
-        }
-        return groupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    var selectedGroupPath: String { groupPicker.selectedPath }
 
     private func buildInterface() {
         guard let root = window?.contentView else { return }
@@ -156,13 +145,13 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         let note = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host"))
         note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor
         pickButton = ActionButton(L10n.text("connection_editor_controller.choose_file")) { [weak self] in self?.chooseKey() }
-        clearButton = ActionButton(L10n.text("connection_editor_controller.clear")) { [weak self] in self?.keyField.stringValue = "" }
+        clearButton = ActionButton(L10n.text("connection_editor_controller.clear")) { [weak self] in self?.keyPicker.selectPath("") }
         keyManagerButton = ActionButton(L10n.text("connection_editor_controller.key_manager")) { [weak self] in self?.manageKeys() }
         let keys = NSView()
-        for view in [keyField, pickButton!, keyManagerButton!, clearButton!] { view.translatesAutoresizingMaskIntoConstraints = false; keys.addSubview(view) }
+        for view in [keyPicker, pickButton!, keyManagerButton!, clearButton!] { view.translatesAutoresizingMaskIntoConstraints = false; keys.addSubview(view) }
         NSLayoutConstraint.activate([
-            keyField.leadingAnchor.constraint(equalTo: keys.leadingAnchor), keyField.centerYAnchor.constraint(equalTo: keys.centerYAnchor), keyField.heightAnchor.constraint(equalToConstant: 24),
-            keyField.trailingAnchor.constraint(equalTo: pickButton.leadingAnchor, constant: -4),
+            keyPicker.leadingAnchor.constraint(equalTo: keys.leadingAnchor), keyPicker.centerYAnchor.constraint(equalTo: keys.centerYAnchor), keyPicker.heightAnchor.constraint(equalToConstant: 26),
+            keyPicker.trailingAnchor.constraint(equalTo: pickButton.leadingAnchor, constant: -4),
             pickButton.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 90 : 72), pickButton.centerYAnchor.constraint(equalTo: keys.centerYAnchor),
             pickButton.trailingAnchor.constraint(equalTo: keyManagerButton.leadingAnchor, constant: -4),
             keyManagerButton.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 100 : 74), keyManagerButton.centerYAnchor.constraint(equalTo: keys.centerYAnchor),
@@ -170,7 +159,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             clearButton.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 60 : 48), clearButton.centerYAnchor.constraint(equalTo: keys.centerYAnchor), clearButton.trailingAnchor.constraint(equalTo: keys.trailingAnchor)
         ])
         let fields: [(String, NSView)] = [(L10n.text("common.name"), nameField), (L10n.text("common.host"), hostField), (L10n.text("common.port"), portField), (L10n.text("common.username"), userField),
-            (L10n.text("common.folder"), groupField), (L10n.text("connection_editor_controller.authentication"), authenticationPicker), (L10n.text("common.password"), passwordField), (L10n.text("common.private_key"), keys),
+            (L10n.text("common.folder"), groupPicker), (L10n.text("connection_editor_controller.authentication"), authenticationPicker), (L10n.text("common.password"), passwordField), (L10n.text("common.private_key"), keys),
             (L10n.text("common.terminal_color_scheme"), terminalColorPicker), (L10n.text("common.tab_color"), tabColorPicker), (L10n.text("common.favorites"), favorite)]
         intro.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(intro)
         NSLayoutConstraint.activate([
@@ -225,7 +214,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     }
     @objc func authenticationChanged() {
         let method = selectedMethod
-        passwordField.isEnabled = method == .password; keyField.isEnabled = method == .privateKey
+        passwordField.isEnabled = method == .password; keyPicker.isEnabled = method == .privateKey
         pickButton.isEnabled = method == .privateKey; clearButton.isEnabled = method == .privateKey
         keyManagerButton.isEnabled = method == .privateKey
     }
@@ -236,12 +225,18 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private func chooseKey() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false; panel.showsHiddenFiles = true
         panel.message = L10n.text("connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path")
-        if panel.runModal() == .OK, let url = panel.url { keyField.stringValue = url.path }
+        if panel.runModal() == .OK, let url = panel.url { keyPicker.selectPath(url.path) }
     }
     private func manageKeys() {
-        let manager = SSHKeyManagerController(referencedPaths: keyReferences + [current.identityFile, keyField.stringValue])
+        let manager = SSHKeyManagerController(library: keyPicker.library,
+            referencedPaths: store.value.connections.map(\.identityFile) + [current.identityFile, keyPicker.selectedPath])
+        manager.referenceProvider = { [weak self] in
+            guard let self else { return [] }
+            return store.value.connections.map(\.identityFile) + [current.identityFile, keyPicker.selectedPath]
+        }
+        defer { keyPicker.refresh() }
         if let path = manager.runSelection() {
-            keyField.stringValue = path
+            keyPicker.selectPath(path)
             authenticationPicker.selectItem(at: Self.authenticationMethods.firstIndex(of: .privateKey) ?? 1)
             authenticationChanged(); categoryTabs.selectTabViewItem(at: 0)
         }
@@ -266,7 +261,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             options.keepAliveCount = try integer(aliveCount, label: L10n.text("connection_editor_controller.max_missed_keepalives_2"))
             options.compression = compression.state == .on; options.forwards = forwardEditor.items
             let config = try SSHLaunchConfiguration(host: hostField.stringValue, port: portField.stringValue, username: userField.stringValue,
-                identityFile: method == .privateKey ? keyField.stringValue : "", authentication: method, options: options)
+                identityFile: method == .privateKey ? keyPicker.selectedPath : "", authentication: method, options: options)
             var profile = current
             profile.name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             profile.host = config.host; profile.port = config.port; profile.username = config.username
@@ -301,8 +296,8 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
 }
 
 @MainActor
-func editConnection(_ existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared) -> ConnectionEdit? {
-    ConnectionEditorController(existing: existing, colors: colors).run()
+func editConnection(store: CatalogStore, existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared) -> ConnectionEdit? {
+    ConnectionEditorController(store: store, existing: existing, colors: colors).run()
 }
 
 @MainActor

@@ -27,8 +27,7 @@ final class ConnectionActions {
          canPerform: @escaping () -> Bool, onConnect: @escaping (ConnectionProfile) -> Void) {
         self.store = store; self.canPerform = canPerform; self.onConnect = onConnect
         presentEditor = { profile, requiresPassword in
-            ConnectionEditorController(existing: profile, colors: colors, groups: store.value.allConnectionFolders,
-                keyReferences: store.value.connections.map(\.identityFile), requiresPassword: requiresPassword).run()
+            ConnectionEditorController(store: store, existing: profile, colors: colors, requiresPassword: requiresPassword).run()
         }
     }
     private func profiles(_ ids: Set<UUID>) -> [ConnectionProfile] {

@@ -85,10 +85,6 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true; scroll.documentView = table
         let add = ActionButton(L10n.text("catalog_manager_controller.new")) { [weak self] in self?.add() }
-        let dropdown = NSPopUpButton(frame: .zero, pullsDown: true)
-        dropdown.addItem(withTitle: "▾")
-        dropdown.menu?.addItem(ActionMenuItem(L10n.text("common.new_connection")) { [weak self] in self?.add() })
-        dropdown.menu?.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.new_group_folder")) { [weak self] in self?.addFolder() })
         editButton = ActionButton(L10n.text("catalog_manager_controller.properties")) { [weak self] in self?.edit() }
         duplicateButton = ActionButton(L10n.text("common.duplicate")) { [weak self] in self?.duplicate() }
         removeButton = ActionButton(L10n.text("common.delete")) { [weak self] in self?.remove() }
@@ -96,8 +92,9 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         downButton = ActionButton(L10n.text("catalog_manager_controller.move_down")) { [weak self] in self?.move(1) }
         favoriteButton = ActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("command_groups.rename")) { [weak self] in self?.extra() }
         connectButton = ActionButton(kind == .connections ? L10n.text("common.connect") : L10n.text("catalog_manager_controller.edit_command")) { [weak self] in self?.doubleClick() }
-        var primaryViews: [NSView] = [add]
-        if kind == .connections { primaryViews.append(dropdown) }
+        var primaryViews: [NSView] = kind == .connections
+            ? [ConnectionNewButton(createConnection: { [weak self] in self?.add() }, createFolder: { [weak self] in self?.addFolder() })]
+            : [add]
         primaryViews += [editButton, duplicateButton, removeButton, upButton, downButton]
         if kind == .connections { primaryViews.append(favoriteButton) }
         primaryViews.append(connectButton)
@@ -301,8 +298,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         connectionActions.connect(selectedIDs)
     }
     private func connectionEditor() -> ConnectionEdit? {
-        ConnectionEditorController(defaultGroup: folder ?? "默认", groups: store.value.allConnectionFolders,
-            keyReferences: store.value.connections.map(\.identityFile)).run()
+        ConnectionEditorController(store: store, defaultGroup: folder ?? "默认").run()
     }
     private func add() {
         if kind == .connections { if let value = connectionEditor() { saveConnection(value) } }

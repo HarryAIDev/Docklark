@@ -24,7 +24,7 @@ final class ConnectionAuthenticationTests: XCTestCase {
         _ = NSApplication.shared
         var baseline: [NSRect]?
         for iteration in 0..<24 {
-            let editor = ConnectionEditorController()
+            let editor = makeConnectionEditor()
             let window = try XCTUnwrap(editor.window)
             let root = try XCTUnwrap(window.contentView)
             window.appearance = NSAppearance(named: iteration.isMultiple(of: 2) ? .aqua : .darkAqua)
@@ -42,14 +42,14 @@ final class ConnectionAuthenticationTests: XCTestCase {
                 if index > 0 { XCTAssertEqual(abs(row.frame.midY - frames[index - 1].midY), 36, accuracy: 0.1) }
             }
             XCTAssertTrue(editor.passwordField.isEnabled)
-            XCTAssertFalse(editor.keyField.isEnabled)
+            XCTAssertFalse(editor.keyPicker.isEnabled)
             XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
             for method in ConnectionEditorController.authenticationMethods.indices {
                 editor.authenticationPicker.selectItem(at: method)
                 editor.authenticationChanged(); root.layoutSubtreeIfNeeded()
                 XCTAssertEqual(editor.formRows.map(\.frame), frames)
                 XCTAssertEqual(editor.passwordField.isEnabled, ConnectionEditorController.authenticationMethods[method] == .password)
-                XCTAssertEqual(editor.keyField.isEnabled, ConnectionEditorController.authenticationMethods[method] == .privateKey)
+                XCTAssertEqual(editor.keyPicker.isEnabled, ConnectionEditorController.authenticationMethods[method] == .privateKey)
             }
             if iteration < 2 {
                 editor.authenticationPicker.selectItem(at: 0); editor.authenticationChanged()
@@ -61,10 +61,10 @@ final class ConnectionAuthenticationTests: XCTestCase {
     func testLegacyKeyProfileOpensWithKeyModeAndNoPassword() async throws {
         _ = NSApplication.shared
         let profile = ConnectionProfile(name: "旧连接", host: "server.example", username: "tester", identityFile: "/tmp/test key")
-        let editor = ConnectionEditorController(existing: profile)
+        let editor = makeConnectionEditor(existing: profile)
         defer { editor.window?.close() }
-        XCTAssertEqual(editor.keyField.stringValue, profile.identityFile)
-        XCTAssertTrue(editor.keyField.isEnabled)
+        XCTAssertEqual(editor.keyPicker.selectedPath, profile.identityFile)
+        XCTAssertTrue(editor.keyPicker.isEnabled)
         XCTAssertFalse(editor.passwordField.isEnabled)
         XCTAssertEqual(editor.passwordField.stringValue, "")
     }
@@ -73,12 +73,12 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let profile = ConnectionProfile(name: "旧交互连接", host: "server.example", username: "tester", authentication: .interactive)
         let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: JSONEncoder().encode(profile))
         XCTAssertEqual(decoded.authenticationMethod, .interactive)
-        let editor = ConnectionEditorController(existing: decoded)
+        let editor = makeConnectionEditor(existing: decoded)
         defer { editor.window?.close() }
         XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
         XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.password"))
         XCTAssertTrue(editor.passwordField.isEnabled)
-        XCTAssertFalse(editor.keyField.isEnabled)
+        XCTAssertFalse(editor.keyPicker.isEnabled)
         XCTAssertEqual(editor.passwordField.placeholderString, L10n.text("connection_editor_controller.enter_ssh_login_password"))
         XCTAssertNil(editor.result)
         XCTAssertEqual(decoded.authentication, .interactive)
@@ -87,13 +87,13 @@ final class ConnectionAuthenticationTests: XCTestCase {
         _ = NSApplication.shared
         let profile = ConnectionProfile(name: "旧交互密钥", host: "server.example", username: "tester",
                                         identityFile: "/tmp/test-key", authentication: .interactive)
-        let editor = ConnectionEditorController(existing: profile)
+        let editor = makeConnectionEditor(existing: profile)
         defer { editor.window?.close() }
         XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
         XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.private_key"))
-        XCTAssertTrue(editor.keyField.isEnabled)
+        XCTAssertTrue(editor.keyPicker.isEnabled)
         XCTAssertFalse(editor.passwordField.isEnabled)
-        XCTAssertEqual(editor.keyField.stringValue, profile.identityFile)
+        XCTAssertEqual(editor.keyPicker.selectedPath, profile.identityFile)
     }
     func testLegacyMissingAuthenticationRemainsReadableButEditorUsesPassword() throws {
         _ = NSApplication.shared
@@ -101,7 +101,7 @@ final class ConnectionAuthenticationTests: XCTestCase {
         let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: JSONEncoder().encode(profile))
         XCTAssertNil(decoded.authentication)
         XCTAssertEqual(decoded.authenticationMethod, .interactive)
-        let editor = ConnectionEditorController(existing: decoded)
+        let editor = makeConnectionEditor(existing: decoded)
         defer { editor.window?.close() }
         XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
         XCTAssertEqual(editor.authenticationPicker.titleOfSelectedItem, L10n.text("common.password"))

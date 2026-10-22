@@ -194,6 +194,12 @@
 "connection_editor_controller.add" = "Add…";
 "connection_editor_controller.authentication" = "Authentication";
 "connection_editor_controller.check_connection_settings" = "Check Connection Settings";
+"connection_editor.new_menu" = "Show creation menu";
+"connection_editor.new_folder" = "New Folder…";
+"connection_editor.folder_name" = "New Folder";
+"connection_editor.choose_private_key" = "Choose a private key";
+"connection_editor.no_private_keys" = "No private keys. Choose a file or create / import one in Key Manager.";
+"connection_editor.local_key" = "Local file: %1$@";
 "connection_editor_controller.choose_a_private_key_file_or_create_import_one" = "Choose a private key file, or create / import one in Key Manager";
 "connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "Choose an existing private key. Only its absolute path is saved. Use Key Manager to generate, validate, or import keys.";
 "connection_editor_controller.choose_file" = "Choose File";
@@ -604,7 +610,7 @@
 "ssh_key_manager_controller.public_keys_can_be_shared_with_your_server_administrator" = "Public keys can be shared with your server administrator. Keep private keys secure. You are responsible for protecting exported private keys.";
 "ssh_key_manager_controller.public_private_key" = "Public + Private Key";
 "ssh_key_manager_controller.select_an_entry_with_a_private_key" = "Select an Entry with a Private Key";
-"ssh_key_manager_controller.select_private_key_authentication_in_connection_properties_then_choose" = "Select Private Key authentication in Connection Properties, then choose this key in Key Manager.";
+"ssh_key_manager_controller.select_private_key_authentication_in_connection_properties_then_choose" = "Select private-key authentication in Connection Properties, then choose this key from the private-key menu.";
 "ssh_key_manager_controller.the_passphrase_is_used_only_to_validate_the_private" = "The passphrase is used only to validate the private key and extract its matching public key. It is not saved, and the original key's encryption is unchanged.";
 "ssh_key_manager_controller.the_private_key_will_not_be_copied_to_the" = "The private key will not be copied to the clipboard. The exported file retains its original encryption. Do not share it or upload it to a source repository.";
 "ssh_key_manager_controller.to_protect_existing_files_exports_never_overwrite_them_choose" = "To protect existing files, exports never overwrite them. Choose a new file name.";

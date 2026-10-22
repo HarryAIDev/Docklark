@@ -79,7 +79,7 @@ final class QuickCommandEditorController {
         modePicker.addItems(withTitles: CommandMode.allCases.map(\.title))
         modePicker.selectItem(at: CommandMode.allCases.firstIndex(of: current.mode) ?? 0)
         dangerButton.state = current.dangerous ? .on : .off
-        commandText.isRichText = false; commandText.isAutomaticQuoteSubstitutionEnabled = false
+        commandText.isRichText = false; commandText.allowsUndo = true; commandText.isAutomaticQuoteSubstitutionEnabled = false
         commandText.isAutomaticDashSubstitutionEnabled = false; commandText.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         commandText.isVerticallyResizable = true; commandText.isHorizontallyResizable = false
         commandText.autoresizingMask = [.width]; commandText.textContainer?.widthTracksTextView = true

@@ -91,7 +91,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         else if let id = selectedTabID { storage[id]?.home?.focus() }
     }
     func createConnection() {
-        guard let edit = editConnection(colors: colorSettings) else { return }
+        guard let edit = editConnection(store: store, colors: colorSettings) else { return }
         Task { [weak self] in
             guard let self, await store.upsert(edit), acceptsCommandRouting else { return }
             open(edit.profile)

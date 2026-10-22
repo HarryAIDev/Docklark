@@ -317,7 +317,7 @@ final class TerminalAppearanceTests: XCTestCase {
         XCTAssertEqual(manager.preview.nativeBackgroundColor.rgbValue, 0xFFFFFF)
         XCTAssertEqual(fixture.1.selectedID, TerminalPalette.darkID)
         let profile = ConnectionProfile(name: "彩色连接", host: "example.invalid", username: "u", terminalPaletteID: "builtin.xterm", tabColorRGB: 0x64B5F6)
-        let editor = ConnectionEditorController(existing: profile, colors: fixture.1)
+        let editor = makeConnectionEditor(existing: profile, colors: fixture.1)
         editor.showWindow(nil); defer { editor.window?.close() }
         try await settle(editor.window)
         XCTAssertEqual(editor.tabColorPicker.value, 0x64B5F6)
