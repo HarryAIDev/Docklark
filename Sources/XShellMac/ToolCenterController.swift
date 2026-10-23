@@ -100,6 +100,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
 {
     let store: CatalogStore
     var onOpenConnection: ((ConnectionProfile) -> Void)?
+    var runForwardEditor: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     weak var preferredWorkspace: SessionWindowController?
     private(set) var page: ToolCenterPage = .overview
     private let search = NSSearchField()
@@ -947,13 +948,26 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             [label(toolText("目标主机", "Destination host")), destination],
             [label(toolText("目标端口", "Destination port")), port], [label(""), auto],
         ])
+        form.columnSpacing = 12
+        form.rowSpacing = 10
+        form.yPlacement = .center
+        form.column(at: 0).xPlacement = .trailing
+        form.column(at: 0).width = max(80, (0..<form.numberOfRows).map {
+            form.cell(atColumnIndex: 0, rowIndex: $0).contentView?.fittingSize.width ?? 0
+        }.max() ?? 0)
+        form.column(at: 1).xPlacement = .fill
+        form.column(at: 1).width = max(340, auto.fittingSize.width)
+        form.cell(atColumnIndex: 1, rowIndex: 5).xPlacement = .leading
+        // NSAlert reserves accessory space from its frame, not the grid's fitting size.
+        form.setFrameSize(form.fittingSize)
         let alert = NSAlert()
         alert.messageText = toolText("转发规则", "Forwarding rule")
         alert.informativeText = s.endpointLabel
         alert.accessoryView = form
         alert.addButton(withTitle: toolText("保存", "Save"))
         alert.addButton(withTitle: toolText("取消", "Cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        alert.window.initialFirstResponder = name
+        guard runForwardEditor(alert) == .alertFirstButtonReturn else { return }
         do {
             guard let localPort = Int(listen.stringValue), let remotePort = Int(port.stringValue) else {
                 throw ConfigurationError(toolText("无效端口", "Invalid port"))
