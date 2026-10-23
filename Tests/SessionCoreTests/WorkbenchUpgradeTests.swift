@@ -67,6 +67,23 @@ final class WorkbenchUpgradeTests: XCTestCase {
         XCTAssertNil(history.points.last?.cpu)
         XCTAssertLessThanOrEqual(history.points.last!.date.timeIntervalSince(history.points.first!.date), 900)
     }
+    func testFilesystemTypesFilterLegacyNoneDevicesButKeepRealDataMounts() throws {
+        var value = try sample()
+        value.readFilesystemExtension("""
+        DOCKLARK_EXT_V1
+        fs\tnone\t1000\t900\t10\t-\t/run/shm
+        fs\tnone\t1000\t900\t10\t-\t/sys/fs/cgroup
+        fs\t/dev/sdb1\t1000\t100\t90\t-\t/run/data disk
+        fs\t/dev/disk3s1\t1000\t400\t60\t-\t/System/Volumes/Data
+        fstype\t/run/shm\ttmpfs
+        fstype\t/sys/fs/cgroup\tcgroup
+        fstype\t/run/data disk\text4
+        fstype\t/System/Volumes/Data\tapfs
+        DOCKLARK_EXT_END
+        """)
+        XCTAssertEqual(value.filesystems.map(\.isAuxiliary), [true, true, false, false])
+        XCTAssertEqual(value.filesystems.filter { !$0.isAuxiliary }.map(\.mount), ["/run/data disk", "/System/Volumes/Data"])
+    }
     func testTemplateExpansionDoesNotReexpandUserValuesAndQuotesShellSyntax() throws {
         let value = "a'; $(printf injected) {{other}}"
         let result = try CommandTemplate.render(
@@ -186,6 +203,7 @@ final class WorkbenchUpgradeTests: XCTestCase {
             sample.readFilesystemExtension(String(decoding: try disks.get(), as: UTF8.self))
             XCTAssertTrue(sample.filesystems.contains { $0.mount == "/" })
             XCTAssertNotNil(sample.filesystems.first?.inodePercent)
+            XCTAssertEqual(sample.filesystems.first(where: { $0.mount == "/" })?.fileSystemType, "apfs")
         #endif
     }
     func testOptInCapturedLinuxSamplesAndProcessList() throws {

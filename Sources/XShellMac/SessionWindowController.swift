@@ -14,7 +14,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     let colorSettings: TerminalColorSettings
     let opacitySettings: WindowOpacitySettings
     let viewPreferences: WorkspaceViewPreferences
-    private let allowsConnections: Bool
+    let allowsConnections: Bool
     private(set) var layout = WorkspaceLayout()
     private var storage: [UUID: WorkspaceTabContent] = [:]
     private(set) var panes: [UUID: SessionPaneController] = [:]
@@ -29,6 +29,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private var updatingMinimumSize = false
     let layoutContainer = NSView()
     private(set) var toolPanels: WorkspaceToolPanels!
+    let panelPreferences: WorkspacePanelPreferences
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
     let commandToolbarHost = WorkspaceContextView()
@@ -50,10 +51,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
 
     init(store: CatalogStore, allowsConnections: Bool = true, recents: RecentConnectionsStore = .shared, showsStartPage: Bool = true,
          colors: TerminalColorSettings = .shared, opacity: WindowOpacitySettings = .shared,
-         viewPreferences: WorkspaceViewPreferences = .shared) {
+         viewPreferences: WorkspaceViewPreferences = .shared, panelPreferences: WorkspacePanelPreferences? = nil) {
         self.store = store; self.allowsConnections = allowsConnections; self.recents = recents
         colorSettings = colors; opacitySettings = opacity
         self.viewPreferences = viewPreferences
+        self.panelPreferences = panelPreferences ?? WorkspacePanelPreferences(persists: allowsConnections)
         let window = DocklarkWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)

@@ -119,6 +119,13 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             window.selected?.terminal.onReconnect = nil
             window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE UI TEST\r\n\r\n[\(index + 1)] \(name)\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
         }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkOperationsPreview") as? Bool == true {
+            installToolMetrics(window)
+            let browser = SFTPBrowserWindowController(session: sftpSession); sftpBrowser = browser
+            browser.showOfflinePreview(); window.toolPanels.installOfflineBrowser(browser)
+            window.toolPanels.applyPreset(.operations); window.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true); return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkToolsPreview") as? Bool == true {
             installToolMetrics(window)
             ToolCenterCoordinator.shared.show(store: store, workspace: window)
@@ -168,6 +175,9 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             }
             p.networkHistory["eth0"] = p.history
             SessionMonitoringService.shared.installOfflinePresentation(p, session: session)
+            let processes = "100\\tboot1\\tdemo\\t12.1\\t512000\\tjava\\n101\\tboot2\\tdemo\\t8.2\\t32000\\tpython\\n102\\tboot3\\tdemo\\t2.0\\t12000\\tsshd\\n103\\tboot4\\tdemo\\t1.0\\t5000\\tnginx\\n104\\tboot5\\tdemo\\t0.2\\t2000\\tzsh\\n"
+                .replacingOccurrences(of: "\\t", with: "\t").replacingOccurrences(of: "\\n", with: "\n")
+            if let entries = try? RemoteProcessEntry.parse(Data(processes.utf8)) { ProcessSnapshotService.shared.installOffline(entries, session: session) }
         }
     }
     @objc private func newHome() { controllers.last?.addHomeTab() }

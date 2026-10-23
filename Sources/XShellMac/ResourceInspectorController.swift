@@ -28,195 +28,233 @@ final class ToolDocumentStack: NSStackView { override var isFlipped: Bool { true
 @MainActor
 final class ResourceInspectorController: NSViewController {
     var sessionProvider: () -> SSHSession?
+    var onOpenProcesses: (() -> Void)?
     private let host = NSTextField(wrappingLabelWithString: "")
+    private let state = NSTextField(wrappingLabelWithString: "")
     private let metrics = NSTextField(wrappingLabelWithString: "")
-    private let disks = NSTextField(wrappingLabelWithString: "")
-    private let networkInfo = NSTextField(wrappingLabelWithString: "")
+    private let network = NSTextField(wrappingLabelWithString: "")
+    private let details = NSTextField(wrappingLabelWithString: "")
+    private let diskStatus = NSTextField(wrappingLabelWithString: "")
+    private let disks = NSStackView()
+    private var displayedDisks: [FilesystemUsage] = []
     private let interface = NSPopUpButton()
-    private let duration = NSSegmentedControl(
-        labels: ["1m", "5m", "15m"], trackingMode: .selectOne, target: nil, action: nil)
+    private let duration = NSSegmentedControl(labels: ["1m", "5m", "15m"], trackingMode: .selectOne, target: nil, action: nil)
     private let cpuTrend = MetricTrendView(frame: .zero)
     private let netTrend = MetricTrendView(frame: .zero)
-    private let allMounts = NSButton(
-        checkboxWithTitle: toolText("显示全部挂载点", "Show all mounts"), target: nil, action: nil)
+    private let allMounts = NSButton(checkboxWithTitle: toolText("显示全部挂载点", "Show all mounts"), target: nil, action: nil)
+    private let historyToggle = NSButton(checkboxWithTitle: toolText("历史曲线", "History charts"), target: nil, action: nil)
+    private let detailsToggle = NSButton(checkboxWithTitle: toolText("详细指标与统计口径", "Details & metric definitions"), target: nil, action: nil)
+    private let processToggle = NSButton(checkboxWithTitle: toolText("Top 5 进程", "Top 5 processes"), target: nil, action: nil)
+    private let processSort = NSSegmentedControl(labels: ["CPU", toolText("内存", "Memory")], trackingMode: .selectOne, target: nil, action: nil)
+    private let processRows = NSTextField(wrappingLabelWithString: "")
+    private let processStatus = NSTextField(wrappingLabelWithString: "")
+    private let historySection = NSStackView()
+    private let processSection = NSStackView()
     private let settings = ResourceMonitorBar()
-    init(sessionProvider: @escaping () -> SSHSession?) {
-        self.sessionProvider = sessionProvider
+    private let processConsumer = UUID()
+    private var visibilityTimer: Timer?
+    private let processes: ProcessSnapshotService
+    private let monitoring: SessionMonitoringService
+
+    init(sessionProvider: @escaping () -> SSHSession?, processes: ProcessSnapshotService = .shared, monitoring: SessionMonitoringService = .shared) {
+        self.sessionProvider = sessionProvider; self.processes = processes; self.monitoring = monitoring
         super.init(nibName: nil, bundle: nil)
-        view = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 360, height: 650))
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
+        view = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 280, height: 650))
+        view.identifier = .init("Docklark.Resources")
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         scroll.contentView.drawsBackground = false
-        let document = ToolDocumentView()
-        scroll.documentView = document
-        pin(scroll, to: view)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
+        let document = ToolDocumentView(); scroll.documentView = document; pin(scroll, to: view)
+        let stack = ToolDocumentStack(); stack.orientation = .vertical; stack.alignment = .leading
+        stack.spacing = 8; stack.detachesHiddenViews = true
+        stack.translatesAutoresizingMaskIntoConstraints = false; document.addSubview(stack)
         document.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -10),
         ])
-        host.font = .systemFont(ofSize: 13, weight: .semibold)
-        host.isSelectable = true
-        for field in [metrics, disks, networkInfo] {
+        host.font = .systemFont(ofSize: 12, weight: .semibold); host.maximumNumberOfLines = 3
+        host.lineBreakMode = .byTruncatingMiddle
+        for field in [host, state, metrics, network, details, diskStatus, processRows, processStatus] {
             field.isSelectable = true
-            field.font = .systemFont(ofSize: 12)
+            if field !== host { field.font = .systemFont(ofSize: 12) }
         }
-        duration.selectedSegment = 1
-        duration.target = self
-        duration.action = #selector(update)
-        interface.target = self
-        interface.action = #selector(selectInterface)
+        state.identifier = .init("Docklark.Resources.State")
+        metrics.identifier = .init("Docklark.Resources.Summary")
+        diskStatus.font = .systemFont(ofSize: 11); processStatus.font = .systemFont(ofSize: 11)
+        duration.selectedSegment = 1; duration.target = self; duration.action = #selector(update)
+        interface.target = self; interface.action = #selector(selectInterface)
         interface.setAccessibilityLabel(toolText("监控网卡", "Monitored interface"))
-        allMounts.target = self
-        allMounts.action = #selector(update)
-        netTrend.network = true
-        for item: NSView in [
-            host, duration, cpuTrend, metrics, label(toolText("主机网络", "Host network")), interface, netTrend,
-            networkInfo, label(toolText("磁盘与设备 IO", "Filesystems and device IO")), allMounts, disks, settings,
-        ] {
+        for toggle in [allMounts, historyToggle, detailsToggle, processToggle] {
+            toggle.target = self; toggle.action = #selector(togglesChanged)
+            toggle.font = .systemFont(ofSize: 12)
+        }
+        processToggle.identifier = .init("Docklark.Resources.Processes")
+        historyToggle.identifier = .init("Docklark.Resources.History")
+        detailsToggle.identifier = .init("Docklark.Resources.Details")
+        netTrend.network = true; cpuTrend.preferredHeight = 136; netTrend.preferredHeight = 136
+        for section in [historySection, processSection, disks] {
+            section.orientation = .vertical; section.alignment = .leading; section.spacing = 5
+            section.detachesHiddenViews = true
+        }
+        for child in [duration, cpuTrend, netTrend] as [NSView] {
+            historySection.addArrangedSubview(child)
+            child.widthAnchor.constraint(equalTo: historySection.widthAnchor).isActive = true
+        }
+        processSort.selectedSegment = 0; processSort.target = self; processSort.action = #selector(updateProcesses)
+        let open = ToolActionButton(toolText("完整进程列表…", "All processes…")) { [weak self] in self?.onOpenProcesses?() }
+        open.identifier = .init("Docklark.Resources.AllProcesses")
+        for child in [processSort, processRows, processStatus, open] as [NSView] {
+            processSection.addArrangedSubview(child)
+            child.widthAnchor.constraint(equalTo: processSection.widthAnchor).isActive = true
+        }
+        for item in [host, state, metrics, interface, network, label(toolText("磁盘", "Disks")), allMounts, disks, diskStatus,
+                     processToggle, processSection, historyToggle, historySection, detailsToggle, details, settings] as [NSView] {
             stack.addArrangedSubview(item)
             item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        historySection.isHidden = true; details.isHidden = true; processSection.isHidden = true
         settings.onRefresh = { [weak self] in
-            if let s = self?.sessionProvider() { SessionMonitoringService.shared.monitor(for: s).refreshNow() }
+            if let self, let s = self.sessionProvider() { self.monitoring.monitor(for: s).refreshNow() }
         }
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(monitorChanged(_:)), name: SessionMonitoringService.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(monitorChanged(_:)), name: SessionMonitoringService.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(processesChanged(_:)), name: ProcessSnapshotService.changed, object: processes)
     }
     required init?(coder: NSCoder) { fatalError("Use init(sessionProvider:)") }
+    isolated deinit {
+        visibilityTimer?.invalidate(); processes.release(processConsumer)
+        NotificationCenter.default.removeObserver(self)
+    }
     override func viewDidAppear() {
-        super.viewDidAppear()
-        update()
+        super.viewDidAppear(); update()
+        visibilityTimer?.invalidate()
+        visibilityTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateProcesses() }
+        }
     }
     override func viewWillDisappear() {
-        super.viewWillDisappear()
-        cpuTrend.clearHover()
-        netTrend.clearHover()
+        super.viewWillDisappear(); cpuTrend.clearHover(); netTrend.clearHover()
+        visibilityTimer?.invalidate(); visibilityTimer = nil; processes.release(processConsumer)
+    }
+    private var isVisible: Bool {
+        view.window?.isVisible == true && view.window?.isMiniaturized == false && !view.isHiddenOrHasHiddenAncestor && !NSApp.isHidden
     }
     @objc private func monitorChanged(_ note: Notification) {
-        guard view.window?.isVisible == true, view.window?.isMiniaturized == false,
-              !view.isHiddenOrHasHiddenAncestor, !NSApp.isHidden,
-              note.userInfo?["sessionID"] as? UUID == sessionProvider()?.id else { return }
+        if isVisible, note.userInfo?["sessionID"] as? UUID == sessionProvider()?.id { update() }
+    }
+    @objc private func processesChanged(_ note: Notification) {
+        if isVisible, note.userInfo?["sessionID"] as? UUID == sessionProvider()?.id { renderProcesses() }
+    }
+    @objc private func togglesChanged() {
+        historySection.isHidden = historyToggle.state != .on
+        details.isHidden = detailsToggle.state != .on
+        processSection.isHidden = processToggle.state != .on
+        if historySection.isHidden { cpuTrend.clearHover(); netTrend.clearHover() }
         update()
+    }
+    @objc func updateProcesses() {
+        processes.observe(isVisible && processToggle.state == .on ? sessionProvider() : nil, consumer: processConsumer)
+        if processToggle.state == .on { renderProcesses() }
+    }
+    private func renderProcesses() {
+        guard let session = sessionProvider() else { processRows.stringValue = "—"; processStatus.stringValue = "—"; return }
+        let snapshot = processes.snapshot(for: session)
+        guard session.canOpenSFTP || snapshot.isSynthetic else {
+            processRows.stringValue = "—"; processStatus.stringValue = toolText("请选择已连接的 SSH 会话", "Select a connected SSH session"); return
+        }
+        let sorted = snapshot.entries.sorted {
+            if processSort.selectedSegment == 1 {
+                return $0.memoryKiB == $1.memoryKiB ? $0.pid < $1.pid : $0.memoryKiB > $1.memoryKiB
+            }
+            return $0.cpu == $1.cpu ? $0.pid < $1.pid : $0.cpu > $1.cpu
+        }
+        processRows.stringValue = sorted.prefix(5).map {
+            let command = $0.command.split(separator: " ").first.map(String.init) ?? $0.command
+            return String($0.pid) + "  " + String(format: "%.1f%%", $0.cpu) + "  " + MetricFormat.bytes($0.memoryKiB * 1024) + "  " + command
+        }.joined(separator: "\n")
+        processRows.maximumNumberOfLines = 5; processRows.lineBreakMode = .byTruncatingMiddle
+        processStatus.stringValue = snapshot.error ?? snapshot.updatedAt.map {
+            "CPU (ps) · RSS · " + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium)
+        } ?? toolText("采集中…", "Loading…")
     }
     @objc func update() {
         let session = sessionProvider()
-        cpuTrend.sourceID = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }
-        netTrend.sourceID = cpuTrend.sourceID
-        cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval)
-        netTrend.samplingInterval = cpuTrend.samplingInterval
+        cpuTrend.sourceID = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }; netTrend.sourceID = cpuTrend.sourceID
+        cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval); netTrend.samplingInterval = cpuTrend.samplingInterval
         guard let session else {
-            host.stringValue = toolText("请选择已连接的 SSH 会话", "Select an existing SSH session")
+            host.stringValue = toolText("请选择已连接的 SSH 会话", "Select a connected SSH session")
+            state.stringValue = "—"; metrics.stringValue = "—"; network.stringValue = "—"; details.stringValue = "—"
             cpuTrend.points = []; netTrend.points = []; netTrend.interfaceName = nil
-            metrics.stringValue = "—"; disks.stringValue = "—"; networkInfo.stringValue = "—"
-            interface.removeAllItems(); interface.isEnabled = false
-            settings.update(ResourceMonitorPresentation(), endpoint: nil)
-            return
+            interface.removeAllItems(); interface.isEnabled = false; renderDisks([]); diskStatus.stringValue = "—"
+            settings.updateConnection(endpoint: nil, status: L10n.text("common.not_connected"), state: .idle, dimensions: nil)
+            settings.update(ResourceMonitorPresentation(), endpoint: nil); updateProcesses(); return
         }
-        let p = SessionMonitoringService.shared.presentation(for: session)
-        host.stringValue =
-            session.displayName + "\nSSH " + session.monitoringEndpointLabel + "\n" + (p.sample?.hostname ?? p.message)
-            + (p.isStale ? toolText(" · 已过期", " · Stale") : "")
-            + (p.message.hasPrefix("OFFLINE") ? "\nOFFLINE · Synthetic preview" : "")
-        settings.update(p, endpoint: session.endpointLabel)
+        let p = monitoring.presentation(for: session)
+        settings.updateConnection(endpoint: session.monitoringEndpointLabel, status: session.statusText, state: session.state, dimensions: session.statusPresentation.dimensions)
+        settings.updateSessionStatus(session.statusPresentation); settings.update(p, endpoint: session.endpointLabel)
+        host.stringValue = session.displayName + "\n" + session.monitoringEndpointLabel + "\n" + (p.sample?.hostname ?? "")
+        host.toolTip = host.stringValue
+        let collection = !monitoring.isMonitoringEnabled ? toolText("监控已暂停", "Monitoring paused")
+            : p.collectionError.map { toolText("采集失败：", "Collection failed: ") + $0 }
+            ?? (p.isStale ? toolText("数据已过期", "Data stale") : p.updatedAt.map { toolText("更新于 ", "Updated ") + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) } ?? p.message)
+        state.stringValue = session.statusText + "\n" + collection
+        if p.message.hasPrefix("OFFLINE") { state.stringValue += "\nOFFLINE · Synthetic preview" }
+        state.maximumNumberOfLines = 3; state.toolTip = state.stringValue
         let minutes = [1.0, 5, 15][max(0, duration.selectedSegment)]
-        cpuTrend.minutes = minutes
-        netTrend.minutes = minutes
-        cpuTrend.points = p.history.points
+        cpuTrend.minutes = minutes; netTrend.minutes = minutes; cpuTrend.points = p.history.points
         guard let sample = p.sample else {
-            metrics.stringValue = p.message
-            disks.stringValue = "—"
-            networkInfo.stringValue = "—"
-            cpuTrend.points = []
-            netTrend.points = []
-            netTrend.interfaceName = nil
+            metrics.stringValue = "CPU — · RAM — · Swap —"; network.stringValue = "—"; details.stringValue = p.message
             interface.removeAllItems(); interface.isEnabled = false
-            return
+            netTrend.points = []; netTrend.interfaceName = nil; renderDisks([]); diskStatus.stringValue = "—"
+            updateProcesses(); return
         }
-        let saved = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.endpointLabel)
-        let chosen = saved ?? sample.defaultInterface
+        metrics.stringValue = "CPU " + MetricFormat.percent(p.cpuPercent) + "   RAM " + MetricFormat.percent(sample.memoryPercent)
+            + "\n" + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
+            + "\nSwap " + (sample.swapTotalKiB == 0 ? toolText("未启用", "Disabled") : MetricFormat.percent(sample.swapPercent))
+        let chosen = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.endpointLabel) ?? sample.defaultInterface
         let names = sample.networkInterfaces.map(\.name)
-        interface.removeAllItems()
-        interface.addItem(withTitle: toolText("选择网卡…", "Choose interface…"))
-        interface.addItems(withTitles: names)
-        if let chosen, names.contains(chosen) { interface.selectItem(withTitle: chosen) }
-        let net = sample.networkInterfaces.first { $0.name == chosen }
-        let rate = chosen.flatMap { p.networkRates[$0] }
+        if Array(interface.itemTitles.dropFirst()) != names || interface.numberOfItems == 0 {
+            interface.removeAllItems(); interface.addItem(withTitle: toolText("选择网卡…", "Choose interface…")); interface.addItems(withTitles: names)
+        }
+        if let chosen, names.contains(chosen) { interface.selectItem(withTitle: chosen) } else { interface.selectItem(at: 0) }
         interface.isEnabled = !names.isEmpty
-        networkInfo.stringValue =
-            "↓ " + MetricFormat.rate(rate?.received) + "   ↑ " + MetricFormat.rate(rate?.sent) + "\n"
-            + toolText("网卡累计：", "Interface totals: ")
-            + (net.map { "↓ " + MetricFormat.bytes($0.received) + "  ↑ " + MetricFormat.bytes($0.sent) } ?? "—") + "\n"
-            + (net?.addresses.joined(separator: "\n") ?? toolText("地址不可用", "Addresses unavailable"))
-        if names.isEmpty {
-            networkInfo.stringValue = toolText(
-                "网卡统计不支持或没有可读接口", "Interface statistics unsupported or no readable interfaces")
-        } else if net == nil {
-            networkInfo.stringValue = toolText("请选择监控网卡", "Choose the interface to monitor")
-        }
-        netTrend.interfaceName = chosen
-        netTrend.points = chosen.flatMap { p.networkHistory[$0]?.points } ?? []
-        let breakdown =
-            p.cpuBreakdown.map {
-                toolText("用户 / 系统 / IO 等待：", "User / system / IO wait: ")
-                    + $0.map { MetricFormat.percent($0) }.joined(separator: " / ")
-            } ?? ""
-        metrics.stringValue =
-            "CPU " + MetricFormat.percent(p.cpuPercent) + "   RAM " + MetricFormat.percent(sample.memoryPercent) + "\n"
-            + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
-            + "\nSwap "
-            + (sample.swapTotalKiB == 0 ? toolText("未启用", "Disabled") : MetricFormat.percent(sample.swapPercent)) + "\n"
-            + breakdown + "\n"
-            + (p.perCorePercent.isEmpty
-                ? (sample.perCoreTicks.isEmpty
-                    ? toolText("分核统计：不支持", "Per-core statistics: unsupported")
-                    : toolText("分核统计：采样中", "Per-core statistics: sampling"))
-                : p.perCorePercent.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map {
-                    $0.key + " " + MetricFormat.percent($0.value)
-                }.joined(separator: " · ")) + "\n"
-            + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) }
-                ?? toolText("温度：不支持", "Temperature: unsupported")) + "\nLoad "
-            + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ") + " · " + sample.uptimeLabel
-        let fs = sample.filesystems.filter { allMounts.state == .on || !$0.isAuxiliary }
-        disks.stringValue =
-            fs.map { f in
-                let warning = f.usedPercent >= 90 || (f.inodePercent ?? 0) >= 90 ? "⚠ " : ""
-                return warning + f.mount + " · " + MetricFormat.percent(f.usedPercent) + "\n"
-                    + MetricFormat.bytes(f.availableKiB * 1024) + toolText(" 可用 / ", " free / ")
-                    + MetricFormat.bytes(f.totalKiB * 1024) + " · inode " + MetricFormat.percent(f.inodePercent)
-            }.joined(separator: "\n\n") + "\n\n"
-            + p.blockRates.sorted { $0.key < $1.key }.map {
-                $0.key + " R " + MetricFormat.rate($0.value.received) + " W " + MetricFormat.rate($0.value.sent)
-            }.joined(separator: "\n")
-        if p.blockRates.isEmpty {
-            disks.stringValue +=
-                "\n"
-                + (sample.blockDevices.isEmpty
-                    ? toolText("设备 IO：不支持", "Device IO: unsupported") : toolText("设备 IO：采样中", "Device IO: sampling"))
-        }
-        if let error = p.filesystemError { disks.stringValue += "\n" + toolText("容量已过期：", "Capacity stale: ") + error }
-        if let date = p.filesystemUpdatedAt {
-            disks.stringValue += "\n" + DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .medium)
-        }
-        if fs.isEmpty {
-            disks.stringValue = toolText("容量采集中或不支持（每 30 秒）", "Capacity collecting or unsupported (30-second refresh)")
+        let net = sample.networkInterfaces.first { $0.name == chosen }, rate = chosen.flatMap { p.networkRates[$0] }
+        network.stringValue = "↓ " + MetricFormat.rate(rate?.received) + "   ↑ " + MetricFormat.rate(rate?.sent)
+        netTrend.interfaceName = chosen; netTrend.points = chosen.flatMap { p.networkHistory[$0]?.points } ?? []
+        let filesystems = sample.filesystems.filter { allMounts.state == .on || !$0.isAuxiliary }
+        renderDisks(filesystems)
+        diskStatus.stringValue = p.filesystemError.map { toolText("容量已过期：", "Capacity stale: ") + $0 }
+            ?? p.filesystemUpdatedAt.map { toolText("容量更新 ", "Capacity updated ") + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
+            ?? toolText("容量采集中或不支持（每 30 秒）", "Capacity collecting or unsupported (30s)")
+        let cores = p.perCorePercent.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { $0.key + " " + MetricFormat.percent($0.value) }.joined(separator: " · ")
+        let io = p.blockRates.sorted { $0.key < $1.key }.map { $0.key + " R " + MetricFormat.rate($0.value.received) + " W " + MetricFormat.rate($0.value.sent) }.joined(separator: "\n")
+        details.stringValue = toolText("数据来自 SSH 登录入口，不跟随嵌套 SSH。", "Metrics describe the SSH entry host, not nested SSH.")
+            + "\n" + (sample.platform == .linux ? toolText("内存已用 = 总量 − 可用；可回收缓存属于可用内存。", "Used RAM = total − available; reclaimable cache is available.") : toolText("内存使用量来自 macOS 主机采集。", "Memory usage is collected from the macOS host."))
+            + (sample.memoryIsEstimated ? toolText(" 当前为兼容旧内核的估算值。", " Estimated for this older kernel.") : "")
+            + "\n" + toolText("进程 CPU 为 ps 口径，RSS 为常驻内存。", "Process CPU uses ps accounting; RSS is resident memory.")
+            + "\n" + cores + "\n" + (p.cpuBreakdown.map { toolText("用户／系统／IO 等待：", "User / system / IO wait: ") + $0.map { MetricFormat.percent($0) }.joined(separator: " / ") } ?? "")
+            + "\n" + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) } ?? toolText("温度：不支持", "Temperature: unsupported"))
+            + "\nLoad " + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ") + " · " + sample.uptimeLabel
+            + "\n" + (net?.addresses.joined(separator: "\n") ?? "") + "\n" + io
+        updateProcesses()
+    }
+    private func renderDisks(_ values: [FilesystemUsage]) {
+        guard values != displayedDisks else { return }; displayedDisks = values
+        disks.arrangedSubviews.forEach { disks.removeArrangedSubview($0); $0.removeFromSuperview() }
+        for disk in values {
+            let warning = disk.usedPercent >= 90 || (disk.inodePercent ?? 0) >= 90
+            let field = NSTextField(wrappingLabelWithString: (warning ? "⚠ " : "") + disk.mount + " · " + MetricFormat.percent(disk.usedPercent)
+                + "\n" + MetricFormat.bytes(disk.availableKiB * 1024) + toolText(" 可用 / ", " free / ") + MetricFormat.bytes(disk.totalKiB * 1024))
+            field.font = .systemFont(ofSize: 12); field.isSelectable = true; field.maximumNumberOfLines = 2
+            field.lineBreakMode = .byTruncatingMiddle; field.textColor = warning ? .systemOrange : .labelColor
+            field.toolTip = disk.mount + "\n" + (disk.fileSystemType ?? disk.device) + " · inode " + MetricFormat.percent(disk.inodePercent)
+            disks.addArrangedSubview(field); field.widthAnchor.constraint(equalTo: disks.widthAnchor).isActive = true
         }
     }
     @objc private func selectInterface() {
-        guard let session = sessionProvider(), interface.indexOfSelectedItem > 0,
-            let name = interface.titleOfSelectedItem
-        else { return }
-        UserDefaults.standard.set(name, forKey: "Docklark.NetworkInterface." + session.endpointLabel)
-        update()
+        guard let session = sessionProvider(), interface.indexOfSelectedItem > 0, let name = interface.titleOfSelectedItem else { return }
+        UserDefaults.standard.set(name, forKey: "Docklark.NetworkInterface." + session.endpointLabel); update()
     }
 }

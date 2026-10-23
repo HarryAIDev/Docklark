@@ -45,6 +45,7 @@ final class SessionMonitoringService: NSObject {
     private let makeMonitor: () -> ResourceMonitor
     private let diskRunner: ResourceMonitor.Runner
     var hasBackgroundActivity: Bool { activity != nil }
+    var isMonitoringEnabled: Bool { preferences.isEnabled && !sleeping }
 
     init(preferences: ResourceMonitorPreferences = .shared, schedulesAutomatically: Bool = true,
          makeMonitor: @escaping () -> ResourceMonitor = { ResourceMonitor() },

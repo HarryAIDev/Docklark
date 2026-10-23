@@ -130,7 +130,8 @@ final class WorkspaceMenuControllerTests: XCTestCase {
             view.subviews.flatMap { child in (child as? NSButton).map { [$0] } ?? buttons(in: child) }
         }
         let controls = buttons(in: first)
-        XCTAssertEqual(controls.count, WorkspaceToolbarDefinition.groups.flatMap { $0 }.count + 5)
+        XCTAssertEqual(controls.count, WorkspaceToolbarDefinition.groups.flatMap { $0 }.count + 6)
+        XCTAssertNotNil(controls.first { $0.identifier?.rawValue == "Docklark.Toolbar.layout" })
         XCTAssertTrue(controls.allSatisfy { !$0.acceptsFirstResponder })
         XCTAssertTrue(controls.allSatisfy { $0.image != nil || $0 is NSPopUpButton })
     }

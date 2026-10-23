@@ -82,7 +82,7 @@ final class ToolCenterCoordinator {
     private(set) var controller: ToolCenterController?
     func show(
         store: CatalogStore, page: ToolCenterPage = .overview, workspace: SessionWindowController? = nil,
-        onConnect: ((ConnectionProfile) -> Void)? = nil
+        onConnect: ((ConnectionProfile) -> Void)? = nil, session: SSHSession? = nil
     ) {
         if controller?.store !== store {
             controller?.close()
@@ -90,6 +90,7 @@ final class ToolCenterCoordinator {
         }
         if let workspace { controller?.preferredWorkspace = workspace }
         if let onConnect { controller?.onOpenConnection = onConnect }
+        if let session { controller?.selectSession(session) }
         controller?.show(page)
     }
 }
@@ -119,6 +120,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var sessionIDs: [UUID] = []
     private var selectedSessionID: UUID?
     private var processEntries: [RemoteProcessEntry] = []
+    private let processConsumer = UUID()
+    private var processRevision = -1
     private var containers: [RemoteContainer] = []
     private var forwardRules: [SSHPortForward] = []
     private var forwarding: [String: SSHForwardRuntimeState] = [:]
@@ -183,6 +186,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         sessionPicker.action = #selector(sessionChanged)
         sessionPicker.setAccessibilityLabel(toolText("已有 SSH 会话", "Existing SSH session"))
         let refresh = ToolActionButton(toolText("立即刷新", "Refresh now")) { [weak self] in
+            if let self, self.page == .processes, let session = self.source { ProcessSnapshotService.shared.refresh(session) }
             self?.lastRemote = .distantPast
             self?.tick()
         }
@@ -230,6 +234,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         NotificationCenter.default.addObserver(
             self, selector: #selector(monitorChanged), name: SessionMonitoringService.changed, object: nil)
         NotificationCenter.default.addObserver(
+            self, selector: #selector(processesChanged), name: ProcessSnapshotService.changed, object: nil)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(catalogChanged), name: CatalogStore.changed, object: store)
         window.center()
     }
@@ -256,6 +262,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
     func selectPage(_ page: ToolCenterPage) {
+        ProcessSnapshotService.shared.release(processConsumer)
+        processRevision = -1
         cancelRemote?()
         cancelRemote = nil
         jobEpoch = UUID()
@@ -323,6 +331,11 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         tick()
     }
     private var embeddedContent: [ToolCenterPage: NSView] = [:]
+    func selectSession(_ session: SSHSession) {
+        selectedSessionID = session.id; sourceIdentity = nil; processRevision = -1
+        refreshPicker()
+        if let index = sessionIDs.firstIndex(of: session.id) { sessionPicker.selectItem(at: index + 1) }
+    }
     private func configureTable() {
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.tableColumns.forEach { table.removeTableColumn($0) }
@@ -445,9 +458,27 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     @objc private func catalogChanged() { if page == .forwarding { reloadLocal() } }
     @objc private func monitorChanged() { if page == .overview && isVisible { reloadLocal() } }
+    @objc private func processesChanged() {
+        if page == .processes && isVisible { displayProcesses() }
+    }
+    private func displayProcesses() {
+        guard let session = source else { return }
+        let snapshot = ProcessSnapshotService.shared.snapshot(for: session)
+        if processRevision != snapshot.revision || rowsSource != session.id || rowsGeneration != session.inputGeneration {
+            processRevision = snapshot.revision
+            rowsSource = session.id; rowsGeneration = session.inputGeneration
+            processEntries = snapshot.entries.sorted { $0.cpu == $1.cpu ? $0.pid < $1.pid : $0.cpu > $1.cpu }
+            rows = processEntries.map { (String($0.pid), [String($0.pid), $0.user, String(format: "%.1f", $0.cpu), MetricFormat.bytes($0.memoryKiB * 1024), $0.command]) }
+            filterRows(keeping: selectedKey)
+        }
+        status.stringValue = session.endpointLabel + " · " + (snapshot.error ??
+            (snapshot.updatedAt.map { toolText("每 5 秒刷新 · ", "5-second refresh · ") + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
+             ?? session.auxiliaryUnavailableReason ?? toolText("采集中…", "Loading…")))
+    }
     private var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden }
     private func tick() {
         guard isVisible else {
+            ProcessSnapshotService.shared.release(processConsumer)
             cancelRemote?()
             cancelRemote = nil
             return
@@ -473,6 +504,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         } else if page == .sessions || page == .transfers || page == .forwarding {
             reloadLocal()
         }
+        if page == .processes {
+            ProcessSnapshotService.shared.observe(source, consumer: processConsumer)
+            displayProcesses()
+            return
+        }
+        ProcessSnapshotService.shared.release(processConsumer)
         if [.processes, .containers].contains(page), Date().timeIntervalSince(lastRemote) >= 5, cancelRemote == nil,
             mutations[identity ?? ""] == nil
         {
@@ -497,10 +534,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                     UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + s.endpointLabel)
                     ?? sample?.defaultInterface
                 let network = interface.flatMap { p.networkRates[$0] }
-                let disk = sample?.filesystems.filter { !$0.isAuxiliary }.map(\.usedPercent).max()
+                let primaryDisks = sample?.filesystems.filter { !$0.isAuxiliary } ?? []
+                let diskEntry = primaryDisks.max { max($0.usedPercent, $0.inodePercent ?? 0) < max($1.usedPercent, $1.inodePercent ?? 0) }
+                let disk = diskEntry?.usedPercent
                 let warning =
                     p.isStale || p.collectionError != nil || p.filesystemError != nil || (disk ?? 0) >= 90
-                    || sample?.filesystems.contains(where: { ($0.inodePercent ?? 0) >= 90 }) == true
+                    || primaryDisks.contains(where: { ($0.inodePercent ?? 0) >= 90 })
                 let date =
                     p.updatedAt.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
                     ?? "—"
@@ -509,7 +548,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                     [
                         (warning ? "⚠ " : "") + s.displayName + " · " + s.monitoringEndpointLabel,
                         MetricFormat.percent(p.cpuPercent), MetricFormat.percent(sample?.memoryPercent),
-                        MetricFormat.percent(disk), MetricFormat.rate(network?.received),
+                        diskEntry.map { (($0.inodePercent ?? 0) >= 90 ? MetricFormat.percent($0.inodePercent) + " inode" : MetricFormat.percent($0.usedPercent)) + " · " + $0.mount } ?? "—", MetricFormat.rate(network?.received),
                         MetricFormat.rate(network?.sent),
                         (p.collectionError != nil
                             ? toolText("采集失败", "Collection failed")
@@ -705,6 +744,10 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         chooseSelectedHost()
         guard let session = source else { return }
         let inspector = ResourceInspectorController(sessionProvider: { [weak session] in session })
+        inspector.onOpenProcesses = { [weak self, weak session] in
+            guard let self, let session else { return }
+            self.selectSession(session); self.show(.processes)
+        }
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 440, height: 720), styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false)
@@ -726,6 +769,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         if let s = source { SFTPBrowserCoordinator.shared.open(s) }
     }
     private func loadRemote() {
+        if page == .processes {
+            ProcessSnapshotService.shared.observe(source, consumer: processConsumer)
+            if let source { ProcessSnapshotService.shared.refresh(source) }
+            displayProcesses()
+            return
+        }
         guard let session = source, let target = session.resourceMonitorTarget, !session.isTransferring else {
             rows = []
             filterRows()
@@ -741,7 +790,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         status.stringValue = session.endpointLabel + toolText(" · 采集中…", " · Loading…")
         cancelRemote = RemoteToolExecutor.run(
             target: target,
-            command: currentPage == .processes ? RemoteToolCommand.processes : RemoteToolCommand.containers,
+            command: RemoteToolCommand.containers,
             maximumBytes: 2 * 1024 * 1024
         ) { [weak self, weak session] result in
             guard let self, self.jobEpoch == ticket, session?.inputGeneration == generation else { return }
@@ -750,21 +799,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 let data = try result.get()
                 self.rowsSource = session?.id
                 self.rowsGeneration = generation
-                if currentPage == .processes {
-                    self.processEntries = try RemoteProcessEntry.parse(data).sorted { $0.cpu > $1.cpu }
-                    self.rows = self.processEntries.map {
-                        (
-                            String($0.pid),
-                            [
-                                String($0.pid), $0.user, String(format: "%.1f", $0.cpu),
-                                MetricFormat.bytes($0.memoryKiB * 1024), $0.command,
-                            ]
-                        )
-                    }
-                } else {
-                    self.containers = try RemoteContainer.parse(data)
-                    self.rows = self.containers.map { ($0.id, [$0.name, $0.image, $0.state, $0.ports, "—"]) }
-                }
+                self.containers = try RemoteContainer.parse(data)
+                self.rows = self.containers.map { ($0.id, [$0.name, $0.image, $0.state, $0.ports, "—"]) }
                 self.status.stringValue =
                     target.endpointLabel + " · " + String(self.rows.count)
                     + toolText(" 项 · 每 5 秒刷新", " entries · 5-second refresh")
@@ -1004,6 +1040,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
     func windowWillClose(_ notification: Notification) {
+        ProcessSnapshotService.shared.release(processConsumer)
         timer?.invalidate()
         timer = nil
         cancelRemote?()

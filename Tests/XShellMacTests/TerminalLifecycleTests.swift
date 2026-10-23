@@ -52,7 +52,7 @@ final class TerminalFixture {
     func local() async throws {
         session.startLocalShell(); try await wait { output.contains("DOCKLARK_READY>") }
     }
-    func startServer(forceCommand: Bool = true) throws -> Int {
+    func startServer(forceCommand: Bool = true, sftp: Bool = false) throws -> Int {
         for name in ["host", "identity"] {
             let keygen = Process(); keygen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
             keygen.arguments = ["-q", "-t", "ed25519", "-N", "", "-f", directory.appendingPathComponent(name).path]
@@ -85,6 +85,7 @@ final class TerminalFixture {
         PasswordAuthentication no
         KbdInteractiveAuthentication no
         LogLevel ERROR
+        \(sftp ? "Subsystem sftp internal-sftp" : "")
         \(forceCommand ? "ForceCommand /bin/zsh -f" : "")
         """
         let path = directory.appendingPathComponent("sshd_config")

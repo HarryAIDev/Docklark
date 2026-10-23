@@ -149,6 +149,7 @@ final class WorkbenchUpgradeUITests: XCTestCase {
         _ = NSApplication.shared
         let session = Session()
         let controller = SFTPBrowserWindowController(session: session)
+        let originalFrame = try XCTUnwrap(controller.window?.frame)
         let hostWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 400), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
@@ -168,6 +169,7 @@ final class WorkbenchUpgradeUITests: XCTestCase {
         XCTAssertTrue(detached)
         XCTAssertFalse(controller.isEmbedded)
         XCTAssertNotNil(controller.window?.contentViewController)
+        XCTAssertEqual(controller.window?.frame, originalFrame)
         XCTAssertTrue(controller.isAvailable)
     }
 }

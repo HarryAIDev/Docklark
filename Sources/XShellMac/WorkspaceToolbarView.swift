@@ -10,8 +10,13 @@ final class WorkspaceToolbarView: NSView {
     private var compact = false
     private var themePopover: NSPopover?
     private var refreshTimer: Timer?
+    private weak var workspace: SessionWindowController?
+    private weak var inspectorButton: WorkspaceToolbarButton?
+    private weak var filesButton: WorkspaceToolbarButton?
+    private weak var layoutButton: WorkspaceMenuButton?
     init(menus: WorkspaceMenuController, workspace: SessionWindowController) {
         self.menus = menus; scope = WorkspaceMenuScope(system: false, owner: workspace)
+        self.workspace = workspace
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("Docklark.CommandToolbar")
         let bar = HorizontalBar(height: 34, overlayScrolling: true)
@@ -20,17 +25,32 @@ final class WorkspaceToolbarView: NSView {
         compact = UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") as? Bool ?? workspace.store.value.connections.isEmpty
         if UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") == nil { UserDefaults.standard.set(compact, forKey: "Docklark.CompactToolbar") }
         var views: [NSView] = []
-        func tool(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> WorkspaceToolbarButton {
+        func tool(_ title: String, symbol: String, id: String, label: String? = nil, action: @escaping () -> Void) -> WorkspaceToolbarButton {
             let button = WorkspaceToolbarButton(frame: .zero); button.title = title; button.toolTip = title; button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            button.imagePosition = .imageOnly; button.isBordered = false; button.handler = action; button.identifier = NSUserInterfaceItemIdentifier(id); button.setAccessibilityLabel(title); size(button)
+            button.imagePosition = label == nil ? .imageOnly : .imageLeading; button.isBordered = false; button.handler = action; button.identifier = NSUserInterfaceItemIdentifier(id); button.setAccessibilityLabel(title)
+            if let label { button.title = label; button.font = .systemFont(ofSize: 12) }
+            size(button, width: label.map { max(64, ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width + 28) } ?? 28)
             return button
         }
         let center = tool(toolText("工具中心", "Tool center"), symbol: "square.grid.2x2", id: "Docklark.Toolbar.tools") { [weak workspace] in
             guard let workspace else { return }; ToolCenterCoordinator.shared.show(store: workspace.store, workspace: workspace)
         }
-        let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
-        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel") { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
+        let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector", label: toolText("资源", "Resources")) { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
+        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel", label: toolText("文件", "Files")) { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
+        inspectorButton = inspector; filesButton = files
         for button in [center, inspector, files] { views.append(button); completeViews.append((button, true)) }
+        let layout = WorkspaceMenuButton(frame: .zero, pullsDown: true); layout.isBordered = false
+        let layoutMenu = NSMenu(); layoutMenu.addItem(withTitle: toolText("布局", "Layout"), action: nil, keyEquivalent: "")
+        layoutMenu.item(at: 0)?.image = NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: nil)
+        for preset in WorkspacePresentationPreset.allCases {
+            layoutMenu.addItem(ActionMenuItem(preset.title) { [weak workspace] in workspace?.toolPanels?.applyPreset(preset) })
+        }
+        layout.menu = layoutMenu; layout.image = NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: nil)
+        layout.identifier = .init("Docklark.Toolbar.layout"); layout.setAccessibilityLabel(toolText("工作区布局", "Workspace layout"))
+        layout.font = .systemFont(ofSize: 12)
+        if let cell = layout.cell as? NSPopUpButtonCell { cell.imagePosition = .imageLeading; cell.altersStateOfSelectedItem = false }
+        size(layout, width: L10n.language == .english ? 84 : 72); layoutButton = layout
+        views.append(layout); completeViews.append((layout, true))
 
         for (index, group) in WorkspaceToolbarDefinition.groups.enumerated() {
             if index > 0 {
@@ -71,7 +91,7 @@ final class WorkspaceToolbarView: NSView {
                             popover.contentSize = NSSize(width: 760, height: 600); self.themePopover = popover
                             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
                         }
-                        views.append(button); completeViews.append((button, true)); continue
+                        views.append(button); completeViews.append((button, false)); continue
                     }
                     let button = WorkspaceMenuButton(frame: .zero, pullsDown: true)
                     button.contextMenuProvider = bar.contextMenuProvider
@@ -133,6 +153,15 @@ final class WorkspaceToolbarView: NSView {
         if let refreshTimer { RunLoop.main.add(refreshTimer, forMode: .common) }
     }
     func refresh() {
+        let panels = workspace?.toolPanels
+        for (button, active) in [(inspectorButton, panels?.inspectorVisible == true), (filesButton, panels?.filesVisible == true)] {
+            button?.contentTintColor = active ? .controlAccentColor : .labelColor
+            button?.setAccessibilityValue(active ? toolText("已展开", "Expanded") : toolText("已收起", "Collapsed"))
+        }
+        for (index, preset) in WorkspacePresentationPreset.allCases.enumerated() {
+            layoutButton?.menu?.item(at: index + 1)?.state = panels?.preset == preset ? .on : .off
+        }
+        layoutButton?.toolTip = panels?.preset.title
         for (button, item) in commands {
             button.isEnabled = menus.toolbarEnabled(item, scope: scope)
             if item.identifier?.rawValue == "Docklark.Command.defaultFont" {

@@ -47,8 +47,10 @@ public struct FilesystemUsage: Equatable, Sendable {
     public let availableKiB: UInt64
     public let usedPercent: Double
     public var inodePercent: Double?
+    public var fileSystemType: String? = nil
     public var isAuxiliary: Bool {
-        ["tmpfs", "devtmpfs", "overlay", "aufs", "shm", "udev"].contains(device) || mount.hasPrefix("/var/lib/docker/")
+        let auxiliary = ["tmpfs", "devtmpfs", "overlay", "aufs", "shm", "udev", "proc", "sysfs", "cgroup", "cgroup2", "devfs", "autofs", "securityfs", "debugfs", "tracefs", "pstore", "fusectl", "configfs", "mqueue", "hugetlbfs"]
+        return auxiliary.contains(fileSystemType ?? device) || mount.hasPrefix("/var/lib/docker/")
             || mount.hasPrefix("/snap/") || mount.hasPrefix("/dev/")
     }
 }
@@ -120,6 +122,10 @@ extension RemoteMetricsSample {
         var names = Set<String>()
         for line in lines[(begin + 1)..<end] {
             let f = line.components(separatedBy: "\t")
+            if f.count == 3, f[0] == "fstype", f[2].utf8.count <= 64,
+                let i = filesystems.firstIndex(where: { $0.mount == f[1] }) {
+                filesystems[i].fileSystemType = f[2]
+            }
             guard let key = f.first else { continue }
             if key == "net", f.count == 5, f[1].utf8.count <= 128, names.insert(f[1]).inserted,
                 let rx = UInt64(f[2]), let tx = UInt64(f[3]), networkInterfaces.count < 128
@@ -215,8 +221,10 @@ public enum ExtendedMetricsCommand {
         printf 'DOCKLARK_EXT_V1\n'
         df -Pk -l 2>/dev/null | awk 'NR>1 && NF>=6 {p=$5;sub(/%$/,"",p);m=$6;for(i=7;i<=NF;i++)m=m " " $i;printf "fs\t%s\t%s\t%s\t%s\t-\t%s\n",$1,$2,$4,p,m}'
         if [ "$(uname -s)" = Darwin ]; then
+          mount | awk '{s=$0;sub(/^[^ ]* on /,"",s);n=match(s,/ \([^()]*\)$/);if(n){m=substr(s,1,n-1);t=substr(s,n+2);sub(/[,) ].*$/,"",t);printf "fstype\t%s\t%s\n",m,t}}'
           df -Pi -l 2>/dev/null | awk 'NR>1 && NF>=9 {p=$8;sub(/%$/,"",p);m=$9;for(i=10;i<=NF;i++)m=m " " $i;printf "inode\t%s\t%s\n",m,p}'
         else
+          df -PTk -l 2>/dev/null | awk 'NR>1 && NF>=7 {m=$7;for(i=8;i<=NF;i++)m=m " " $i;printf "fstype\t%s\t%s\n",m,$2}'
           df -Pi -l 2>/dev/null | awk 'NR>1 && NF>=6 {p=$5;sub(/%$/,"",p);m=$6;for(i=7;i<=NF;i++)m=m " " $i;printf "inode\t%s\t%s\n",m,p}'
         fi
         printf 'DOCKLARK_EXT_END\n'

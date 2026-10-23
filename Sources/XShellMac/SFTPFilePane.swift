@@ -52,6 +52,15 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     private let addressBar = SFTPAddressBackground()
     private(set) var directoryButton: ActionButton!
     private var hasListing = false
+    private var paneStack: NSStackView?
+    private var headingRow: NSStackView?
+    private var navigationRow: NSStackView?
+    private var actionsRow: NSStackView?
+    private var padding: [NSLayoutConstraint] = []
+    private var rowWidths: [(NSView, NSLayoutConstraint)] = []
+    private var addressMinimumWidth: NSLayoutConstraint?
+    private var compactTreeWidth: NSLayoutConstraint?
+    private(set) var isCompact = false
     private var listingError: String?
     private(set) var remoteHome: SFTPRemotePath?
     var shortcutsStore: SFTPDirectoryShortcutsStore
@@ -127,7 +136,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         let address = NSStackView(views: [folderIcon, pathField, directoryButton]); address.spacing = 6
         pin(address, to: addressBar, inset: 4)
         addressBar.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        addressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        addressMinimumWidth = addressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
+        addressMinimumWidth?.isActive = true
         navigationButtons = [up, home, refresh, directoryButton]
         let navigation = NSStackView(views: [up, home, refresh, addressBar]); navigation.spacing = 5
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
@@ -181,10 +191,45 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         status.lineBreakMode = .byTruncatingMiddle
         let root = NSStackView(views: [heading, breadcrumbs, navigation, scroll, actions, status])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9
-        pin(root, to: self, inset: 10)
-        for child in [heading, breadcrumbs, navigation, scroll, actions, status] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        paneStack = root; headingRow = heading; navigationRow = navigation; actionsRow = actions
+        root.detachesHiddenViews = true
+        root.translatesAutoresizingMaskIntoConstraints = false; addSubview(root)
+        padding = [root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+                   trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: 10),
+                   root.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                   bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: 10)]
+        NSLayoutConstraint.activate(padding)
+        for child in [heading, breadcrumbs, navigation, scroll, actions, status] {
+            let width = child.widthAnchor.constraint(equalTo: root.widthAnchor); width.isActive = true
+            rowWidths.append((child, width))
+        }
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
         updateControls()
+    }
+    func setCompact(_ compact: Bool) {
+        guard isCompact != compact else { return }; isCompact = compact
+        headingRow?.isHidden = compact; breadcrumbs.isHidden = compact; actionsRow?.isHidden = compact
+        for (row, width) in rowWidths { width.isActive = !row.isHidden }
+        paneStack?.spacing = compact ? 2 : 9
+        addressMinimumWidth?.constant = compact ? 100 : 180
+        padding.forEach { $0.constant = compact ? 2 : 10 }
+        table.rowHeight = compact ? 18 : 27
+        if let transferButton {
+            (compact ? headingRow : navigationRow)?.removeArrangedSubview(transferButton)
+            transferButton.removeFromSuperview()
+            (compact ? navigationRow : headingRow)?.addArrangedSubview(transferButton)
+            transferButton.title = compact ? (remote ? toolText("下载", "Download") : toolText("上传", "Upload"))
+                : (remote ? L10n.text("sftp_file_pane.download_selected") : L10n.text("sftp_file_pane.upload_selected"))
+        }
+        if let treeButton {
+            (compact ? actionsRow : navigationRow)?.removeArrangedSubview(treeButton); treeButton.removeFromSuperview()
+            if compact { navigationRow?.addArrangedSubview(treeButton) } else { actionsRow?.insertArrangedSubview(treeButton, at: 0) }
+            treeButton.image = compact ? NSImage(systemSymbolName: "folder", accessibilityDescription: treeButton.title) : nil
+            treeButton.imagePosition = compact ? .imageOnly : .noImage
+            treeButton.toolTip = treeButton.title; treeButton.setAccessibilityLabel(treeButton.title)
+            if compactTreeWidth == nil { compactTreeWidth = treeButton.widthAnchor.constraint(equalToConstant: 26) }
+            compactTreeWidth?.isActive = compact
+        }
     }
     private func navigationButton(_ title: String, symbol: String, action: @escaping () -> Void) -> ActionButton {
         let button = ActionButton(title, action: action)
@@ -343,6 +388,11 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         let transferable = !selected.isEmpty && selected.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
         item(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), enabled: transferable && transferAvailable) { if $0.transferAvailable { $0.onTransfer?(selected) } }
+        if remote {
+            item(toolText("预览／编辑…", "Preview / edit…"), enabled: selected.count == 1 && selected.first?.attributes.kind == .file) { pane in
+                if let entry = selected.first { pane.onEditFile?(entry) }
+            }
+        }
         item(L10n.text("sftp_file_pane.open_folder"), enabled: selected.count == 1 && selected.first?.attributes.kind == .directory) { pane in
             guard let entry = selected.first, let path = try? directory.appending(entry.rawName) else { return }
             pane.navigate(path)

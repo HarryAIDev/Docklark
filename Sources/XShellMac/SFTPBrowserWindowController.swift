@@ -133,7 +133,25 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var compactRows: [NSView] = []
     private var splitMinimumHeight: NSLayoutConstraint?
     private var browserRoot: NSStackView?
+    private var regularHeader: NSView?
+    private var compactHeader: NSStackView?
+    private var compactFooter: NSStackView?
+    private let compactSummary = NSTextField(labelWithString: "")
+    private var destinationButton: ActionButton?
+    private var localToggle: ActionButton?
+    private var queueToggle: ActionButton?
+    private var compactUpload: ActionButton?
+    private var compactHiddenItem: NSMenuItem?
+    private var compactFollowItem: NSMenuItem?
+    private var rootPadding: [NSLayoutConstraint] = []
+    private var rowWidths: [(NSView, NSLayoutConstraint)] = []
+    private var queueHeightConstraint: NSLayoutConstraint?
+    private(set) var compactQueueExpanded = false
+    private(set) var compactLocalVisible = false
+    var onRequestSeparateWindow: (() -> Void)?
+    var onRequestHide: (() -> Void)?
     private(set) var isEmbedded = false
+    private var detachedWindowFrame: NSRect?
     var onDetach: (() -> Void)?
     private var textEditors: [SFTPTextEditorController] = []
     private var directoryTree: SFTPDirectoryTreeController?
@@ -142,29 +160,71 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         jobs.map { ($0.id.uuidString, [entryLabel, $0.request.name, $0.state.title + " · " + ($0.progress.map { String(format: "%.1f%%", $0.totalBytes == 0 ? 0 : 100 * Double($0.completedBytes) / Double($0.totalBytes)) } ?? "—") + " · " + MetricFormat.rate($0.averageSpeed(at: ProcessInfo.processInfo.systemUptime).map(Double.init)) + " · " + $0.detail]) }
     }
     func embed(in host: NSView, onDetach: @escaping () -> Void) {
+        if !isEmbedded { detachedWindowFrame = window?.frame }
         if isEmbedded { self.onDetach?() }
         self.onDetach = onDetach; isEmbedded = true
         window?.orderOut(nil); let content = contentController.view
         window?.contentViewController = nil; content.removeFromSuperview(); pin(content, to: host)
-        compactRows.forEach { $0.isHidden = true }; splitMinimumHeight?.constant = 220
-        fileSplit.splitViewItems.forEach { $0.minimumThickness = 300 }
+        applyPresentation()
         present(activate: false)
     }
     func restoreWindow() {
         guard isEmbedded else { return }
         isEmbedded = false; let detached = onDetach; onDetach = nil; detached?()
         contentController.view.removeFromSuperview(); window?.contentViewController = contentController
-        compactRows.forEach { $0.isHidden = false }; splitMinimumHeight?.constant = 310
-        fileSplit.splitViewItems.forEach { $0.minimumThickness = 450 }
+        applyPresentation()
+        if let frame = detachedWindowFrame { window?.setFrame(frame, display: false) }
+        detachedWindowFrame = nil
+    }
+    func showPresentationNotice(_ text: String) { banner.stringValue = text; banner.toolTip = text }
+    func setCompactLocalVisible(_ visible: Bool) { compactLocalVisible = visible; applyPresentation() }
+    func setCompactQueueExpanded(_ expanded: Bool) { compactQueueExpanded = expanded; applyPresentation() }
+    private func applyPresentation() {
+        regularHeader?.isHidden = isEmbedded
+        compactHeader?.isHidden = !isEmbedded; compactFooter?.isHidden = !isEmbedded
+        let queueOnly = isEmbedded && compactQueueExpanded
+        fileSplit.view.isHidden = queueOnly
+        for row in compactRows { row.isHidden = isEmbedded && !queueOnly }
+        if queueOnly { compactRows.first?.isHidden = true }
+        for (row, width) in rowWidths { width.isActive = !row.isHidden }
+        queueHeightConstraint?.isActive = !isEmbedded || queueOnly
+        splitMinimumHeight?.isActive = !queueOnly
+        splitMinimumHeight?.constant = isEmbedded ? 150 : 310
+        rootPadding.forEach { $0.constant = isEmbedded ? 4 : 12 }
+        browserRoot?.spacing = isEmbedded ? 2 : 8
+        localPane.setCompact(isEmbedded); remotePane.setCompact(isEmbedded)
+        if let localSplitItem {
+            let attached = fileSplit.splitViewItems.contains { $0 === localSplitItem }
+            if isEmbedded && !compactLocalVisible {
+                if attached { fileSplit.removeSplitViewItem(localSplitItem) }
+            } else if !attached { fileSplit.insertSplitViewItem(localSplitItem, at: 0) }
+        }
+        fileSplit.splitViewItems.forEach { $0.minimumThickness = isEmbedded ? 300 : 450 }
+        localToggle?.title = compactLocalVisible ? toolText("收起本地", "Hide local") : toolText("本地", "Local")
+        queueToggle?.title = compactQueueExpanded ? toolText("返回文件", "Back to files") : toolText("任务详情", "Transfers")
+        updateCompactSummary()
+    }
+    private func updateCompactSummary() {
+        destinationButton?.title = toolText("下载到：", "Download to: ") + localPane.directory
+        destinationButton?.toolTip = localPane.directory
+        compactSummary.stringValue = queueSummary.stringValue
+        compactSummary.toolTip = queueSummary.stringValue + "\n" + detail.stringValue
+    }
+    private func chooseDownloadDirectory() {
+        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: localPane.directory, isDirectory: true)
+        guard panel.runModal() == .OK, let url = panel.url, isAvailable else { return }
+        navigate(remote: false, path: url.path)
     }
     private let entryLabel: String
     private(set) var endpoint: SFTPEndpoint?
     private(set) var connectionError: String?
     private weak var session: (any SFTPBrowserSession)?
-    private let localPane: SFTPFilePane
-    private let remotePane: SFTPFilePane
+    let localPane: SFTPFilePane
+    let remotePane: SFTPFilePane
     private let contentController = NSViewController()
     private let fileSplit = NSSplitViewController()
+    private var localSplitItem: NSSplitViewItem?
     private let queue = NSTableView()
     private let banner = NSTextField(wrappingLabelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
@@ -232,6 +292,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     #if DEBUG
     /// Read-only fixture for composited screenshots. No endpoint, timer or scheduler.
     func showOfflinePreview() {
+        presented = true
         let entries = [SFTPEntry(name: "发布包", attributes: .init(permissions: 0o40700)),
             SFTPEntry(name: "server-logs.tar.gz", attributes: .init(size: 240_000_000, permissions: 0o100600)),
             SFTPEntry(name: "release.zip", attributes: .init(size: 180_000_000, permissions: 0o100600)),
@@ -264,6 +325,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         localPane.show(path: "/Users/demo/Desktop", entries: entries)
         remotePane.show(path: "/home/demo", entries: entries, isHome: true)
         remotePane.show(path: "/srv/releases", entries: entries)
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkOperationsPreview") as? Bool == true {
+            remotePane.show(path: "/srv/releases", entries: entries + (1...10).map { SFTPEntry(name: "config-\($0).json", attributes: .init(size: 2048, permissions: 0o100644)) })
+        }
         shortcuts.setFavorite("/Users/demo/Desktop", in: .local, saved: true)
         if let scope = remotePane.directoryScope {
             shortcuts.setFavorite("/srv/releases", in: scope, saved: true)
@@ -333,10 +397,54 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         refreshButton = refresh
         followPath.target = self; followPath.action = #selector(toggleFollow)
         let header = NSStackView(views: [banner, info, NSView(), followPath, hidden, refresh]); header.spacing = 8
+        regularHeader = header
+        let compactHost = label(entryLabel, small: true)
+        compactHost.lineBreakMode = .byTruncatingMiddle; compactHost.toolTip = connectionInfo
+        compactHost.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let local = ActionButton(toolText("本地", "Local")) { [weak self] in
+            guard let self else { return }; self.setCompactLocalVisible(!self.compactLocalVisible)
+        }
+        local.identifier = .init("Docklark.Files.Local"); localToggle = local
+        let upload = ActionButton(toolText("上传…", "Upload…")) { [weak self] in self?.chooseUpload() }
+        compactUpload = upload
+        let separate = ActionButton(toolText("独立窗口", "Separate window")) { [weak self] in self?.onRequestSeparateWindow?() }
+        separate.identifier = .init("Docklark.Files.Detach")
+        let options = WorkspaceMenuButton(frame: .zero, pullsDown: true)
+        options.isBordered = false; options.setAccessibilityLabel(toolText("文件选项", "File options"))
+        let optionsMenu = NSMenu(); optionsMenu.addItem(withTitle: toolText("选项", "Options"), action: nil, keyEquivalent: "")
+        let hiddenItem = ActionMenuItem(hidden.title) { [weak self, weak hidden] in
+            guard let self, let hidden else { return }; hidden.state = hidden.state == .on ? .off : .on
+            self.toggleHidden(hidden)
+        }
+        let followItem = ActionMenuItem(followPath.title) { [weak self] in
+            guard let self else { return }; self.followPath.state = self.followPath.state == .on ? .off : .on; self.toggleFollow()
+        }
+        optionsMenu.addItem(hiddenItem); optionsMenu.addItem(followItem)
+        compactHiddenItem = hiddenItem; compactFollowItem = followItem
+        optionsMenu.addItem(ActionMenuItem(refresh.title) { [weak self] in self?.refreshBoth() })
+        options.menu = optionsMenu
+        let close = ActionButton("×") { [weak self] in self?.onRequestHide?() }
+        close.setAccessibilityLabel(toolText("收起文件面板", "Hide file panel"))
+        let compact = NSStackView(views: [compactHost, NSView(), local, upload, options, separate, close]); compact.spacing = 6
+        compact.heightAnchor.constraint(equalToConstant: 24).isActive = true; compactHeader = compact
+        let destination = ActionButton("") { [weak self] in self?.chooseDownloadDirectory() }
+        destinationButton = destination; destination.isBordered = false
+        destination.font = .systemFont(ofSize: 11); destination.cell?.lineBreakMode = .byTruncatingMiddle
+        destination.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        destination.setAccessibilityLabel(toolText("下载目标目录，可点击更换", "Download folder; click to change"))
+        let expand = ActionButton(toolText("任务详情", "Transfers")) { [weak self] in
+            guard let self else { return }; self.setCompactQueueExpanded(!self.compactQueueExpanded)
+        }
+        expand.identifier = .init("Docklark.Files.Queue"); queueToggle = expand
+        compactSummary.font = .systemFont(ofSize: 11); compactSummary.lineBreakMode = .byTruncatingTail
+        compactSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let footer = NSStackView(views: [destination, NSView(), compactSummary, expand]); footer.spacing = 6
+        footer.heightAnchor.constraint(equalToConstant: 22).isActive = true; compactFooter = footer
         fileSplit.splitView.isVertical = true; fileSplit.splitView.dividerStyle = .thin
         for pane in [localPane, remotePane] {
             let controller = NSViewController(); controller.view = pane
             let item = NSSplitViewItem(viewController: controller); item.minimumThickness = 450; item.canCollapse = false
+            if !pane.remote { localSplitItem = item }
             fileSplit.addSplitViewItem(item)
         }
         contentController.addChild(fileSplit)
@@ -387,18 +495,25 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         progressBar.isIndeterminate = false; progressBar.minValue = 0; progressBar.maxValue = 1; progressBar.style = .bar
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.maximumNumberOfLines = 2
         let separator = NSBox(); separator.boxType = .separator
-        let root = NSStackView(views: [header, split, separator, actions, queueArea, progressBar, detail])
+        let root = NSStackView(views: [header, compact, split, separator, actions, queueArea, progressBar, detail, footer])
         browserRoot = root; compactRows = [separator, actions, queueArea, progressBar, detail]
         root.detachesHiddenViews = true
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
-        pin(root, to: content, inset: 12)
-        for child in [header, split, separator, actions, queueArea, progressBar, detail] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        root.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(root)
+        rootPadding = [root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: 12), root.topAnchor.constraint(equalTo: content.topAnchor, constant: 12), content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: 12)]
+        NSLayoutConstraint.activate(rootPadding)
+        for child in [header, compact, split, separator, actions, queueArea, progressBar, detail, footer] {
+            let width = child.widthAnchor.constraint(equalTo: root.widthAnchor); width.isActive = true
+            rowWidths.append((child, width))
+        }
         queueArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         queueArea.heightAnchor.constraint(lessThanOrEqualToConstant: 170).isActive = true
         let queueHeight = queueArea.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.23)
+        queueHeightConstraint = queueHeight
         queueHeight.priority = .defaultHigh; queueHeight.isActive = true
         splitMinimumHeight = split.heightAnchor.constraint(greaterThanOrEqualToConstant: 310); splitMinimumHeight?.isActive = true
         updateQueue()
+        applyPresentation()
     }
     private func bind(_ pane: SFTPFilePane) {
         let remote = pane.remote
@@ -507,6 +622,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                     pane.showError(reason + (remote ? L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is") : ""))
                 }
                 self.updateBrowserControls()
+                self.updateCompactSummary()
             }
         }
     }
@@ -514,6 +630,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         navigate(remote: false, path: localPane.directory); navigate(remote: true, path: remotePane.location)
     }
     @objc private func toggleHidden(_ button: NSButton) {
+        compactHiddenItem?.state = button.state
         RuntimeLog.shared.debug("sftp_ui", "hidden_files_changed", fields: ["visible": String(button.state == .on), "generation": generation.uuidString])
         localPane.showsHidden = button.state == .on; remotePane.showsHidden = button.state == .on
     }
@@ -603,6 +720,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let ready = isAvailable && remoteReady && localReady && !localPane.busy && !remotePane.busy
         localPane.transferAvailable = ready; remotePane.transferAvailable = ready
         localPane.chooseUploadAvailable = isAvailable && remoteReady && !remotePane.busy
+        compactUpload?.isEnabled = localPane.chooseUploadAvailable
+        destinationButton?.isEnabled = isAvailable && !localPane.busy
         updateMutationAvailability()
     }
     private func updateQueueActions() {
@@ -707,6 +826,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             detail.stringValue = jobs.last?.detail ?? L10n.text("sftp_browser_window_controller.ready_existing_files_and_folders_are_never_overwritten_or")
         }
         detail.toolTip = detail.stringValue
+        updateCompactSummary()
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !updatingQueue else { return }
@@ -828,6 +948,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
     @objc private func toggleFollow() {
+        defer { compactFollowItem?.state = followPath.state }
         guard followPath.state == .on else { confirmedOSCHost = nil; return }
         guard let session = session as? SSHSession, let url = session.shellIntegration.directory,
               let hostname = url.host, !hostname.isEmpty,
@@ -839,7 +960,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private func followTerminalDirectory() {
         guard followPath.state == .on, isAvailable, let session = session as? SSHSession,
               let url = session.shellIntegration.directory else { return }
-        guard url.host == confirmedOSCHost else { followPath.state = .off; confirmedOSCHost = nil; return }
+        guard url.host == confirmedOSCHost else { followPath.state = .off; compactFollowItem?.state = .off; confirmedOSCHost = nil; return }
         guard url.path != followedPath, !hasActiveJobs, mutationToken == nil else { return }
         followedPath = url.path; navigateToTerminalDirectory(url.path)
     }

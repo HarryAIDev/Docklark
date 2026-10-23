@@ -98,11 +98,14 @@ final class MetricTrendView: NSView, HoverTooltipTarget {
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
+    private var heightConstraint: NSLayoutConstraint?
+    var preferredHeight: CGFloat = 156 { didSet { heightConstraint?.constant = preferredHeight } }
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        heightAnchor.constraint(equalToConstant: 156).isActive = true
+        heightConstraint = heightAnchor.constraint(equalToConstant: preferredHeight)
+        heightConstraint?.isActive = true
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     var plotLayout: MetricTrendLayout {
