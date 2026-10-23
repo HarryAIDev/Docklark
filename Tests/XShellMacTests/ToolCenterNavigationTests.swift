@@ -17,9 +17,13 @@ final class ToolCenterNavigationTests: XCTestCase {
         return tools
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-    private func pixels(_ view: NSView) throws -> Data {
+    private func bitmap(_ view: NSView) throws -> NSBitmapImageRep {
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+    private func pixels(_ view: NSView) throws -> Data {
+        let bitmap = try bitmap(view)
         let data = try XCTUnwrap(bitmap.bitmapData)
         return Data(bytes: data, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
     }
@@ -120,6 +124,64 @@ final class ToolCenterNavigationTests: XCTestCase {
             commands.mouseEntered(with: NSEvent())
             XCTAssertEqual(try pixels(commands), before, "Returning to the page must keep the same hover shade")
             commands.mouseExited(with: NSEvent())
+        }
+    }
+
+    func testClickedAndHoveredNavigationHasNoBlueFrameOrFill() throws {
+        let tools = try fixture()
+        let window = try XCTUnwrap(tools.window), root = try XCTUnwrap(window.contentView)
+        let navigation = descendants(root).compactMap { $0 as? ToolNavigationButton }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            for button in navigation {
+                button.performClick(nil)
+                root.layoutSubtreeIfNeeded()
+                window.makeFirstResponder(button)
+                for hovered in [false, true] {
+                    button.hoverFeedback.setHovered(hovered, animated: false)
+                    let rendered = try bitmap(button)
+                    var coloredPixels = 0
+                    for y in 0..<rendered.pixelsHigh {
+                        for x in 0..<rendered.pixelsWide {
+                            guard let color = rendered.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.1 else { continue }
+                            let components = [color.redComponent, color.greenComponent, color.blueComponent]
+                            if components.max()! - components.min()! > 0.02 { coloredPixels += 1 }
+                        }
+                    }
+                    XCTAssertEqual(coloredPixels, 0, "Navigation must stay neutral after clicking, focusing and hovering")
+                    XCTAssertTrue(button.isCurrentPage)
+                }
+                button.mouseExited(with: NSEvent())
+            }
+        }
+    }
+
+    func testHoverFillsButtonSurfaceThroughAllFourEdges() throws {
+        let tools = try fixture()
+        let window = try XCTUnwrap(tools.window), root = try XCTUnwrap(window.contentView)
+        root.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(descendants(root).compactMap { $0 as? ToolActionButton }.first {
+            !($0 is ToolNavigationButton) && $0.isEnabled
+        })
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            button.hoverFeedback.setHovered(false, animated: false)
+            let normal = try bitmap(button)
+            button.mouseEntered(with: NSEvent())
+            let hovered = try bitmap(button)
+            let width = hovered.pixelsWide, height = hovered.pixelsHigh
+            for (x, y) in [(1, height / 2), (width - 2, height / 2), (width / 2, 1), (width / 2, height - 2)] {
+                XCTAssertNotEqual(normal.colorAt(x: x, y: y), hovered.colorAt(x: x, y: y),
+                                  "Hover must reach the button edge instead of leaving an inset ring")
+            }
+            for (edge, interior) in [((1, height / 2), (3, height / 2)),
+                                     ((width - 2, height / 2), (width - 4, height / 2)),
+                                     ((width / 2, 1), (width / 2, 3)),
+                                     ((width / 2, height - 2), (width / 2, height - 4))] {
+                XCTAssertEqual(hovered.colorAt(x: edge.0, y: edge.1), hovered.colorAt(x: interior.0, y: interior.1),
+                               "The filled surface must not retain a second native-bezel rim")
+            }
+            button.mouseExited(with: NSEvent())
         }
     }
 }
