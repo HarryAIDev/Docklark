@@ -23,7 +23,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private(set) var searchController: TerminalSearchController?
     private(set) var closeAfterExit = false
     private var isClosed = false
-    private let favoriteBar = HorizontalBar(overlayScrolling: true)
+    let favoriteBar = HorizontalBar(height: 32, overlayScrolling: true, row: ShortcutStackView())
+    private(set) var favoritesDockBar: WorkspaceShortcutBar!
+    private(set) var shortcutDock: WorkspaceDockHost!
     private var updatingMinimumSize = false
     let layoutContainer = NSView()
     private let contentController = NSViewController()
@@ -171,14 +173,11 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         favoriteBar.identifier = NSUserInterfaceItemIdentifier("Docklark.FavoritesBar")
         favoriteBar.contextMenuProvider = { [weak self] in self?.viewPreferences.visibilityMenu() ?? NSMenu() }
         commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
-        let stack = NSStackView(views: [favoriteBar, toolbar, layoutContainer, composer])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
-        stack.distribution = .fill
         toolbar.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        layoutContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        for child in [favoriteBar, toolbar, layoutContainer, composer] {
-            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
+        favoritesDockBar = WorkspaceShortcutBar(id: .favorites, list: favoriteBar, height: 32, workspace: self)
+        let stack = WorkspaceDockHost(favorites: favoritesDockBar, commands: commandController.quickCommandsBar,
+            toolbar: toolbar, terminal: layoutContainer, composer: composer, preferences: viewPreferences)
+        shortcutDock = stack
         content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         // Extend only the backdrop under the titlebar, never the interactive content.
         // A view's safe-area guide survives titlebar/fullscreen transitions.
@@ -233,14 +232,19 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         storage.values.compactMap(\.home).forEach { $0.reload() }
-        let favorites: [NSView] = store.value.connections.filter(\.favorite).map { profile in
+        let favorites: [NSView] = store.value.orderedFavorites.map { profile in
             let id = profile.id
             let button = ActionButton(profile.name) { [weak self] in self?.connectionActions.connect([id]) }
             button.identifier = NSUserInterfaceItemIdentifier("Docklark.Favorite." + id.uuidString)
+            button.shortcutID = id; button.refusesFirstResponder = true
+            button.trackDrag = { [weak self, weak button] event, click in
+                guard let self, let button else { return }
+                WorkspaceShortcutDrag(workspace: self, payload: .favorite(id)).track(event, button: button, click: click)
+            }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.connectionActions.menu(for: [id]) ?? NSMenu() }
             button.toolTip = L10n.text("session_window_controller.favorite_connection_tooltip", profile.name,
-                "\(profile.username)@\(profile.host):\(profile.port)", ConnectionFolder.displayPath(profile.group))
+                "\(profile.username)@\(profile.host):\(profile.port)", ConnectionFolder.displayPath(profile.group)) + "\n" + L10n.text("shortcut_drag.favorite_hint")
             return button
         }
         favoriteBar.replace([label(L10n.text("common.favorites_2"), small: true)] + (favorites.isEmpty ? [label(L10n.text("session_window_controller.add_favorites_in_connection_manager"), small: true)] : favorites))
@@ -297,7 +301,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     func applyBackgroundSettings() {
         let alpha = opacitySettings.backgroundOpacity
         (contentController.view as? WorkspaceBackgroundView)?.apply(opacitySettings)
-        favoriteBar.workspaceBackgroundOpacity = alpha
+        favoritesDockBar?.backgroundOpacity = alpha
+        commandController.quickCommandsBar.backgroundOpacity = alpha
         commandToolbarHost.backgroundOpacity = alpha
         commandController.view.backgroundOpacity = alpha
         for session in sessions { session.terminal.applyBackgroundOpacity(alpha) }
@@ -450,9 +455,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     @objc private func viewPreferencesChanged(_ note: Notification) { applyViewPreferences() }
     func applyViewPreferences() {
         let hidesFocusedComposer = !viewPreferences.isVisible(.composer) && window?.firstResponder === commandController.composer
-        favoriteBar.isHidden = !viewPreferences.isVisible(.favorites)
         commandToolbarHost.isHidden = !viewPreferences.isVisible(.toolbar)
         commandController.applyVisibility()
+        shortcutDock?.apply()
         panes.values.forEach { $0.applyVisibility() }
         updateMinimumSize(); refreshAll()
         if hidesFocusedComposer { focusSelected() }
@@ -461,13 +466,13 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         guard !updatingMinimumSize else { return }
         updatingMinimumSize = true; defer { updatingMinimumSize = false }
         panes.values.forEach { $0.updateTerminalMinimum() }
-        let chrome = (viewPreferences.isVisible(.favorites) ? 32.0 : 0) +
-            (viewPreferences.isVisible(.toolbar) ? 34.0 : 0) + commandController.preferredHeight
         let minimums = paneMinimums
         let minimum = layout.root.minimumSize(paneMinimums: minimums)
+        let dockMinimum = shortcutDock?.minimumSize(terminal: NSSize(width: minimum.width, height: minimum.height),
+            composerHeight: commandController.preferredHeight) ?? NSSize(width: minimum.width, height: minimum.height)
         let insets = window?.contentView?.safeAreaInsets ?? NSEdgeInsets()
-        let size = NSSize(width: ceil(minimum.width + insets.left + insets.right),
-                          height: ceil(minimum.height + chrome + insets.top + insets.bottom))
+        let size = NSSize(width: ceil(dockMinimum.width + insets.left + insets.right),
+                          height: ceil(dockMinimum.height + insets.top + insets.bottom))
         if let window, window.contentMinSize != size {
             window.contentMinSize = size
             if let current = window.contentView?.bounds.size, current.width < size.width || current.height < size.height {

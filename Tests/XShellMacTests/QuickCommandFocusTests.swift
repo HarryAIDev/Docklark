@@ -35,7 +35,7 @@ final class QuickCommandFocusTests: XCTestCase {
     private func button(_ command: QuickCommand, in workspace: SessionWindowController) throws -> ActionButton {
         XCTAssertTrue(workspace.store.upsert(command)); workspace.commandController.reloadCatalog()
         let title = (command.dangerous ? "⚠ " : "") + command.name
-        let button = try XCTUnwrap(descendants(workspace.commandController.view).compactMap { $0 as? ActionButton }.first { $0.title == title })
+        let button = try XCTUnwrap(descendants(workspace.commandController.quickCommandsBar).compactMap { $0 as? ActionButton }.first { $0.title == title })
         XCTAssertFalse(button.acceptsFirstResponder)
         return button
     }
@@ -295,5 +295,106 @@ final class QuickCommandFocusTests: XCTestCase {
         try click(QuickCommand(name: "busy", text: "must-not-enter-transfer", mode: .execute), in: workspace)
         XCTAssertEqual(rejected, 1); XCTAssertTrue(f.session.isTransferring)
         XCTAssertFalse(try f.session.sendInteractiveInput("must-not-enter-transfer", execute: true, expectedGeneration: f.session.inputGeneration))
+        let target = try XCTUnwrap(controller.dropTarget(in: workspace.layout.activePane))
+        XCTAssertFalse(controller.insertDroppedCommand(QuickCommand(name: "busy-drop", text: "echo forbidden"), target: target))
+    }
+
+    func testDroppedCommandsAllModesWriteExactBytesWithoutReturnOrClearingExistingInput() async throws {
+        let f = try fixture(), workspace = try workspace([f]), controller = workspace.commandController
+        try await f.local()
+        for mode in CommandMode.allCases {
+            let suffix = mode.rawValue
+            f.type("stty raw -echo; printf READY > drop-ready-\(suffix); dd bs=1 count=5 of=drop-input-\(suffix) 2>/dev/null; stty sane; printf DONE > drop-done-\(suffix)\r")
+            try await f.wait { self.exists("drop-ready-\(suffix)", in: f) }
+            f.type("P")
+            let target = try XCTUnwrap(controller.dropTarget(in: workspace.layout.activePane))
+            workspace.focusComposer()
+            XCTAssertTrue(controller.insertDroppedCommand(QuickCommand(name: suffix, text: "ABC", mode: mode), target: target))
+            try await f.wait { (try? self.read("drop-input-\(suffix)", in: f).count) == 4 }
+            XCTAssertEqual(try read("drop-input-\(suffix)", in: f), Data("PABC".utf8))
+            XCTAssertFalse(exists("drop-done-\(suffix)", in: f))
+            XCTAssertTrue(workspace.window?.firstResponder === f.session.terminal)
+            f.type("!"); try await f.wait { self.exists("drop-done-\(suffix)", in: f) }
+            XCTAssertEqual(try read("drop-input-\(suffix)", in: f), Data("PABC!".utf8))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    func testMultilineDropPinsOnlyHoveredSplitAndDoesNotSendUntilSubmit() async throws {
+        let a = try fixture(), b = try fixture(), workspace = try workspace([a, b]), controller = workspace.commandController
+        try await a.local(); try await b.local()
+        XCTAssertTrue(SessionMoveCoordinator.shared.move(b.session.id, from: workspace, to: workspace, pane: workspace.layout.activePane, edge: .right))
+        let pane = try XCTUnwrap(workspace.layout.containing(a.session.id))
+        controller.setSelectedSessions([a.session.id, b.session.id]); controller.setScope(.selectedSessions)
+        workspace.viewPreferences.setVisible(.composer, false)
+        controller.composer.string = "old draft"
+        let command = QuickCommand(name: "multiline", text: "printf FIRST > drop-first\nprintf SECOND > drop-second", mode: .execute)
+        let target = try XCTUnwrap(controller.dropTarget(in: pane.id))
+        XCTAssertTrue(controller.insertDroppedCommand(command, target: target))
+        XCTAssertEqual(controller.composer.string, command.text)
+        XCTAssertTrue(workspace.viewPreferences.isVisible(.composer)); XCTAssertTrue(controller.hasTemporaryScope)
+        XCTAssertEqual(controller.currentPlan()?.recipients.map(\.sessionID), [a.session.id])
+        try await Task.sleep(for: .milliseconds(150))
+        for f in [a, b] { XCTAssertFalse(exists("drop-first", in: f)); XCTAssertFalse(exists("drop-second", in: f)) }
+        workspace.select(b.session.id)
+        XCTAssertEqual(controller.currentPlan()?.recipients.map(\.sessionID), [a.session.id])
+        controller.sendComposer()
+        try await a.wait { self.exists("drop-second", in: a) }
+        XCTAssertTrue(exists("drop-first", in: a)); XCTAssertFalse(exists("drop-first", in: b)); XCTAssertFalse(exists("drop-second", in: b))
+    }
+
+    func testDragCoordinatorFindsAnotherWindowAndIgnoresBroadcastAndOldFocus() async throws {
+        let a = try fixture(), b = try fixture(), source = try workspace([a]), target = try workspace([b])
+        try await a.local(); try await b.local()
+        source.commandController.workspaceProvider = { [weak source, weak target] in [source, target].compactMap { $0 } }
+        source.commandController.setSelectedSessions([a.session.id, b.session.id]); source.commandController.setScope(.selectedSessions)
+        let command = QuickCommand(name: "cross-window", text: "printf DROP > cross-drop", mode: .execute)
+        XCTAssertTrue(source.store.upsert(command)); source.focusSelected()
+        target.window?.makeKeyAndOrderFront(nil); target.window?.contentView?.layoutSubtreeIfNeeded()
+        let terminal = b.session.terminal, window = try XCTUnwrap(target.window)
+        let point = window.convertPoint(toScreen: terminal.convert(NSPoint(x: terminal.bounds.midX, y: terminal.bounds.midY), to: nil))
+        let drag = WorkspaceShortcutDrag(workspace: source, payload: .command(command, group: nil))
+        drag.update(at: point); XCTAssertTrue(drag.finish())
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(exists("cross-drop", in: a)); XCTAssertFalse(exists("cross-drop", in: b))
+        b.type("\r"); try await b.wait { self.exists("cross-drop", in: b) }
+        XCTAssertFalse(exists("cross-drop", in: a)); XCTAssertTrue(window.firstResponder === terminal)
+    }
+
+    func testDropRejectsTabSwitchReconnectMoveClosedTargetAndChangedSource() async throws {
+        for change in ["tab", "reconnect", "move", "close", "source"] {
+            let a = try fixture(), b = try fixture(), first = try workspace([a, b]), second = try workspace()
+            try await a.local(); try await b.local(); first.select(a.session.id)
+            let controller = first.commandController, target = try XCTUnwrap(controller.dropTarget(in: first.layout.activePane))
+            let command = QuickCommand(name: "stale-drop", text: "printf BAD > stale-drop", mode: .execute, dangerous: true)
+            var sourceCurrent = true
+            controller.approveDelivery = { _, _ in
+                switch change {
+                case "tab": first.select(b.session.id)
+                case "reconnect": a.session.reconnect()
+                case "move": _ = SessionMoveCoordinator.shared.move(a.session.id, from: first, to: second, pane: second.layout.activePane)
+                case "close": a.session.close()
+                default: sourceCurrent = false
+                }
+                return true
+            }
+            XCTAssertFalse(controller.insertDroppedCommand(command, target: target, sourceIsCurrent: { sourceCurrent }))
+            XCTAssertFalse(exists("stale-drop", in: a)); XCTAssertFalse(exists("stale-drop", in: b))
+        }
+    }
+
+    func testHoverSnapshotDoesNotRetargetWhenPaneSelectsAnotherSession() async throws {
+        let a = try fixture(), b = try fixture(), workspace = try workspace([a, b])
+        try await a.local(); try await b.local(); workspace.select(a.session.id)
+        let command = QuickCommand(name: "stale-hover", text: "printf BAD > stale-hover", mode: .execute)
+        XCTAssertTrue(workspace.store.upsert(command)); workspace.window?.makeKeyAndOrderFront(nil)
+        workspace.window?.contentView?.layoutSubtreeIfNeeded()
+        let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane]), container = pane.terminalContainer
+        let point = try XCTUnwrap(workspace.window).convertPoint(toScreen: container.convert(NSPoint(x: container.bounds.midX, y: container.bounds.midY), to: nil))
+        let drag = WorkspaceShortcutDrag(workspace: workspace, payload: .command(command, group: nil))
+        drag.update(at: point); workspace.select(b.session.id); drag.update(at: point)
+        XCTAssertFalse(drag.finish())
+        b.type("\r"); try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(exists("stale-hover", in: a)); XCTAssertFalse(exists("stale-hover", in: b))
     }
 }

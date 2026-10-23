@@ -1198,3 +1198,15 @@
 "command_groups.status.one" = "Showing %1$@ command, %2$@ selected.";
 "command_groups.status.other" = "Showing %1$@ commands, %2$@ selected.";
 "command_groups.delete_commands" = "The selected saved commands will be deleted.";
+"shortcut_drag.bar_hint" = "Drag the handle to dock this bar at the top, bottom, left, or right. Escape cancels.";
+"shortcut_drag.move_bar" = "Move %@";
+"shortcut_drag.favorite_hint" = "Drag to reorder favorites.";
+"shortcut_drag.command_hint" = "Drag to reorder, or drop into a terminal to insert without executing. Multiline commands are staged in the composer.";
+"shortcut_drag.dock.top" = "Dock at top";
+"shortcut_drag.dock.bottom" = "Dock at bottom";
+"shortcut_drag.dock.left" = "Dock at left";
+"shortcut_drag.dock.right" = "Dock at right";
+"shortcut_drag.insert" = "Insert here without executing";
+"shortcut_drag.stage" = "Stage in composer for this session";
+"shortcut_drag.unavailable" = "This terminal cannot accept commands now";
+"shortcut_drag.changed" = "The items have changed. Please drag again.";

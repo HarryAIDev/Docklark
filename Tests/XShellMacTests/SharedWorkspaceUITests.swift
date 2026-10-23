@@ -46,7 +46,8 @@ final class SharedWorkspaceUITests: XCTestCase {
             XCTAssertFalse(descendants(pane.view).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("目标：") })
         }
         XCTAssertTrue(w.session(a.id) === a)
-        XCTAssertEqual(w.commandController.view.frame.height, 72, accuracy: 0.5)
+        XCTAssertEqual(w.commandController.view.frame.height, 38, accuracy: 0.5)
+        XCTAssertEqual(w.commandController.quickCommandsBar.frame.height, 34, accuracy: 0.5)
     }
     func testEachIndependentWindowOwnsItsOwnComposerAndSelection() throws {
         let first = try workspace(), second = try workspace()

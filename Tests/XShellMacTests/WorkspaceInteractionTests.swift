@@ -131,7 +131,8 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(one.commandController.view.isHidden); XCTAssertFalse(two.commandController.view.isHidden)
         XCTAssertEqual(one.commandController.preferredHeight, 38)
         one.viewPreferences.restoreDefaults(); try await settle(one)
-        XCTAssertFalse(first.tabBar.isHidden); XCTAssertEqual(one.commandController.preferredHeight, 72)
+        XCTAssertFalse(first.tabBar.isHidden)
+        XCTAssertEqual(one.commandController.preferredHeight + Double(one.commandController.quickCommandsBar.horizontalHeight), 72)
         XCTAssertEqual(first.terminalContainer.frame.height, before, accuracy: 2)
     }
     func testTabDisplayPersistenceIgnoresUnauthenticatedTitleAndAccentAfterMove() async throws {
@@ -158,7 +159,7 @@ final class WorkspaceInteractionTests: XCTestCase {
         for index in 1...35 { XCTAssertTrue(workspace.store.upsert(QuickCommand(name: "命令 \(index)", text: "echo \(index)"))) }
         workspace.window?.setContentSize(NSSize(width: 850, height: 600)); try await settle(workspace)
         let controller = workspace.commandController
-        let bars = descendants(controller.view).compactMap { $0 as? HorizontalBar }
+        let bars = descendants(controller.quickCommandsBar).compactMap { $0 as? HorizontalBar }
         let bar = try XCTUnwrap(bars.first)
         XCTAssertGreaterThan(bar.row.bounds.width, bar.contentView.bounds.width)
         let before = bar.contentView.bounds.minX
@@ -179,7 +180,7 @@ final class WorkspaceInteractionTests: XCTestCase {
         }
         workspace.window?.setContentSize(NSSize(width: 850, height: 600)); try await settle(workspace)
         workspace.focusSelected()
-        let bar = try XCTUnwrap(descendants(workspace.commandController.view).compactMap { $0 as? HorizontalBar }.first)
+        let bar = workspace.commandController.quickBar
         let buttons = bar.row.arrangedSubviews.compactMap { $0 as? WorkspaceHoverButton }
         let first = try XCTUnwrap(buttons.first)
         let point = first.convert(NSPoint(x: first.bounds.midX, y: first.bounds.midY), to: nil)
@@ -215,7 +216,7 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(workspace.store.upsert(QuickCommand(name: "悬停测试", text: "echo hover")))
         try await settle(workspace)
         let controller = workspace.commandController
-        let bar = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? HorizontalBar }.first)
+        let bar = controller.quickBar
         let old = try XCTUnwrap(bar.row.arrangedSubviews.first as? WorkspaceHoverButton)
         let point = old.convert(NSPoint(x: old.bounds.midX, y: old.bounds.midY), to: nil)
         bar.hoverLocation = { _ in point }; bar.reconcileButtonHover()
@@ -228,9 +229,9 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(old.hoverFeedback.isHovered); XCTAssertEqual(old.layer?.backgroundColor?.alpha ?? 0, 0)
         let replacement = try XCTUnwrap(bar.row.arrangedSubviews.first as? WorkspaceHoverButton)
         XCTAssertTrue(replacement.hoverFeedback.isHovered)
-        controller.view.isHidden = true
+        controller.quickCommandsBar.isHidden = true
         XCTAssertFalse(replacement.hoverFeedback.isHovered)
-        controller.view.isHidden = false; try await settle(workspace)
+        controller.quickCommandsBar.isHidden = false; try await settle(workspace)
         XCTAssertTrue(replacement.hoverFeedback.isHovered)
         bar.removeFromSuperview()
         XCTAssertFalse(replacement.hoverFeedback.isHovered)

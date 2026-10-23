@@ -11,8 +11,9 @@ final class WorkspaceCommandController: NSObject {
     let scopePicker = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     let targetButton = WorkspaceHoverButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
     private let groups = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
-    private let quickBar = HorizontalBar(height: 30, overlayScrolling: true)
-    private var toolsRow: NSStackView!
+    let quickBar = HorizontalBar(height: 30, overlayScrolling: true, row: ShortcutStackView())
+    private(set) var quickCommandsBar: WorkspaceShortcutBar!
+    var selectedCommandGroup: String? { groups.selectedItem?.representedObject as? String }
     private var inputRow: NSStackView!
     private(set) var toolsOverflow: HorizontalOverflowView!
     private(set) var inputOverflow: HorizontalOverflowView!
@@ -37,9 +38,7 @@ final class WorkspaceCommandController: NSObject {
     private var stagedRequest: ScopeRequest?
     var hasTemporaryScope: Bool { stagedRequest != nil }
     var preferredHeight: Double {
-        guard let preferences = workspace?.viewPreferences else { return 72 }
-        let quick = preferences.isVisible(.quickCommands), input = preferences.isVisible(.composer)
-        return (quick ? 30 : 0) + (input ? 28 : 0) + (quick && input ? 4 : 0) + (quick || input ? 10 : 0)
+        workspace?.viewPreferences.isVisible(.composer) == false ? 0 : 38
     }
     var workspaceProvider: () -> [SessionWindowController] = { SessionMoveCoordinator.shared.registeredWorkspaces }
     // Test injection avoids dismissing a real modal dialog from a test runner.
@@ -78,10 +77,9 @@ final class WorkspaceCommandController: NSObject {
         quickBar.scrollsVerticallyToHorizontally = true
         quickBar.coordinatesButtonHover = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
-        let tools = NSStackView(views: [groups, quickBar, manage])
-        toolsRow = tools
-        tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
-        tools.spacing = 6; tools.orientation = .horizontal; tools.alignment = .centerY; tools.distribution = .fill
+        quickCommandsBar = WorkspaceShortcutBar(id: .quickCommands, list: quickBar, leading: [groups], trailing: [manage], height: 34, workspace: workspace!)
+        quickCommandsBar.tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
+        toolsOverflow = quickCommandsBar.overflow
         composer.minSize = .zero; composer.isRichText = false; composer.allowsUndo = true
         composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
@@ -115,26 +113,23 @@ final class WorkspaceCommandController: NSObject {
         input.identifier = NSUserInterfaceItemIdentifier("Docklark.ComposerInputRow")
         input.orientation = .horizontal; input.alignment = .centerY; input.distribution = .fill
         input.detachesHiddenViews = true; input.spacing = 6
-        tools.setClippingResistancePriority(.required, for: .horizontal)
         input.setClippingResistancePriority(.required, for: .horizontal)
-        toolsOverflow = HorizontalOverflowView(content: tools, height: 30)
         inputOverflow = HorizontalOverflowView(content: input, height: 28)
-        let root = NSStackView(views: [toolsOverflow!, inputOverflow!]); root.orientation = .vertical; root.alignment = .leading
+        let root = NSStackView(views: [inputOverflow!]); root.orientation = .vertical; root.alignment = .leading
         rootStack = root; root.detachesHiddenViews = true
         root.spacing = 4; root.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        for row in [toolsOverflow!, inputOverflow!] { row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true }
+        inputOverflow.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true
         pin(root, to: view)
-        heightConstraint = view.heightAnchor.constraint(equalToConstant: 72); heightConstraint.isActive = true
+        heightConstraint = view.heightAnchor.constraint(equalToConstant: 38); heightConstraint.isActive = true
         applyVisibility()
     }
     func applyVisibility() {
-        guard let preferences = workspace?.viewPreferences, toolsRow != nil else { return }
-        toolsRow.isHidden = !preferences.isVisible(.quickCommands)
+        guard let preferences = workspace?.viewPreferences, inputRow != nil else { return }
         inputRow.isHidden = !preferences.isVisible(.composer)
-        toolsOverflow.isHidden = toolsRow.isHidden; inputOverflow.isHidden = inputRow.isHidden
-        view.isHidden = toolsRow.isHidden && inputRow.isHidden
+        inputOverflow.isHidden = inputRow.isHidden
+        view.isHidden = inputRow.isHidden
         heightConstraint.constant = preferredHeight
-        rootStack.spacing = toolsRow.isHidden || inputRow.isHidden ? 0 : 4
+        rootStack.spacing = 0
         rootStack.edgeInsets = view.isHidden ? .init() : NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
     }
 
@@ -266,10 +261,16 @@ final class WorkspaceCommandController: NSObject {
         let buttons: [NSView] = commands.map { command in
             let button = ActionButton((command.dangerous ? "⚠ " : "") + command.name) { [weak self] in self?.useCommand(command) }
             button.refusesFirstResponder = true
+            button.shortcutID = command.id
+            button.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommand." + command.id.uuidString)
             button.prepareInvocation = { [weak self] in self?.prepareQuickCommand(command) ?? {} }
+            button.trackDrag = { [weak self, weak button] event, click in
+                guard let self, let workspace = self.workspace, let button else { return }
+                WorkspaceShortcutDrag(workspace: workspace, payload: .command(command, group: group)).track(event, button: button, click: click)
+            }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
-            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint")
+            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint") + "\n" + L10n.text("shortcut_drag.command_hint")
             return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
@@ -403,6 +404,46 @@ final class WorkspaceCommandController: NSObject {
         guard let plan = makePlan(request) else { return }
         stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
         workspace?.focusComposer(); refresh()
+    }
+    struct DropTarget: Equatable {
+        let windowID: UUID
+        let paneID: UUID
+        let sessionID: UUID
+        let generation: UUID
+    }
+    func dropTarget(in paneID: UUID) -> DropTarget? {
+        guard let workspace, let id = workspace.layout.pane(paneID)?.selected,
+              let session = workspace.session(id) else { return nil }
+        return DropTarget(windowID: workspace.workspaceID, paneID: paneID, sessionID: id, generation: session.inputGeneration)
+    }
+    func sessionForDrop(_ target: DropTarget) -> SSHSession? {
+        guard let workspace, workspace.workspaceID == target.windowID, workspace.acceptsCommandRouting,
+              let window = workspace.window, window.isVisible, !window.isMiniaturized,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              workspace.layout.pane(target.paneID)?.selected == target.sessionID,
+              let session = workspace.session(target.sessionID), session.ownerWindow === window,
+              session.terminal.window === window, session.inputGeneration == target.generation,
+              session.canAcceptInput else { return nil }
+        return session
+    }
+    /// Dropping explicitly chooses a terminal; it must not consult prior focus or broadcast scope.
+    @discardableResult
+    func insertDroppedCommand(_ command: QuickCommand, target: DropTarget, sourceIsCurrent: () -> Bool = { true }) -> Bool {
+        guard sourceIsCurrent(), let session = sessionForDrop(target), let workspace else { return false }
+        if command.text.contains("\n") {
+            guard validateText(command.text, execute: true), sourceIsCurrent(), sessionForDrop(target) === session else { return false }
+            workspace.window?.makeKeyAndOrderFront(nil); workspace.select(session.id)
+            stageCommand(command, request: ScopeRequest(scope: .selectedSessions, selected: [session.id]))
+            return true
+        }
+        guard validateText(command.text, execute: false),
+              confirmDelivery(command.text, execute: false, required: command.dangerous, dangerous: command.dangerous, targets: [session]),
+              sourceIsCurrent(), sessionForDrop(target) === session else { return false }
+        do {
+            guard try session.sendInteractiveInput(command.text, execute: false, expectedGeneration: target.generation) else { return false }
+            workspace.window?.makeKeyAndOrderFront(nil); workspace.select(session.id); workspace.window?.makeFirstResponder(session.terminal)
+            return true
+        } catch { reportMessage(L10n.text("common.command_not_sent"), error.localizedDescription); return false }
     }
     func useCommand(_ command: QuickCommand, scope: CommandSendScope, selected: Set<UUID> = []) {
         useCommand(command, request: ScopeRequest(scope: scope, selected: selected))

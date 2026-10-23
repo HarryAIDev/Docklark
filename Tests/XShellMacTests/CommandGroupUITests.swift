@@ -269,7 +269,7 @@ final class CommandGroupUITests: XCTestCase {
         let workspace = SessionWindowController(store: store, allowsConnections: false, recents: RecentConnectionsStore(persists: false),
             showsStartPage: false, viewPreferences: WorkspaceViewPreferences(defaults: defaults))
         defer { workspace.window?.close() }
-        let picker = try XCTUnwrap(descendants(workspace.commandController.view).compactMap { $0 as? NSPopUpButton }.first {
+        let picker = try XCTUnwrap(descendants(workspace.commandController.quickCommandsBar).compactMap { $0 as? NSPopUpButton }.first {
             $0.identifier?.rawValue == "Docklark.Workspace.CommandGroups"
         })
         XCTAssertEqual(picker.itemArray.filter { $0.title == allTitle }.count, 2)

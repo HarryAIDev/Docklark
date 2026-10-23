@@ -23,6 +23,9 @@ final class ActionButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
     // Opt-in snapshot before AppKit starts mouse tracking, which can run an event loop.
     var prepareInvocation: (() -> (() -> Void))?
+    // Only shortcut buttons opt in; all other buttons retain native AppKit tracking.
+    var trackDrag: ((NSEvent, () -> Void) -> Void)?
+    var shortcutID: UUID?
     private var preparedInvocation: (() -> Void)?
     private let actionFile: String
     private let actionLine: UInt
@@ -38,6 +41,10 @@ final class ActionButton: WorkspaceHoverButton {
     override func mouseDown(with event: NSEvent) {
         if !event.modifierFlags.contains(.control) { preparedInvocation = prepareInvocation?() }
         defer { preparedInvocation = nil }
+        if !event.modifierFlags.contains(.control), isEnabled, let trackDrag {
+            HoverTooltipController.shared.dismiss()
+            trackDrag(event) { self.invoke() }; return
+        }
         super.mouseDown(with: event)
     }
     @objc private func invoke() {
@@ -97,6 +104,22 @@ func pin(_ child: NSView, to parent: NSView, inset: CGFloat = 0) {
 }
 @MainActor
 final class HorizontalBar: NSScrollView {
+    private var horizontalConstraints: [NSLayoutConstraint] = []
+    private var verticalConstraints: [NSLayoutConstraint] = []
+    private var itemWidthConstraints: [NSLayoutConstraint] = []
+    var isVertical = false {
+        didSet {
+            guard oldValue != isVertical else { return }
+            let items = row.arrangedSubviews.dropLast().map { $0 }
+            NSLayoutConstraint.deactivate(isVertical ? horizontalConstraints : verticalConstraints)
+            NSLayoutConstraint.activate(isVertical ? verticalConstraints : horizontalConstraints)
+            row.orientation = isVertical ? .vertical : .horizontal
+            row.alignment = isVertical ? .leading : .centerY
+            hasHorizontalScroller = !isVertical; hasVerticalScroller = isVertical
+            replace(items); layoutSubtreeIfNeeded()
+            contentView.scroll(to: NSPoint(x: 0, y: isVertical && !row.isFlipped ? max(0, row.bounds.height - contentView.bounds.height) : 0))
+        }
+    }
     var workspaceBackgroundOpacity: CGFloat? {
         didSet { if workspaceBackgroundOpacity != oldValue { needsDisplay = true } }
     }
@@ -144,10 +167,13 @@ final class HorizontalBar: NSScrollView {
         row.translatesAutoresizingMaskIntoConstraints = false
         documentView = row
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: height).isActive = true
-        row.heightAnchor.constraint(equalTo: contentView.heightAnchor).isActive = true
+        horizontalConstraints = [heightAnchor.constraint(equalToConstant: height),
+            row.heightAnchor.constraint(equalTo: contentView.heightAnchor),
+            row.widthAnchor.constraint(greaterThanOrEqualTo: contentView.widthAnchor)]
+        verticalConstraints = [row.widthAnchor.constraint(equalTo: contentView.widthAnchor),
+            row.heightAnchor.constraint(greaterThanOrEqualTo: contentView.heightAnchor)]
+        NSLayoutConstraint.activate(horizontalConstraints)
         row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor).isActive = true
-        row.widthAnchor.constraint(greaterThanOrEqualTo: contentView.widthAnchor).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -204,6 +230,7 @@ final class HorizontalBar: NSScrollView {
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
     override func scrollWheel(with event: NSEvent) {
         defer { reconcileButtonHover() }
+        if isVertical { super.scrollWheel(with: event); return }
         if let overflow = enclosingScrollView as? HorizontalOverflowView, overflow.canScroll(with: event) {
             overflow.scrollWheel(with: event); return
         }
@@ -221,25 +248,33 @@ final class HorizontalBar: NSScrollView {
     }
     func replace(_ views: [NSView]) {
         if coordinatesButtonHover { clearButtonHover() }
+        NSLayoutConstraint.deactivate(itemWidthConstraints); itemWidthConstraints = []
         for view in row.arrangedSubviews { row.removeArrangedSubview(view); view.removeFromSuperview() }
         for view in views {
-            view.setContentHuggingPriority(.required, for: .horizontal)
-            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+            view.setContentHuggingPriority(isVertical ? .defaultLow : .required, for: .horizontal)
+            if isVertical { view.setContentHuggingPriority(.required, for: .vertical) }
+            view.setContentCompressionResistancePriority(isVertical ? .defaultLow : .required, for: .horizontal)
+            if isVertical {
+                itemWidthConstraints.append(view.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -12))
+                (view as? NSButton)?.cell?.lineBreakMode = .byTruncatingMiddle
+            }
             row.addArrangedSubview(view)
         }
+        NSLayoutConstraint.activate(itemWidthConstraints)
         let spacer = NSView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
-        let preferEmpty = spacer.widthAnchor.constraint(equalToConstant: 0)
+        let dimension = isVertical ? spacer.heightAnchor : spacer.widthAnchor
+        dimension.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        let preferEmpty = dimension.constraint(equalToConstant: 0)
         preferEmpty.priority = NSLayoutConstraint.Priority(1)
         preferEmpty.isActive = true
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: isVertical ? .vertical : .horizontal)
         row.addArrangedSubview(spacer)
         needsLayout = true
     }
     override func layout() {
         super.layout()
-        if scrollsVerticallyToHorizontally { scrollHorizontally(by: 0) }
+        if scrollsVerticallyToHorizontally && !isVertical { scrollHorizontally(by: 0) }
         reconcileButtonHover(); onViewportChanged?()
     }
 }

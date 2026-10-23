@@ -1198,3 +1198,15 @@
 "command_groups.status.one" = "显示 %1$@ 条命令，已选 %2$@ 条。";
 "command_groups.status.other" = "显示 %1$@ 条命令，已选 %2$@ 条。";
 "command_groups.delete_commands" = "将删除选中的已保存快捷命令。";
+"shortcut_drag.bar_hint" = "拖动把手，将整栏停靠到窗口顶部、底部、左侧或右侧；Escape 取消。";
+"shortcut_drag.move_bar" = "移动%@";
+"shortcut_drag.favorite_hint" = "拖动按钮调整收藏顺序。";
+"shortcut_drag.command_hint" = "拖动按钮排序；拖入终端只插入不执行，多行命令放入输入框待发送。";
+"shortcut_drag.dock.top" = "停靠到顶部";
+"shortcut_drag.dock.bottom" = "停靠到底部";
+"shortcut_drag.dock.left" = "停靠到左侧";
+"shortcut_drag.dock.right" = "停靠到右侧";
+"shortcut_drag.insert" = "插入此终端，不执行";
+"shortcut_drag.stage" = "放入输入框，目标锁定为此会话";
+"shortcut_drag.unavailable" = "此终端当前无法接收命令";
+"shortcut_drag.changed" = "条目已发生变化，请重新拖动。";

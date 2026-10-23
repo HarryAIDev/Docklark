@@ -86,9 +86,9 @@ final class FavoriteConnectionMenuTests: XCTestCase {
         let folderPrefix = L10n.language == .simplifiedChinese ? "目录：" : "Folder: "
         for workspace in [first, second] {
             XCTAssertEqual(try button(a.id, in: workspace).toolTip,
-                "开发服务器\ntester@server.example.test:22\n" + folderPrefix + L10n.text("folder.default"))
+                "开发服务器\ntester@server.example.test:22\n" + folderPrefix + L10n.text("folder.default") + "\n" + L10n.text("shortcut_drag.favorite_hint"))
             XCTAssertEqual(try button(b.id, in: workspace).toolTip,
-                "开发服务器\noperator@other.example.test:2222\n" + folderPrefix + "正式/数据库")
+                "开发服务器\noperator@other.example.test:2222\n" + folderPrefix + "正式/数据库\n" + L10n.text("shortcut_drag.favorite_hint"))
         }
         let unchanged = try button(b.id, in: first).toolTip
         a.name = "更新后的服务器"; a.host = "updated.example.test"; a.username = "deployer"
@@ -96,7 +96,7 @@ final class FavoriteConnectionMenuTests: XCTestCase {
         XCTAssertTrue(store.upsert(a))
         for workspace in [first, second] {
             let button = try button(a.id, in: workspace)
-            XCTAssertEqual(button.toolTip, "更新后的服务器\ndeployer@updated.example.test:2200\n" + folderPrefix + "生产/新目录")
+            XCTAssertEqual(button.toolTip, "更新后的服务器\ndeployer@updated.example.test:2200\n" + folderPrefix + "生产/新目录\n" + L10n.text("shortcut_drag.favorite_hint"))
             XCTAssertEqual(button.accessibilityHelp(), button.toolTip)
             XCTAssertEqual(try self.button(b.id, in: workspace).toolTip, unchanged)
         }

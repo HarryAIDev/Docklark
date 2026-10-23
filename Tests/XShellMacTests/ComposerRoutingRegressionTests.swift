@@ -33,7 +33,7 @@ final class ComposerRoutingRegressionTests: XCTestCase {
 
     func testScopePickerIsLeftOfInputAndSeparateFromQuickCommands() throws {
         let (window, _) = try workspace(), controller = window.commandController
-        let views = descendants(controller.view)
+        let views = descendants(controller.view) + descendants(controller.quickCommandsBar)
         let input = try XCTUnwrap(views.first { $0.identifier?.rawValue == "Docklark.ComposerInputRow" } as? NSStackView)
         let tools = try XCTUnwrap(views.first { $0.identifier?.rawValue == "Docklark.QuickCommandRow" } as? NSStackView)
         let scroll = try XCTUnwrap(controller.composer.enclosingScrollView)

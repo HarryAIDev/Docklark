@@ -97,7 +97,7 @@ final class CompactWorkspaceTests: XCTestCase {
         let window = try XCTUnwrap(workspace.window)
         window.setContentSize(window.contentMinSize); try await settle(workspace)
         let outer = try XCTUnwrap(workspace.commandController.toolsOverflow)
-        let inner = try XCTUnwrap(descendants(workspace.commandController.view).compactMap { $0 as? HorizontalBar }.first)
+        let inner = workspace.commandController.quickBar
         let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0))
         let event = try XCTUnwrap(NSEvent(cgEvent: cg))
         outer.scrollHorizontally(by: 100000); let edge = outer.contentView.bounds.minX

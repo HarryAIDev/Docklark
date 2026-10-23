@@ -46,6 +46,7 @@ final class CatalogStore {
         }
         catalog.connectionFolders = folders.sorted()
         catalog.retainCommandGroups()
+        catalog.retainFavoriteOrder()
     }
     var passwordAccounts: [String] {
         value.connections.filter { $0.authenticationMethod == .password }.map(\.credentialAccount)
@@ -77,7 +78,7 @@ final class CatalogStore {
             reportError(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save")); return false
         }
         do {
-            var next = value; next.retainCommandGroups()
+            var next = value; next.retainCommandGroups(); next.retainFavoriteOrder()
             try body(&next); retainGroups(&next)
             // Metadata-only callers stay synchronous. Credential deletions must use the async transaction.
             guard obsoletePasswords(in: next).isEmpty else {
@@ -94,7 +95,7 @@ final class CatalogStore {
         guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
         do {
-            var next = value; try body(&next); retainGroups(&next)
+            var next = value; next.retainFavoriteOrder(); try body(&next); retainGroups(&next)
             try file.save(next); await didSave(next); return true
         } catch {
             reportError(L10n.text("catalog_store.save_failed_original_configuration_unchanged"), error.localizedDescription); return false
@@ -119,7 +120,7 @@ final class CatalogStore {
         guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
         let profile = edit.profile
-        var next = value
+        var next = value; next.retainFavoriteOrder()
         if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
         else { next.connections.append(profile) }
         retainGroups(&next)

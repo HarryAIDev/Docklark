@@ -17,6 +17,15 @@ final class WorkspaceViewPreferences {
     static let changed = Notification.Name("Docklark.WorkspaceViewPreferencesChanged")
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    var barLayout: WorkspaceBarLayout {
+        guard let data = defaults.data(forKey: "Docklark.BarLayout"),
+              let layout = try? JSONDecoder().decode(WorkspaceBarLayout.self, from: data), layout.isValid else { return WorkspaceBarLayout() }
+        return layout
+    }
+    func setBarLayout(_ layout: WorkspaceBarLayout) {
+        guard layout.isValid, layout != barLayout, let data = try? JSONEncoder().encode(layout) else { return }
+        defaults.set(data, forKey: "Docklark.BarLayout"); notify()
+    }
     func isVisible(_ row: WorkspaceRow) -> Bool {
         defaults.object(forKey: "Docklark.Row." + row.rawValue) as? Bool ?? true
     }
@@ -31,6 +40,7 @@ final class WorkspaceViewPreferences {
         defaults.set(value, forKey: "Docklark.TabDisplay." + option.rawValue); notify()
     }
     func restoreDefaults() {
+        defaults.removeObject(forKey: "Docklark.BarLayout")
         for row in WorkspaceRow.allCases { defaults.removeObject(forKey: "Docklark.Row." + row.rawValue) }
         for option in TabDisplayOption.allCases { defaults.removeObject(forKey: "Docklark.TabDisplay." + option.rawValue) }
         notify()

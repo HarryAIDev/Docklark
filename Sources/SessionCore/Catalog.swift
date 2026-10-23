@@ -121,18 +121,21 @@ public struct Catalog: Codable, Equatable, Sendable {
     public var schemaVersion = 1
     public var connections: [ConnectionProfile] = []
     public var commands: [QuickCommand] = []
+    /// Shortcut order is independent of the connection manager and recent connections.
+    public var favoriteOrder: [UUID] = []
     public var terminalPalettes: [TerminalPalette] = []
     /// Explicit paths retain empty folders; legacy connection groups are also shown.
     public var connectionFolders: [String] = []
     /// Independent names retain empty quick-command groups without changing command identities.
     public var commandGroups: [String] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, terminalPalettes, connectionFolders, commandGroups }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, favoriteOrder, terminalPalettes, connectionFolders, commandGroups }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         connections = try values.decode([ConnectionProfile].self, forKey: .connections)
         commands = try values.decode([QuickCommand].self, forKey: .commands)
+        favoriteOrder = try values.decodeIfPresent([UUID].self, forKey: .favoriteOrder) ?? []
         connectionFolders = try values.decodeIfPresent([String].self, forKey: .connectionFolders) ?? []
         commandGroups = try values.decodeIfPresent([String].self, forKey: .commandGroups) ?? []
         terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
