@@ -22,6 +22,7 @@ final class ThemeCardButton: ToolHoverButton {
     override func draw(_ dirtyRect: NSRect) {
         SearchColorSettings.color(palette.background).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
+        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered)
         (title as NSString).draw(
             at: NSPoint(x: 12, y: 10),
             withAttributes: [
@@ -49,7 +50,6 @@ final class ThemeCardButton: ToolHoverButton {
             path.lineWidth = 2
             path.stroke()
         }
-        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered, fill: false)
     }
 }
 

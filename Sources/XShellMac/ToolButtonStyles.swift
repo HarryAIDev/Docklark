@@ -8,16 +8,12 @@ enum ToolButtonAppearance {
         view.hoverFeedback.enabled = true
     }
 
-    static func drawHover(on control: NSControl, hovered: Bool, fill: Bool = true) {
+    static func drawHover(on control: NSControl, hovered: Bool) {
         guard control.isEnabled, hovered else { return }
         let path = NSBezierPath(roundedRect: control.bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
-        if fill {
-            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
-            path.fill()
-        }
-        NSColor.controlAccentColor.withAlphaComponent(0.75).setStroke()
-        path.lineWidth = 1.5
-        path.stroke()
+        // Match the workspace's neutral hover instead of introducing a second accent treatment.
+        NSColor.labelColor.withAlphaComponent(0.13).setFill()
+        path.fill()
     }
 }
 
@@ -92,16 +88,19 @@ final class ToolNavigationButton: ToolActionButton {
         let hovered = isEnabled && hoverFeedback.isHovered
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
         if isCurrentPage {
-            NSColor.controlAccentColor.withAlphaComponent(isHighlighted ? 0.38 : hovered ? 0.30 : 0.22).setFill()
+            NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
             path.fill()
+        }
+        if hovered {
+            NSColor.labelColor.withAlphaComponent(0.13).setFill()
+            path.fill()
+        }
+        if isCurrentPage {
             NSColor.controlAccentColor.withAlphaComponent(0.65).setStroke()
             path.lineWidth = 1
             path.stroke()
             NSColor.controlAccentColor.setFill()
             NSBezierPath(roundedRect: NSRect(x: 5, y: bounds.midY - 8, width: 3, height: 16), xRadius: 1.5, yRadius: 1.5).fill()
-        } else if hovered || isHighlighted {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : 0.09).setFill()
-            path.fill()
         }
         let font = NSFont.systemFont(ofSize: 13, weight: isCurrentPage ? .semibold : .regular)
         let paragraph = NSMutableParagraphStyle()

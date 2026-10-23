@@ -37,7 +37,7 @@ final class OverviewCardButton: ToolHoverButton {
         NSColor.separatorColor.setStroke()
         card.lineWidth = 0.5
         card.stroke()
-        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered, fill: false)
+        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered)
         guard values.count >= 8 else { return }
         let lines = [
             values[0], "CPU " + values[1] + "    RAM " + values[2] + "    " + toolText("磁盘 ", "Disk ") + values[3],

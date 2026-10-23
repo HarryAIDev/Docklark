@@ -98,4 +98,28 @@ final class ToolCenterNavigationTests: XCTestCase {
         tools.selectPage(.overview)
         XCTAssertFalse(card.hoverFeedback.isHovered)
     }
+
+    func testNavigationHoverKeepsSameShadeAfterClickAndPageSwitch() throws {
+        let tools = try fixture()
+        let window = try XCTUnwrap(tools.window), root = try XCTUnwrap(window.contentView)
+        let commands = try XCTUnwrap(descendants(root).compactMap { $0 as? ToolNavigationButton }.first {
+            $0.identifier?.rawValue == "Docklark.Tools.commands"
+        })
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            tools.selectPage(.forwarding)
+            root.layoutSubtreeIfNeeded()
+            commands.mouseEntered(with: NSEvent())
+            let before = try pixels(commands)
+            commands.highlight(true)
+            XCTAssertEqual(try pixels(commands), before, "Native press tracking must not deepen the hover shade")
+            commands.highlight(false)
+            commands.performClick(nil)
+            tools.selectPage(.forwarding)
+            root.layoutSubtreeIfNeeded()
+            commands.mouseEntered(with: NSEvent())
+            XCTAssertEqual(try pixels(commands), before, "Returning to the page must keep the same hover shade")
+            commands.mouseExited(with: NSEvent())
+        }
+    }
 }
