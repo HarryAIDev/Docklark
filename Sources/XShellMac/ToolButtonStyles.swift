@@ -109,10 +109,6 @@ final class ToolNavigationButton: ToolActionButton {
             NSColor.labelColor.withAlphaComponent(isCurrentPage ? 0.18 : 0.13).setFill()
             path.fill()
         }
-        if isCurrentPage {
-            NSColor.labelColor.withAlphaComponent(0.7).setFill()
-            NSBezierPath(roundedRect: NSRect(x: 5, y: bounds.midY - 8, width: 3, height: 16), xRadius: 1.5, yRadius: 1.5).fill()
-        }
         let font = NSFont.systemFont(ofSize: 13, weight: isCurrentPage ? .semibold : .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
