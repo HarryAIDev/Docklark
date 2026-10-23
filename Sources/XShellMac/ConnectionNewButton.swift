@@ -3,7 +3,7 @@ import SessionCore
 
 /// One native bezel with a direct action on the left and an immediate menu on the right.
 @MainActor
-final class ConnectionNewButton: NSSegmentedControl {
+final class ConnectionNewButton: ToolSegmentedControl {
     let creationMenu = NSMenu()
     private let createConnection: () -> Void
     var showMenu: ((NSMenu, NSView) -> Void)?

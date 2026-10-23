@@ -19,7 +19,7 @@ final class ActionMenuItem: NSMenuItem {
 }
 
 @MainActor
-final class ActionButton: WorkspaceHoverButton {
+class ActionButton: WorkspaceHoverButton {
     var handler: (() -> Void)?
     // Opt-in snapshot before AppKit starts mouse tracking, which can run an event loop.
     var prepareInvocation: (() -> (() -> Void))?

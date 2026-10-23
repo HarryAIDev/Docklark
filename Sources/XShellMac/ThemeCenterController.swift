@@ -3,7 +3,7 @@ import SessionCore
 import UniformTypeIdentifiers
 
 @MainActor
-final class ThemeCardButton: NSButton {
+final class ThemeCardButton: ToolHoverButton {
     let palette: TerminalPalette
     init(_ palette: TerminalPalette, action: @escaping () -> Void) {
         self.palette = palette
@@ -49,6 +49,7 @@ final class ThemeCardButton: NSButton {
             path.lineWidth = 2
             path.stroke()
         }
+        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered, fill: false)
     }
 }
 
@@ -57,10 +58,10 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
     let colors: TerminalColorSettings
     var sessionProvider: () -> SSHSession?
     private let search = NSSearchField()
-    private let filter = NSPopUpButton()
-    private let scope = NSPopUpButton()
-    private let fontScope = NSPopUpButton()
-    private let followInterface = NSButton(
+    private let filter = ToolPopUpButton()
+    private let scope = ToolPopUpButton()
+    private let fontScope = ToolPopUpButton()
+    private let followInterface = ToolHoverButton(
         checkboxWithTitle: toolText("终端跟随界面", "Match interface"), target: nil, action: nil)
     private let cards = ToolDocumentStack()
     private let preview = PalettePreviewTerminal(frame: NSRect(x: 0, y: 0, width: 650, height: 130))
@@ -93,8 +94,8 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
             toolText("当前会话临时应用", "Apply to this session"), toolText("保存为连接默认", "Save as connection default"),
             toolText("设为全局默认", "Set global default"),
         ])
-        let apply = ActionButton(toolText("应用主题", "Apply theme")) { [weak self] in self?.apply() }
-        let favorite = ActionButton("★") { [weak self] in
+        let apply = ToolActionButton(toolText("应用主题", "Apply theme")) { [weak self] in self?.apply() }
+        let favorite = ToolActionButton("★") { [weak self] in
             guard let self else { return }
             var set = self.favorites
             if !set.insert(self.selected.id).inserted { set.remove(self.selected.id) }
@@ -102,19 +103,19 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
             self.reload()
         }
         favorite.setAccessibilityLabel(toolText("收藏／取消收藏主题", "Toggle theme favorite"))
-        let imports = ActionButton(toolText("导入…", "Import…")) { [weak self] in self?.importPalette() }
-        let exports = ActionButton(toolText("导出…", "Export…")) { [weak self] in self?.exportPalette() }
-        let edit = ActionButton(toolText("高级编辑…", "Advanced editor…")) { [weak colors] in colors?.showManager() }
+        let imports = ToolActionButton(toolText("导入…", "Import…")) { [weak self] in self?.importPalette() }
+        let exports = ToolActionButton(toolText("导出…", "Export…")) { [weak self] in self?.exportPalette() }
+        let edit = ToolActionButton(toolText("高级编辑…", "Advanced editor…")) { [weak colors] in colors?.showManager() }
         fontScope.addItems(withTitles: [
             toolText("字体：当前会话", "Font: This session"), toolText("字体：全局默认", "Font: Global default"),
         ])
         followInterface.target = self
         followInterface.action = #selector(followAppearance)
-        let typography = ActionButton(toolText("字体…", "Font…")) { [weak self] in self?.chooseFont() }
-        let background = ActionButton(toolText("透明与模糊…", "Transparency and blur…")) {
+        let typography = ToolActionButton(toolText("字体…", "Font…")) { [weak self] in self?.chooseFont() }
+        let background = ToolActionButton(toolText("透明与模糊…", "Transparency and blur…")) {
             WindowOpacitySettings.shared.showSettings()
         }
-        let appearance = NSPopUpButton()
+        let appearance = ToolPopUpButton()
         appearance.addItems(withTitles: [
             toolText("界面：跟随系统", "Interface: System"), toolText("界面：深色", "Interface: Dark"),
             toolText("界面：浅色", "Interface: Light"),

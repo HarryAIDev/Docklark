@@ -14,7 +14,7 @@ final class ToolTableView: NSTableView {
 }
 
 @MainActor
-final class OverviewCardButton: NSButton {
+final class OverviewCardButton: ToolHoverButton {
     private let values: [String]
     private var handler: () -> Void
     init(values: [String], action: @escaping () -> Void) {
@@ -37,6 +37,7 @@ final class OverviewCardButton: NSButton {
         NSColor.separatorColor.setStroke()
         card.lineWidth = 0.5
         card.stroke()
+        ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered, fill: false)
         guard values.count >= 8 else { return }
         let lines = [
             values[0], "CPU " + values[1] + "    RAM " + values[2] + "    " + toolText("磁盘 ", "Disk ") + values[3],
@@ -103,7 +104,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private(set) var page: ToolCenterPage = .overview
     private let demandID = UUID()
     private let search = NSSearchField()
-    private let sessionPicker = NSPopUpButton()
+    private let sessionPicker = ToolPopUpButton()
     private let table = ToolTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let host = NSView()
@@ -135,7 +136,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var rowsGeneration: UUID?
     private var sourceIdentity: String?
     private var rebuilding = false
-    private var navigationButtons: [ToolCenterPage: NSButton] = [:]
+    private var navigationButtons: [ToolCenterPage: ToolNavigationButton] = [:]
 
     init(store: CatalogStore) {
         self.store = store
@@ -155,10 +156,11 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         heading.font = .systemFont(ofSize: 19, weight: .semibold)
         sidebar.addArrangedSubview(heading)
         for item in ToolCenterPage.allCases {
-            let button = ActionButton(item.title) { [weak self] in self?.selectPage(item) }
+            let button = ToolNavigationButton(item.title) { [weak self] in self?.selectPage(item) }
             button.identifier = NSUserInterfaceItemIdentifier("Docklark.Tools." + String(describing: item))
             button.alignment = .left
-            button.bezelStyle = .recessed
+            button.isBordered = false
+            button.toolTip = item.title
             button.heightAnchor.constraint(equalToConstant: 32).isActive = true
             sidebar.addArrangedSubview(button)
             button.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
@@ -171,8 +173,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         root.distribution = .fill
         window.contentView = NSView()
         pin(root, to: window.contentView!, inset: 16)
-        sidebar.widthAnchor.constraint(equalToConstant: 145).isActive = true
-        host.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -163).isActive = true
+        sidebar.widthAnchor.constraint(equalToConstant: 109).isActive = true
+        host.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -127).isActive = true
         sidebar.heightAnchor.constraint(equalTo: root.heightAnchor).isActive = true
         host.heightAnchor.constraint(equalTo: root.heightAnchor).isActive = true
         search.delegate = self
@@ -180,11 +182,11 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         sessionPicker.target = self
         sessionPicker.action = #selector(sessionChanged)
         sessionPicker.setAccessibilityLabel(toolText("已有 SSH 会话", "Existing SSH session"))
-        let refresh = ActionButton(toolText("立即刷新", "Refresh now")) { [weak self] in
+        let refresh = ToolActionButton(toolText("立即刷新", "Refresh now")) { [weak self] in
             self?.lastRemote = .distantPast
             self?.tick()
         }
-        let switchMode = ActionButton(toolText("表格／卡片", "Table / cards")) { [weak self] in
+        let switchMode = ToolActionButton(toolText("表格／卡片", "Table / cards")) { [weak self] in
             guard let self else { return }
             self.tableMode.toggle()
             self.filterRows()
@@ -265,9 +267,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         containers = []
         table.deselectAll(nil)
         for (item, button) in navigationButtons {
-            button.contentTintColor = item == page ? .controlAccentColor : .labelColor
-            button.font = .systemFont(ofSize: 13, weight: item == page ? .semibold : .regular)
-            button.setAccessibilityValue(item == page ? toolText("已选择", "Selected") : "")
+            button.isCurrentPage = item == page
         }
         host.subviews.forEach { $0.removeFromSuperview() }
         SessionMonitoringService.shared.release(demandID)
@@ -370,7 +370,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             $0.removeFromSuperview()
         }
         func add(_ title: String, _ action: @escaping () -> Void) {
-            actions.addArrangedSubview(ActionButton(title, action: action))
+            actions.addArrangedSubview(ToolActionButton(title, action: action))
         }
         switch page {
         case .overview:
@@ -938,10 +938,10 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         let listen = NSTextField(string: String(current?.listenPort ?? 8080))
         let destination = NSTextField(string: current?.destinationHost ?? "127.0.0.1")
         let port = NSTextField(string: String(current?.destinationPort ?? 80))
-        let kind = NSPopUpButton()
+        let kind = ToolPopUpButton()
         kind.addItems(withTitles: SSHPortForward.Kind.allCases.map(\.title))
         kind.selectItem(at: SSHPortForward.Kind.allCases.firstIndex(of: current?.kind ?? .local) ?? 0)
-        let auto = NSButton(
+        let auto = ToolHoverButton(
             checkboxWithTitle: toolText("随会话启动（下次连接生效）", "Auto-start with session (next connection)"), target: nil,
             action: nil)
         auto.state = current?.startsAutomatically == false ? .off : .on
@@ -1009,7 +1009,7 @@ final class ContainerLogController: NSWindowController, NSWindowDelegate {
     private let generation: UUID
     private let container: RemoteContainer
     private let text = NSTextView()
-    private let follow = NSButton(
+    private let follow = ToolHoverButton(
         checkboxWithTitle: toolText("跟随（末尾 200 行）", "Follow (last 200 lines)"), target: nil, action: nil)
     private var timer: Timer?
     private var cancel: (() -> Void)?
@@ -1034,7 +1034,7 @@ final class ContainerLogController: NSWindowController, NSWindowDelegate {
         text.isVerticallyResizable = true
         text.autoresizingMask = [.width]
         text.textContainer?.widthTracksTextView = true
-        let refresh = ActionButton(toolText("刷新", "Refresh")) { [weak self] in self?.load() }
+        let refresh = ToolActionButton(toolText("刷新", "Refresh")) { [weak self] in self?.load() }
         follow.state = .on
         let controls = NSStackView(views: [follow, refresh])
         controls.spacing = 10

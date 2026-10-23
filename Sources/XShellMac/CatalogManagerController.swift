@@ -86,14 +86,14 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         table.menu = NSMenu(); table.menu?.delegate = self
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true; scroll.documentView = table
-        let add = ActionButton(L10n.text("catalog_manager_controller.new")) { [weak self] in self?.add() }
-        editButton = ActionButton(L10n.text("catalog_manager_controller.properties")) { [weak self] in self?.edit() }
-        duplicateButton = ActionButton(L10n.text("common.duplicate")) { [weak self] in self?.duplicate() }
-        removeButton = ActionButton(L10n.text("common.delete")) { [weak self] in self?.remove() }
-        upButton = ActionButton(L10n.text("catalog_manager_controller.move_up")) { [weak self] in self?.move(-1) }
-        downButton = ActionButton(L10n.text("catalog_manager_controller.move_down")) { [weak self] in self?.move(1) }
-        favoriteButton = ActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("command_groups.rename")) { [weak self] in self?.extra() }
-        connectButton = ActionButton(kind == .connections ? L10n.text("common.connect") : L10n.text("catalog_manager_controller.edit_command")) { [weak self] in self?.doubleClick() }
+        let add = ToolActionButton(L10n.text("catalog_manager_controller.new")) { [weak self] in self?.add() }
+        editButton = ToolActionButton(L10n.text("catalog_manager_controller.properties")) { [weak self] in self?.edit() }
+        duplicateButton = ToolActionButton(L10n.text("common.duplicate")) { [weak self] in self?.duplicate() }
+        removeButton = ToolActionButton(L10n.text("common.delete")) { [weak self] in self?.remove() }
+        upButton = ToolActionButton(L10n.text("catalog_manager_controller.move_up")) { [weak self] in self?.move(-1) }
+        downButton = ToolActionButton(L10n.text("catalog_manager_controller.move_down")) { [weak self] in self?.move(1) }
+        favoriteButton = ToolActionButton(kind == .connections ? L10n.text("catalog_manager_controller.add_to_favorites") : L10n.text("command_groups.rename")) { [weak self] in self?.extra() }
+        connectButton = ToolActionButton(kind == .connections ? L10n.text("common.connect") : L10n.text("catalog_manager_controller.edit_command")) { [weak self] in self?.doubleClick() }
         var primaryViews: [NSView] = kind == .connections
             ? [ConnectionNewButton(createConnection: { [weak self] in self?.add() }, createFolder: { [weak self] in self?.addFolder() })]
             : [add]
@@ -103,18 +103,18 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let buttons = NSStackView(views: primaryViews)
         buttons.spacing = 5
         let tools = NSStackView(views: kind == .connections ? [
-            ActionButton(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() },
-            ActionButton(L10n.text("catalog_manager_controller.delete_folder")) { [weak self] in self?.removeFolder() },
-            ActionButton(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() },
-            ActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() },
-            ActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() },
-            ActionButton(L10n.text("catalog_manager_controller.key_manager")) { [weak self] in self?.manageKeys() },
-            ActionButton(L10n.text("catalog_manager_controller.clear_sorting")) { [weak self] in self?.table.sortDescriptors = [] }
+            ToolActionButton(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() },
+            ToolActionButton(L10n.text("catalog_manager_controller.delete_folder")) { [weak self] in self?.removeFolder() },
+            ToolActionButton(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() },
+            ToolActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() },
+            ToolActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() },
+            ToolActionButton(L10n.text("catalog_manager_controller.key_manager")) { [weak self] in self?.manageKeys() },
+            ToolActionButton(L10n.text("catalog_manager_controller.clear_sorting")) { [weak self] in self?.table.sortDescriptors = [] }
         ] : [])
         if kind == .commands {
-            let addGroup = ActionButton(L10n.text("command_groups.new")) { [weak self] in self?.addCommandGroup() }
-            let removeGroup = ActionButton(L10n.text("command_groups.delete")) { [weak self] in self?.removeCommandGroup() }
-            let moveGroup = ActionButton(L10n.text("command_groups.move")) { [weak self] in self?.moveToCommandGroup() }
+            let addGroup = ToolActionButton(L10n.text("command_groups.new")) { [weak self] in self?.addCommandGroup() }
+            let removeGroup = ToolActionButton(L10n.text("command_groups.delete")) { [weak self] in self?.removeCommandGroup() }
+            let moveGroup = ToolActionButton(L10n.text("command_groups.move")) { [weak self] in self?.moveToCommandGroup() }
             addGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Add")
             favoriteButton.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Rename")
             removeGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Remove")
