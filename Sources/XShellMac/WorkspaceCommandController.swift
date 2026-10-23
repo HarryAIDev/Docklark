@@ -77,7 +77,7 @@ final class WorkspaceCommandController: NSObject {
         quickBar.scrollsVerticallyToHorizontally = true
         quickBar.coordinatesButtonHover = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
-        quickCommandsBar = WorkspaceShortcutBar(id: .quickCommands, list: quickBar, leading: [groups, ActionButton(toolText("搜索…", "Search…")) { [weak self] in self?.workspace?.onManageCommands?() }], trailing: [manage], height: 34, workspace: workspace!)
+        quickCommandsBar = WorkspaceShortcutBar(id: .quickCommands, list: quickBar, leading: [groups], trailing: [manage], height: 34, workspace: workspace!)
         quickCommandsBar.tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         toolsOverflow = quickCommandsBar.overflow
         composer.minSize = .zero; composer.isRichText = false; composer.allowsUndo = true
