@@ -56,13 +56,16 @@ final class InteractionTests: XCTestCase {
         term.canPaste = { true }; term.onPasteText = { pasted.append($0) }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString("pwd", forType: .string)
         let cg = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown, mouseCursorPosition: .zero, mouseButton: .center))
+        cg.flags = [] // Synthetic events must not inherit the user’s currently held modifiers.
         let down = try XCTUnwrap(NSEvent(cgEvent: cg))
         term.otherMouseDown(with: down)
         let upCG = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseUp, mouseCursorPosition: .zero, mouseButton: .center))
+        upCG.flags = []
         term.otherMouseUp(with: try XCTUnwrap(NSEvent(cgEvent: upCG)))
         XCTAssertEqual(pasted, ["pwd"])
         term.feed(text: "\u{1b}[?1000h\u{1b}[?1006h")
-        try await Task.sleep(for: .milliseconds(60))
+        for _ in 0..<60 where !term.reportsMouseInput(for: down) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(term.reportsMouseInput(for: down), "Wait for the asynchronous terminal mouse-mode update before clicking")
         term.otherMouseDown(with: down); term.otherMouseUp(with: try XCTUnwrap(NSEvent(cgEvent: upCG)))
         XCTAssertEqual(pasted, ["pwd"]) // The application owns the unmodified middle button.
         cg.flags = .maskShift

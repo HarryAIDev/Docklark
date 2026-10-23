@@ -34,7 +34,8 @@ final class SessionPaneController: NSViewController {
     private let monitorHost = WorkspaceBackgroundSurface()
     private(set) var monitorOverflow: HorizontalOverflowView!
     private var terminalMinimumHeight: NSLayoutConstraint!
-    let resourceMonitor = ResourceMonitor()
+    private let emptyMonitor = ResourceMonitor()
+    var resourceMonitor: ResourceMonitor { selected.map { SessionMonitoringService.shared.monitor(for: $0) } ?? emptyMonitor }
     private var systemSleeping = false
     var state: WorkspacePane? { workspace?.layout.pane(id) }
     var selected: SSHSession? { state?.selected.flatMap { workspace?.session($0) } }
@@ -48,14 +49,7 @@ final class SessionPaneController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         let root = SessionPaneView(frame: NSRect(x: 0, y: 0, width: 420, height: 340)); root.controller = self; view = root
         buildInterface()
-        resourceMonitor.onChange = { [weak self] in
-            guard let self else { return }
-            self.monitorBar.update(self.resourceMonitor.presentation, endpoint: self.selected?.endpointLabel)
-        }
-        resourceMonitor.canPoll = { [weak self] in
-            guard let self else { return false }
-            return self.monitoringVisible && self.selected?.resourceMonitorTarget != nil && self.selected?.isTransferring == false
-        }
+        NotificationCenter.default.addObserver(self, selector: #selector(sharedMonitorChanged), name: SessionMonitoringService.changed, object: nil)
         monitorBar.onPreferencesChanged = { [weak self] in self?.refreshMonitoring() }
         monitorBar.onRefresh = { [weak self] in self?.resourceMonitor.refreshNow() }
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
@@ -104,8 +98,8 @@ final class SessionPaneController: NSViewController {
         ])
         accentStrip.wantsLayer = true
         accentStrip.identifier = NSUserInterfaceItemIdentifier("Docklark.TabAccent")
-        monitorBar.scrollsAllMetrics = true
-        monitorOverflow = HorizontalOverflowView(content: monitorBar, height: 30, minimumWidth: monitorBar.scrollingContentWidth)
+        monitorBar.scrollsAllMetrics = false
+        monitorOverflow = HorizontalOverflowView(content: monitorBar, height: 30, minimumWidth: 520)
         monitorHost.addSubview(monitorOverflow)
         statusAccessory.translatesAutoresizingMaskIntoConstraints = false; monitorHost.addSubview(statusAccessory)
         statusAccessory.menuProvider = { [weak self] in
@@ -113,7 +107,7 @@ final class SessionPaneController: NSViewController {
             return WorkspaceSessionMenu.make(workspace: workspace, scope: .window)
         }
         monitorBar.onContentWidthChanged = { [weak self] in
-            guard let self else { return }; self.monitorOverflow.minimumContentWidth = self.monitorBar.scrollingContentWidth
+            guard let self else { return }; self.monitorOverflow.minimumContentWidth = 520
         }
         let stack = NSStackView(views: [tabStrip, accentStrip, terminalContainer, monitorHost])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0; stack.detachesHiddenViews = true
@@ -253,7 +247,10 @@ final class SessionPaneController: NSViewController {
         refreshTraffic(); refreshActivityIndicators()
     }
     override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring(); workspace?.markVisibleSessionsRead() }
-    override func viewWillDisappear() { resourceMonitor.stop(); super.viewWillDisappear() }
+    override func viewWillDisappear() { SessionMonitoringService.shared.release(id); super.viewWillDisappear() }
+    @objc private func sharedMonitorChanged() {
+        if let selected { monitorBar.update(SessionMonitoringService.shared.presentation(for: selected), endpoint: selected.endpointLabel) }
+    }
     private var monitoringVisible: Bool {
         !systemSleeping && view.window?.isVisible == true && view.window?.isMiniaturized == false &&
             !view.isHiddenOrHasHiddenAncestor && !monitorHost.isHidden && !NSApp.isHidden
@@ -268,9 +265,9 @@ final class SessionPaneController: NSViewController {
         else if !monitoringVisible { reason = L10n.text("common.window_hidden_monitoring_paused") }
         else if session?.isTransferring == true { reason = L10n.text("session_pane_controller.file_transfer_active_monitoring_paused") }
         else { reason = session?.auxiliaryUnavailableReason ?? L10n.text("common.connect_to_monitor_linux_macos_resources") }
-        let target = monitoringVisible && session?.isTransferring == false ? session?.resourceMonitorTarget : nil
-        resourceMonitor.configure(target: target, interval: monitorBar.preferences.interval,
-                                  enabled: monitorBar.preferences.isEnabled, idleReason: reason)
-        monitorBar.update(resourceMonitor.presentation, endpoint: session?.endpointLabel)
+        SessionMonitoringService.shared.setDemand(id, session: session, visible: monitoringVisible && !systemSleeping)
+        if let session { monitorBar.update(SessionMonitoringService.shared.presentation(for: session), endpoint: session.endpointLabel) }
+        else { var value = ResourceMonitorPresentation(); value.message = reason; monitorBar.update(value, endpoint: nil) }
+
     }
 }

@@ -188,6 +188,9 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             item.target = self
             item.isEnabled = validateMenuItem(item)
         }
+        if command == .defaultFont {
+            item.title = WorkspaceMenuCommand.defaultFont.title.replacingOccurrences(of: "14", with: String(Int(TerminalTypographySettings.shared.font.pointSize)))
+        }
         if command == .splitRight || command == .splitBottom {
             item.toolTip = L10n.text("workspace_menu_controller.move_this_tab_into_a_new_split_pane_without")
         }
@@ -245,7 +248,10 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .clearSelection: return session?.terminal.selectionActive == true
         case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
         case .smallerFont: return session != nil && session!.terminal.font.pointSize > 8
-        case .defaultFont, .focusTerminal, .renameTab: return session != nil
+        case .defaultFont:
+            item.title = WorkspaceMenuCommand.defaultFont.title.replacingOccurrences(of: "14", with: String(Int(TerminalTypographySettings.shared.font.pointSize)))
+            return session != nil
+        case .focusTerminal, .renameTab: return session != nil
         case .focusComposer: return workspace != nil
         case .alwaysOnTop:
             item.state = workspace?.window?.level == .floating ? .on : .off
@@ -332,7 +338,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .clearSelection: session?.terminal.selectNone()
         case .largerFont, .smallerFont, .defaultFont:
             guard let terminal = session?.terminal else { return }
-            let size = binding.command == .defaultFont ? WorkspaceMenuRules.defaultFontSize :
+            let size = binding.command == .defaultFont ? Double(TerminalTypographySettings.shared.font.pointSize) :
                 WorkspaceMenuRules.fontSize(current: Double(terminal.font.pointSize), delta: binding.command == .largerFont ? 1 : -1)
             terminal.font = NSFontManager.shared.convert(terminal.font, toSize: CGFloat(size))
         case .focusTerminal: workspace?.focusSelected()

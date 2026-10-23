@@ -77,7 +77,7 @@ final class WorkspaceCommandController: NSObject {
         quickBar.scrollsVerticallyToHorizontally = true
         quickBar.coordinatesButtonHover = true
         quickBar.contextMenuProvider = { [weak self] in self?.makeCommandMenu(nil) ?? NSMenu() }
-        quickCommandsBar = WorkspaceShortcutBar(id: .quickCommands, list: quickBar, leading: [groups], trailing: [manage], height: 34, workspace: workspace!)
+        quickCommandsBar = WorkspaceShortcutBar(id: .quickCommands, list: quickBar, leading: [groups, ActionButton(toolText("搜索…", "Search…")) { [weak self] in self?.workspace?.onManageCommands?() }], trailing: [manage], height: 34, workspace: workspace!)
         quickCommandsBar.tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         toolsOverflow = quickCommandsBar.overflow
         composer.minSize = .zero; composer.isRichText = false; composer.allowsUndo = true
@@ -146,7 +146,7 @@ final class WorkspaceCommandController: NSObject {
         guard let workspace, workspace.acceptsCommandRouting else { return nil }
         let candidates = members.map { window, session in
             CommandRecipient(sessionID: session.id, windowID: window.workspaceID, generation: session.inputGeneration,
-                             isRemote: session.state.isRemote || session.state == .switching,
+                             isRemote: !session.isAuxiliaryTool && (session.state.isRemote || session.state == .switching),
                              canSend: window.window?.attachedSheet == nil && session.canSendCommands,
                              paneID: window.layout.containing(session.id)?.id,
                              isVisible: window.layout.containing(session.id)?.selected == session.id)
@@ -270,7 +270,7 @@ final class WorkspaceCommandController: NSObject {
             }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
-            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n\(command.text)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint") + "\n" + L10n.text("shortcut_drag.command_hint")
+            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint") + "\n" + L10n.text("shortcut_drag.command_hint")
             return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
@@ -373,7 +373,8 @@ final class WorkspaceCommandController: NSObject {
               let pane = workspace.layout.containing(session.id), pane.id == target.paneID, pane.selected == session.id else { return nil }
         return session
     }
-    private func useQuickCommand(_ command: QuickCommand, target: TerminalTarget?) {
+    private func useQuickCommand(_ original: QuickCommand, target: TerminalTarget?) {
+        guard let command = resolveParameters(original) else { return }
         guard let target else {
             // Composer focus (or no recognized input focus) always stages a draft.
             stageCommand(command, request: stagedRequest); return
@@ -400,7 +401,8 @@ final class WorkspaceCommandController: NSObject {
             }
         } catch { reportMessage(L10n.text("common.command_not_sent"), error.localizedDescription) }
     }
-    private func stageCommand(_ command: QuickCommand, request: ScopeRequest?) {
+    private func stageCommand(_ original: QuickCommand, request: ScopeRequest?) {
+        guard let command = resolveParameters(original, request: request) else { return }
         guard let plan = makePlan(request) else { return }
         stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
         workspace?.focusComposer(); refresh()
@@ -428,7 +430,8 @@ final class WorkspaceCommandController: NSObject {
     }
     /// Dropping explicitly chooses a terminal; it must not consult prior focus or broadcast scope.
     @discardableResult
-    func insertDroppedCommand(_ command: QuickCommand, target: DropTarget, sourceIsCurrent: () -> Bool = { true }) -> Bool {
+    func insertDroppedCommand(_ original: QuickCommand, target: DropTarget, sourceIsCurrent: () -> Bool = { true }) -> Bool {
+        guard let command = resolveParameters(original) else { return false }
         guard sourceIsCurrent(), let session = sessionForDrop(target), let workspace else { return false }
         if command.text.contains("\n") {
             guard validateText(command.text, execute: true), sourceIsCurrent(), sessionForDrop(target) === session else { return false }
@@ -448,11 +451,42 @@ final class WorkspaceCommandController: NSObject {
     func useCommand(_ command: QuickCommand, scope: CommandSendScope, selected: Set<UUID> = []) {
         useCommand(command, request: ScopeRequest(scope: scope, selected: selected))
     }
-    private func useCommand(_ command: QuickCommand, request: ScopeRequest?) {
+    private func useCommand(_ original: QuickCommand, request: ScopeRequest?) {
+        guard let command = resolveParameters(original) else { return }
         guard let plan = makePlan(request), plan.canSend else { reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.select_a_target_session_that_can_accept_input_first")); return }
         if command.mode == .preview {
             stageCommand(command, request: request)
         } else { _ = deliver(command.text, execute: command.mode == .execute, dangerous: command.dangerous, plan: plan, request: request) }
+    }
+    private func resolveParameters(_ original: QuickCommand, request: ScopeRequest? = nil) -> QuickCommand? {
+        guard original.templateEnabled == true else { return original }
+        let expected = makePlan(request)
+        let names = CommandTemplate.names(in: original.text)
+        guard !names.isEmpty else { return original }
+        let definitions = original.parameters ?? []
+        let fields: [(String, NSTextField)] = names.map { name in
+            let field: NSTextField = definitions.first(where: { $0.name == name })?.sensitive == true ? NSSecureTextField() : NSTextField()
+            field.frame.size = NSSize(width: 360, height: 25); return (name, field)
+        }
+        let alert = NSAlert(); alert.messageText = original.name
+        alert.informativeText = toolText("参数只用于本次发送。", "Values are used only for this send.")
+        alert.accessoryView = NSGridView(views: fields.map { [label($0.0), $0.1] })
+        alert.addButton(withTitle: toolText("预览", "Preview")); alert.addButton(withTitle: toolText("取消", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        do {
+            let values = Dictionary(uniqueKeysWithValues: fields.map { ($0.0, $0.1.stringValue) })
+            var result = original; result.text = try CommandTemplate.render(original.text, parameters: definitions, values: values)
+            result.templateEnabled = false; result.parameters = nil; try result.validate()
+            let redacted = values.mapValues { $0 }
+            var previewValues = redacted
+            for definition in definitions where definition.sensitive { previewValues[definition.name] = "••••••" }
+            let preview = try CommandTemplate.render(original.text, parameters: definitions, values: previewValues)
+            guard confirm(toolText("确认参数与发送范围", "Confirm parameters and recipients"), (scopePicker.toolTip ?? scopePicker.titleOfSelectedItem ?? "") + "\n\n" + preview, accept: toolText("使用此命令", "Use command")) else { return nil }
+            guard let expected, let current = makePlan(request), expected.hasSameTargets(as: current) else {
+                reportMessage(toolText("目标已变化", "Recipients changed"), toolText("请重新选择会话后发送。", "Choose the session again before sending.")); return nil
+            }
+            return result
+        } catch { reportMessage(toolText("参数无效", "Invalid parameters"), error.localizedDescription); return nil }
     }
     @objc private func submit() { sendComposer() }
     func sendComposer() {

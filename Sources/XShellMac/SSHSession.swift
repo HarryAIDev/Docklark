@@ -17,6 +17,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     weak var ownerWindow: NSWindow?
     private var tabName: SessionTabTitle
     var isLocked = false
+    private(set) var isAuxiliaryTool = false
+    private weak var auxiliarySource: SSHSession?
+    private var auxiliaryTarget: RemoteMonitorTarget?
+    private var auxiliaryCommand: String?
+    func configureAuxiliary(source: SSHSession, target: RemoteMonitorTarget, command: String) {
+        isAuxiliaryTool = true; auxiliarySource = source; auxiliaryTarget = target; auxiliaryCommand = command
+    }
     var terminalTitle: String { tabName.terminalTitle }
     var displayName: String {
         get { tabName.displayName }
@@ -25,16 +32,23 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func tabTitle(showTerminalTitle: Bool) -> String {
         tabName.title(showTerminalTitle: showTerminalTitle)
     }
+    var monitoringEndpointLabel: String { lastManualInvocation?.endpoint ?? configuration.endpointLabel }
     var reconnectTargetLabel: String { lastManualInvocation?.endpoint ?? "\(profile.name) · \(configuration.endpointLabel)" }
     func makeDuplicate() throws -> SSHSession {
         rememberLocalDirectory()
         let copy = try SSHSession(profile: profile, helperExecutable: helperExecutable,
                                   environment: environmentOverride, colors: terminal.colorSettings,
                                   passwords: passwords, preparePasswordAccess: preparePasswordAccess)
+        if isAuxiliaryTool {
+            guard let source = auxiliarySource, let target = auxiliaryTarget, let command = auxiliaryCommand,
+                  source.inputGeneration == target.generation, source.state == .connected else { throw ResourceMonitorError.invalidTarget }
+            copy.configureAuxiliary(source: source, target: target, command: command)
+        }
         copy.lastManualInvocation = lastManualInvocation; copy.localDirectory = localDirectory
         copy.tabName = tabName
         copy.tabAppearance.colorOverride = tabAppearance.colorOverride
         copy.terminal.font = terminal.font
+        copy.terminal.temporaryPaletteID = terminal.temporaryPaletteID
         return copy
     }
     private var localProcess: SessionProcess?
@@ -100,7 +114,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && (!state.isRemote || !transfer.isBusy) }
     var canSendCommands: Bool { canAcceptInput && (state == .connected || state == .local) }
-    var canUpload: Bool { state == .connected && canAcceptInput }
+    var canUpload: Bool { !isAuxiliaryTool && state == .connected && canAcceptInput }
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
 
@@ -110,8 +124,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         return try? prepareConnectionChannel().target
     }
     // A connected entry stays actionable so that a missing channel produces a useful explanation.
-    var canOpenSFTP: Bool { state == .connected && !disconnecting }
+    var canOpenSFTP: Bool { !isAuxiliaryTool && state == .connected && !disconnecting }
     var auxiliaryUnavailableReason: String? {
+        if isAuxiliaryTool { return toolText("容器终端的资源与文件管理请使用原 SSH 会话。", "Use the source SSH session for container host resources and files.") }
         if state == .connecting { return L10n.text("ssh_session.waiting_for_ssh_authentication") }
         if state == .local { return L10n.text("ssh_session.local_shell_establish_an_ssh_connection_first") }
         guard state == .connected, !disconnecting else { return L10n.text("common.connect_to_monitor_linux_macos_resources") }
@@ -290,6 +305,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func connect(to profile: ConnectionProfile, startImmediately: Bool = true) throws -> Bool {
         guard state == .local || state == .localFailed else { return false }
         let configuration = try profile.configuration()
+        isAuxiliaryTool = false; auxiliarySource = nil; auxiliaryTarget = nil; auxiliaryCommand = nil
         self.profile = profile; self.configuration = configuration; lastManualInvocation = nil
         tabAppearance.connectionColor = profile.tabColorRGB
         terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
@@ -314,6 +330,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func startRemote() {
+        if isAuxiliaryTool { launchAuxiliary(); return }
         credentialPreparation?.cancel(); credentialPreparation = nil
         guard lastManualInvocation == nil, configuration.authentication == .password else {
             launchRemote(); return
@@ -335,6 +352,26 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             guard !Task.isCancelled, inputGeneration == ticket, state == .connecting else { return }
             credentialPreparation = nil
             if ready { launchRemote() } else { returnToLocal(exitCode: 130) }
+        }
+    }
+    private func launchAuxiliary() {
+        guard let target = auxiliaryTarget, let command = auxiliaryCommand,
+              auxiliarySource?.inputGeneration == target.generation, auxiliarySource?.state == .connected else {
+            transition(.disconnected, toolText("原 SSH 会话已结束或重连", "Source SSH session ended or reconnected")); return
+        }
+        let child = makeProcess(); remoteProcess = child
+        transition(.connected, toolText("容器终端 · ", "Container terminal · ") + target.endpointLabel, newTarget: true)
+        endpointLabel = target.endpointLabel + " · " + profile.name
+        var args = target.arguments(command: command)
+        if let i = args.firstIndex(of: "-T") { args[i] = "-tt" }
+        if let i = args.firstIndex(of: "RequestTTY=no") { args[i] = "RequestTTY=force" }
+        var env = environment(); env["SSH_ASKPASS_REQUIRE"] = "never"
+        child.child.startProcess(executable: "/usr/bin/ssh", args: args, environment: env.map { "\($0.key)=\($0.value)" })
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.auxiliarySource?.inputGeneration != target.generation || self.auxiliarySource?.state != .connected { self.remoteProcess?.stop() }
+            }
         }
     }
     private func launchRemote() {
@@ -395,6 +432,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if request.kind == "ssh", state == .local, bridgeClient == nil,
            let local = localProcess, xs_process_descends_from(pid, local.child.shellPid) == 1,
            let invocation = request.invocation {
+            isAuxiliaryTool = false; auxiliarySource = nil; auxiliaryTarget = nil; auxiliaryCommand = nil
             bridgeClient = client; lastManualInvocation = invocation; localDirectory = invocation.directory
             startRemote(); return
         }

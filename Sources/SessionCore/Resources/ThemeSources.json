@@ -1,0 +1,44 @@
+[
+  {
+    "id": "nord",
+    "name": "Nord",
+    "repo": "nordtheme/iterm2",
+    "path": "src/xml/Nord.itermcolors",
+    "sha": "1c23d9c0b78eabb2abcb5de0955d56b67971c8c1"
+  },
+  {
+    "id": "dracula",
+    "name": "Dracula",
+    "repo": "dracula/iterm",
+    "path": "Dracula.itermcolors",
+    "sha": "619da489be5df3b989a6ab674b63082d55f26a71"
+  },
+  {
+    "id": "solarized-dark",
+    "name": "Solarized Dark",
+    "repo": "altercation/solarized",
+    "path": "iterm2-colors-solarized/Solarized Dark.itermcolors",
+    "sha": "ed31a4a51ac28591b1c095f77e514bee43383180"
+  },
+  {
+    "id": "solarized-light",
+    "name": "Solarized Light",
+    "repo": "altercation/solarized",
+    "path": "iterm2-colors-solarized/Solarized Light.itermcolors",
+    "sha": "99189638035511634b075dbdf2a07b6651a0a106"
+  },
+  {
+    "id": "tokyo-night",
+    "name": "Tokyo Night Night",
+    "repo": "folke/tokyonight.nvim",
+    "path": "extras/iterm/tokyonight_night.itermcolors",
+    "sha": "e61983e70cc0064d6fcf9792de00ddc56839ec53"
+  },
+  {
+    "id": "tokyo-day",
+    "name": "Tokyo Night Day",
+    "repo": "folke/tokyonight.nvim",
+    "path": "extras/iterm/tokyonight_day.itermcolors",
+    "sha": "5b21e7605c6a893c62d4856a7660d43698c23b84"
+  }
+]

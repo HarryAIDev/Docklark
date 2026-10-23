@@ -98,6 +98,8 @@ public struct SFTPAttributes: Equatable, Sendable {
     public var size: UInt64?
     public var permissions: UInt32?
     public var modified: UInt32?
+    public var uid: UInt32?
+    public var gid: UInt32?
     public var kind: SFTPFileKind {
         switch (permissions ?? 0) & 0xF000 {
         case 0x8000: .file
@@ -106,8 +108,8 @@ public struct SFTPAttributes: Equatable, Sendable {
         default: .other
         }
     }
-    public init(size: UInt64? = nil, permissions: UInt32? = nil, modified: UInt32? = nil) {
-        self.size = size; self.permissions = permissions; self.modified = modified
+    public init(size: UInt64? = nil, permissions: UInt32? = nil, modified: UInt32? = nil, uid: UInt32? = nil, gid: UInt32? = nil) {
+        self.size = size; self.permissions = permissions; self.modified = modified; self.uid = uid; self.gid = gid
     }
 }
 public struct SFTPEntry: Equatable, Sendable {
@@ -187,7 +189,7 @@ struct SFTPReader {
         guard flags & ~UInt32(0x8000000F) == 0 else { throw SFTPError.invalidPacket }
         var result = SFTPAttributes()
         if flags & 1 != 0 { result.size = try uint64() }
-        if flags & 2 != 0 { _ = try uint32(); _ = try uint32() }
+        if flags & 2 != 0 { result.uid = try uint32(); result.gid = try uint32() }
         if flags & 4 != 0 { result.permissions = try uint32() }
         if flags & 8 != 0 { _ = try uint32(); result.modified = try uint32() }
         if flags & 0x80000000 != 0 {

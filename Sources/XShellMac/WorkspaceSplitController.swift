@@ -107,6 +107,7 @@ final class WorkspaceSplitSurface: NSSplitView {
 
 @MainActor
 final class SplitDividerHandle: NSView {
+    var onMove: ((CGFloat) -> Void)?
     private weak var split: NSSplitView?
     private var firstMinimum: CGFloat
     private var secondMinimum: CGFloat
@@ -132,7 +133,8 @@ final class SplitDividerHandle: NSView {
         let available = (split.isVertical ? split.bounds.width : split.bounds.height) - split.dividerThickness
         let position = WorkspaceSplitSizing.position(proposed: Double(proposed), available: Double(available),
                                                     firstMinimum: Double(firstMinimum), secondMinimum: Double(secondMinimum))
-        split.setPosition(CGFloat(position), ofDividerAt: 0)
+        if let onMove { onMove(CGFloat(position)) }
+        else { split.setPosition(CGFloat(position), ofDividerAt: 0) }
     }
     override func mouseDown(with event: NSEvent) {
         guard let split, let window, let first = split.arrangedSubviews.first else { return }

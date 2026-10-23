@@ -116,6 +116,7 @@ extension RemoteMetricsSample {
                           memoryTotalKiB: memory, memoryUsedKiB: used, memoryIsEstimated: true,
                           swapTotalKiB: swap, swapUsedKiB: swapped, load: try loads.map(decimal), uptime: uptime)
         sample.platform = .macOS; sample.sampledCPUPercent = cpu
+        sample.readExtensions(lines)
         return sample
     }
 }

@@ -114,6 +114,72 @@ final class SFTPLoopbackTests: XCTestCase {
         defer { listingClient.close() }
         XCTAssertEqual(try listingClient.listDirectory(output.appendingPathComponent("目录").path).entries.count, 7)
     }
+    @MainActor
+    func testLiveControlForwardCanStartAndCancelWithoutClosingMaster() async throws {
+        let server = try LoopbackSFTPServer(); defer { server.close() }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw SFTPError.local("test socket") }
+        var address = sockaddr_in(); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET); address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }; Darwin.close(fd)
+        XCTAssertEqual(bound, 0)
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        let target = try RemoteMonitorTarget(generation: server.endpoint.generation, socketPath: server.endpoint.socketPath, host: "127.0.0.1", port: server.endpoint.port, username: NSUserName())
+        let rule = SSHPortForward(kind: .dynamic, listenPort: port)
+        let started: Result<Data, ResourceMonitorError> = await withCheckedContinuation { continuation in
+            _ = RemoteToolExecutor.forwarding(target: target, rule: rule, start: true) { continuation.resume(returning: $0) }
+        }
+        func acceptsConnection() -> Bool {
+            let probe = socket(AF_INET, SOCK_STREAM, 0); guard probe >= 0 else { return false }; defer { Darwin.close(probe) }
+            var address = sockaddr_in(); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1"); address.sin_port = UInt16(port).bigEndian
+            return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 } }
+        }
+        _ = try started.get(); XCTAssertTrue(SSHControlSocket.inspect(target.socketPath).isReady); XCTAssertTrue(acceptsConnection())
+        let stopped: Result<Data, ResourceMonitorError> = await withCheckedContinuation { continuation in
+            _ = RemoteToolExecutor.forwarding(target: target, rule: rule, start: false) { continuation.resume(returning: $0) }
+        }
+        _ = try stopped.get(); XCTAssertTrue(SSHControlSocket.inspect(target.socketPath).isReady); XCTAssertFalse(acceptsConnection())
+        let client = try SFTPClient(endpoint: server.endpoint, cancellation: SFTPCancellation()); defer { client.close() }
+        XCTAssertFalse(try client.listDirectory(server.root.path).entries.isEmpty)
+    }
+    @MainActor
+    func testLiveProcessTerminationChecksStartIdentityOnIsolatedSSH() async throws {
+        let server = try LoopbackSFTPServer(); defer { server.close() }
+        let sleeper = Process(); sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep"); sleeper.arguments = ["30"]
+        try sleeper.run(); defer { if sleeper.isRunning { sleeper.terminate(); sleeper.waitUntilExit() } }
+        let target = try RemoteMonitorTarget(generation: server.endpoint.generation, socketPath: server.endpoint.socketPath, host: "127.0.0.1", port: server.endpoint.port, username: NSUserName())
+        func execute(_ command: String) async -> Result<Data, ResourceMonitorError> {
+            await withCheckedContinuation { continuation in
+                _ = RemoteToolExecutor.run(target: target, command: command) { continuation.resume(returning: $0) }
+            }
+        }
+        let bytes = try await execute(RemoteToolCommand.processes).get()
+        let entry = try XCTUnwrap(RemoteProcessEntry.parse(bytes).first { $0.pid == Int(sleeper.processIdentifier) })
+        let wrong = RemoteProcessEntry(pid: entry.pid, start: entry.start + " changed", user: entry.user, cpu: entry.cpu, memoryKiB: entry.memoryKiB, command: entry.command)
+        let rejected = await execute(try RemoteToolCommand.terminate(wrong))
+        if case .failure(.commandFailed(66)) = rejected {} else { XCTFail("Changed PID identity must fail closed") }
+        XCTAssertTrue(sleeper.isRunning)
+        _ = try await execute(RemoteToolCommand.terminate(entry)).get(); sleeper.waitUntilExit()
+        XCTAssertFalse(sleeper.isRunning); XCTAssertTrue(SSHControlSocket.inspect(target.socketPath).isReady)
+    }
+    func testRealAtomicTextSavePreservesModeAndRejectsConcurrentEdit() throws {
+        let server = try LoopbackSFTPServer(); defer { server.close() }
+        let file = server.root.appendingPathComponent("editable.conf")
+        try Data("original".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
+        let client = try SFTPClient(endpoint: server.endpoint, cancellation: SFTPCancellation()); defer { client.close() }
+        let snapshot = try client.readSmallFile(SFTPRemotePath(file.path)); XCTAssertTrue(snapshot.atomicSave)
+        let saved = try client.saveSmallFile(snapshot, data: Data("updated".utf8))
+        XCTAssertEqual(try Data(contentsOf: file), Data("updated".utf8))
+        XCTAssertEqual(saved.attributes.permissions.map { $0 & 0o7777 }, 0o640)
+        try Data("external".utf8).write(to: file)
+        XCTAssertThrowsError(try client.saveSmallFile(saved, data: Data("overwrite".utf8)))
+        XCTAssertEqual(try Data(contentsOf: file), Data("external".utf8))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: server.root.path).contains { $0.hasPrefix(".docklark-edit-") })
+    }
     /// Explicit opt-in: measures local SSH loopback, never a user's configured host.
     func testLoopbackThroughputBenchmark() throws {
         guard ProcessInfo.processInfo.environment["DOCKLARK_SFTP_BENCHMARK"] == "1" else { throw XCTSkip("opt-in loopback throughput benchmark") }

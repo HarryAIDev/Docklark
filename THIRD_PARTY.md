@@ -37,3 +37,7 @@ CI 中的 Ubuntu lrzsz 包是独立测试对端；只安装在临时测试环境
 ## Docklark 官网品牌资源
 
 应用图标复用同一用户的 `13361663234/Docklark_site` 仓库，固定提交 `16cb495528dc738750bc9b6ca36eefc334af97e2` 的 `src/components.ts` 和 `scripts/favicons.ts`。保留原始路径与颜色，不引入第三方图标或字体。详见 `Resources/Brand/README.md`。构建仅调用 Apple 随 Xcode 提供的图标工具，不在运行时下载资源。
+
+## 终端配色数据
+
+新增 Nord、Dracula、Solarized Dark/Light 和 Tokyo Night Night/Day，仅包含 RGB 配色数据，不引入上游可执行代码或字体。来源为 nordtheme/iterm2、dracula/iterm、altercation/solarized、folke/tokyonight.nvim；上游许可全文保存在 `Sources/SessionCore/Resources/ThemeLicenses.txt`，随 SessionCore 资源包和应用 ThirdPartyNotices 一同分发。Tokyo Night 使用 Apache-2.0，其余方案使用对应上游 MIT 许可。

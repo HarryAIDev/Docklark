@@ -135,7 +135,7 @@ final class SFTPFileIconTests: XCTestCase {
                 SFTPEntry(name: "Folder", attributes: SFTPAttributes(permissions: 0o40755)),
                 SFTPEntry(name: "report.pdf", attributes: SFTPAttributes(size: 42, permissions: 0o100644))
             ])
-            XCTAssertEqual(pane.table.tableColumns.map(\.identifier.rawValue), ["name", "size", "kind", "date"])
+            XCTAssertEqual(pane.table.tableColumns.map(\.identifier.rawValue), ["name", "size", "kind", "date", "permissions", "owner"])
             let cell = try XCTUnwrap(pane.tableView(pane.table, viewFor: pane.table.tableColumns[0], row: 0) as? SFTPFileNameCell)
             XCTAssertNotNil(cell.imageView?.image); XCTAssertEqual(cell.textField?.stringValue, "Folder")
             pane.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)

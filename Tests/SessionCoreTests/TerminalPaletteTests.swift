@@ -4,8 +4,8 @@ import XCTest
 
 final class TerminalPaletteTests: XCTestCase {
     func testBuiltInsMatchBundledTablesAndHaveValidDistinctIDs() throws {
-        XCTAssertEqual(TerminalPalette.builtIns.count, 7)
-        XCTAssertEqual(Set(TerminalPalette.builtIns.map(\.id)).count, 7)
+        XCTAssertEqual(TerminalPalette.builtIns.count, 13)
+        XCTAssertEqual(Set(TerminalPalette.builtIns.map(\.id)).count, 13)
         try TerminalPalette.builtIns.forEach { try $0.validate() }
         XCTAssertEqual(TerminalPalette.builtIns[0].ansi[1], 0xC23621)
         XCTAssertEqual(TerminalPalette.builtIns[2].ansi[9], 0xFF5555)

@@ -16,7 +16,7 @@ private func sftpAttributes(_ info: stat) -> SFTPAttributes {
     let modified = info.st_mtim.tv_sec
     #endif
     return SFTPAttributes(size: UInt64(max(0, info.st_size)), permissions: UInt32(info.st_mode),
-                          modified: UInt32(clamping: modified))
+                          modified: UInt32(clamping: modified), uid: UInt32(info.st_uid), gid: UInt32(info.st_gid))
 }
 
 /// Every untrusted child name is opened relative to an already-pinned directory.

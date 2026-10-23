@@ -350,7 +350,8 @@ final class SSHForwardListEditor: NSView, NSTableViewDataSource, NSTableViewDele
                 guard let listen = Int(port.stringValue) else { throw ConfigurationError(L10n.text("connection_editor_controller.the_listening_port_must_be_an_integer")) }
                 let type = SSHPortForward.Kind.allCases[max(0, kind.indexOfSelectedItem)]
                 guard type == .dynamic || Int(targetPort.stringValue) != nil else { throw ConfigurationError(L10n.text("connection_editor_controller.the_destination_port_must_be_an_integer")) }
-                let value = SSHPortForward(kind: type, listenPort: listen, destinationHost: host.stringValue, destinationPort: Int(targetPort.stringValue) ?? 22)
+                var value = current.updating(kind: type, listenPort: listen, destinationHost: host.stringValue, destinationPort: Int(targetPort.stringValue) ?? 22)
+                if value.id == nil { value.id = UUID() }
                 var next = items; if let index { next[index] = value } else { next.append(value) }
                 var options = ConnectionOptions(); options.forwards = next; try options.validate()
                 items = next; table.reloadData(); return

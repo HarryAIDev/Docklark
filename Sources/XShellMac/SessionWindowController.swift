@@ -28,6 +28,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private(set) var shortcutDock: WorkspaceDockHost!
     private var updatingMinimumSize = false
     let layoutContainer = NSView()
+    private(set) var toolPanels: WorkspaceToolPanels!
     private let contentController = NSViewController()
     private var layoutController: NSViewController?
     let commandToolbarHost = WorkspaceContextView()
@@ -126,6 +127,17 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             searchController?.workspaceChanged(); onSessionChanged?()
         } catch { message(L10n.text("session_window_controller.unable_to_open_connection"), error.localizedDescription) }
     }
+    func openAuxiliary(source: SSHSession, container: RemoteContainer) throws {
+        guard allowsConnections, let target = source.resourceMonitorTarget else { throw ResourceMonitorError.invalidTarget }
+        var profile = source.profile; profile.name = source.displayName + " / " + container.name
+        profile.host = target.host; profile.port = target.port; profile.username = target.username
+        profile.authentication = .interactive; profile.identityFile = ""; profile.sshOptions = nil
+        let next = try SSHSession(profile: profile, colors: colorSettings, passwords: store.passwords)
+        next.terminal.temporaryPaletteID = source.terminal.temporaryPaletteID
+        next.configureAuxiliary(source: source, target: target, command: try RemoteToolCommand.container(container.id, action: "shell"))
+        storage[next.id] = .ssh(next); bind(next); layout.insert(next.id, in: layout.activePane)
+        refreshAll(); select(next.id); next.start()
+    }
     private func bind(_ session: SSHSession) {
         session.ownerWindow = window
         let currentProfile = store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
@@ -175,8 +187,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         commandToolbarHost.contextMenuProvider = favoriteBar.contextMenuProvider
         toolbar.heightAnchor.constraint(equalToConstant: 34).isActive = true
         favoritesDockBar = WorkspaceShortcutBar(id: .favorites, list: favoriteBar, height: 32, workspace: self)
+        toolPanels = WorkspaceToolPanels(workspace: self, terminal: layoutContainer); contentController.addChild(toolPanels)
         let stack = WorkspaceDockHost(favorites: favoritesDockBar, commands: commandController.quickCommandsBar,
-            toolbar: toolbar, terminal: layoutContainer, composer: composer, preferences: viewPreferences)
+            toolbar: toolbar, terminal: toolPanels.view, composer: composer, preferences: viewPreferences)
         shortcutDock = stack
         content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         // Extend only the backdrop under the titlebar, never the interactive content.
@@ -197,7 +210,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     func rebuildLayout() {
         let ids = Set(layout.panes.map(\.id))
-        for (id, pane) in panes where !ids.contains(id) { pane.resourceMonitor.stop() }
+        for (id, pane) in panes where !ids.contains(id) { SessionMonitoringService.shared.release(pane.id) }
         panes = panes.filter { ids.contains($0.key) }
         for state in layout.panes where panes[state.id] == nil { panes[state.id] = SessionPaneController(id: state.id, workspace: self) }
         // Native split controllers own their layout constraints and divider tracking.
@@ -283,7 +296,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             message(L10n.text("common.invalid_color_format"), L10n.text("session_window_controller.enter_a_six_digit_hexadecimal_color_such_as_d9d9d9"))
         }
     }
-    func activatePane(_ id: UUID) { layout.activate(id); onFocused?(); refreshStatus(); searchController?.workspaceChanged() }
+    func activatePane(_ id: UUID) { layout.activate(id); toolPanels?.refreshSession(); onFocused?(); refreshStatus(); searchController?.workspaceChanged() }
     func select(_ id: UUID, focusTerminal: Bool = true) {
         guard storage[id] != nil else { return }
         let changed = selectedTabID != id
@@ -293,6 +306,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if changed { searchController?.workspaceChanged() }
     }
     private func refreshAll() {
+        toolPanels?.refreshSession()
         panes.values.forEach { $0.refresh() }
         applyBackgroundSettings()
         refreshStatus(); markVisibleSessionsRead()
@@ -445,6 +459,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         closeAfterExit = true; stopSession(); return false
     }
     func windowWillClose(_ notification: Notification) {
+        toolPanels?.closePanels()
+        for pane in panes.values { SessionMonitoringService.shared.release(pane.id) }
         (window?.contentView as? WorkspaceBackgroundView)?.stopBackdropBlur()
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }

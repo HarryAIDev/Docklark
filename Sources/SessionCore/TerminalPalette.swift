@@ -109,7 +109,7 @@ public struct TerminalPalette: Codable, Equatable, Identifiable, Sendable {
         Self(id: "builtin.soft-dark", name: "柔和黑底", foreground: 0xD3D7CF, background: 0x202426, ansi: soft),
         Self(id: "builtin.soft-light", name: "柔和白底", foreground: 0x2E3436, background: 0xF5F5F0, ansi: soft),
         Self(id: "builtin.xterm", name: "XTerm", foreground: 0xE5E5E5, background: 0, ansi: xterm, standard256Colors: true)
-    ]
+    ] + popular
 
     public static func resolve(id: String?, legacy: TerminalColorScheme? = nil, globalID: String = darkID,
                                custom: [Self] = [], darkInterface: Bool = true) -> Self {

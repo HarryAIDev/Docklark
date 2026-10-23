@@ -34,6 +34,15 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public var sample: RemoteMetricsSample?
     public var cpuPercent: Double?
     public var updatedAt: Date?
+    public var networkRates: [String: NetworkRate] = [:]
+    public var networkHistory: [String: MetricsHistory] = [:]
+    public var filesystemUpdatedAt: Date?
+    public var collectionError: String?
+    public var filesystemError: String?
+    public var cpuBreakdown: [Double]?
+    public var perCorePercent: [String: Double] = [:]
+    public var blockRates: [String: NetworkRate] = [:]
+    public var history = MetricsHistory()
     public var isStale = false
     public var message = L10n.text("common.connect_to_monitor_linux_macos_resources")
     public init() {}
@@ -73,11 +82,18 @@ public final class ResourceMonitor {
     public func configure(target: RemoteMonitorTarget?, interval: Int, enabled: Bool, idleReason: String) {
         let interval = ResourceMonitorPreferences.intervalRange.contains(interval) ? interval : ResourceMonitorPreferences.defaultInterval
         guard target != self.target || interval != self.interval || enabled != self.enabled || idleReason != self.idleReason else { return }
+        let replacingConnection = target != nil && target != self.target
         invalidate()
         self.target = target; self.interval = interval; self.enabled = enabled; self.idleReason = idleReason
-        previous = nil; lastDiagnosticState = nil; presentation = ResourceMonitorPresentation()
+        previous = nil; lastDiagnosticState = nil
+        if replacingConnection { presentation = ResourceMonitorPresentation() }
+        else {
+            presentation.isStale = presentation.sample != nil; presentation.networkRates = [:]
+            presentation.history.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
+        }
         RuntimeLog.shared.record(.info, "monitor", "configured", fields: ["generation": target?.generation.uuidString ?? "none",
             "enabled": String(enabled), "interval": String(interval), "has_target": String(target != nil)])
+        presentation.collectionError = nil
         presentation.message = !enabled ? L10n.text("resource_monitor.monitoring_paused") : (target == nil ? idleReason : L10n.text("resource_monitor.collecting"))
         onChange?()
         guard enabled, target != nil else { return }
@@ -140,9 +156,38 @@ public final class ResourceMonitor {
                 let bytes = try result.get()
                 trace.event("response", fields: ["sample_bytes": String(bytes.count)])
                 let sample = try RemoteMetricsSample.parse(bytes)
+                if let previous = self.previous, previous.bootTime != sample.bootTime || previous.hostname != sample.hostname {
+                    self.presentation.history.reset(); self.presentation.networkHistory = [:]
+                }
                 self.presentation.cpuPercent = sample.cpuPercent(since: self.previous)
+                self.presentation.networkRates = sample.networkRates(since: self.previous)
+                self.presentation.cpuBreakdown = sample.cpuBreakdown(since: self.previous)
+                self.presentation.perCorePercent = [:]; self.presentation.blockRates = [:]
+                if let old = self.previous, old.bootTime == sample.bootTime, old.hostname == sample.hostname, sample.uptime > old.uptime {
+                    for (name, ticks) in sample.perCoreTicks {
+                        if let before = old.perCoreTicks[name], before.count == ticks.count, ticks.count >= 5,
+                           zip(ticks, before).allSatisfy({ $0 >= $1 }) {
+                            let delta = zip(ticks, before).map { Double($0 - $1) }, total = delta.reduce(0, +)
+                            if total > 0 { self.presentation.perCorePercent[name] = max(0, min(100, 100 * (total - delta[3] - delta[4]) / total)) }
+                        }
+                    }
+                    for block in sample.blockDevices {
+                        if let prior = old.blockDevices.first(where: { $0.name == block.name }), block.readBytes >= prior.readBytes, block.writtenBytes >= prior.writtenBytes {
+                            self.presentation.blockRates[block.name] = .init(received: Double(block.readBytes - prior.readBytes) / (sample.uptime - old.uptime), sent: Double(block.writtenBytes - prior.writtenBytes) / (sample.uptime - old.uptime))
+                        }
+                    }
+                }
+                self.presentation.networkHistory = self.presentation.networkHistory.filter { name, _ in sample.networkInterfaces.contains { $0.name == name } }
+                for interface in sample.networkInterfaces {
+                    let value = self.presentation.networkRates[interface.name]
+                    var history = self.presentation.networkHistory[interface.name] ?? MetricsHistory()
+                    history.append(.init(date: Date(), cpu: nil, memory: nil, received: value?.received, sent: value?.sent))
+                    self.presentation.networkHistory[interface.name] = history
+                }
+                let rate = sample.defaultInterface.flatMap { self.presentation.networkRates[$0] }
+                self.presentation.history.append(.init(date: Date(), cpu: self.presentation.cpuPercent, memory: sample.memoryPercent, received: rate?.received, sent: rate?.sent))
                 self.previous = sample; self.presentation.sample = sample
-                self.presentation.updatedAt = Date(); self.presentation.isStale = false
+                self.presentation.updatedAt = Date(); self.presentation.isStale = false; self.presentation.collectionError = nil
                 self.presentation.message = L10n.text("resource_monitor.monitoring_host", "\(sample.hostname)")
                 if self.lastDiagnosticState != "ready" {
                     RuntimeLog.shared.record(.info, "monitor", "sample_ready", fields: ["generation": target.generation.uuidString,
@@ -161,7 +206,13 @@ public final class ResourceMonitor {
                 trace.event("failed", fields: RuntimeLog.detailedErrorFields(error))
                 self.lastDiagnosticState = state
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
+                self.presentation.collectionError = error.localizedDescription
                 self.presentation.message = error.localizedDescription
+                self.presentation.networkRates = [:]
+                for name in self.presentation.networkHistory.keys {
+                    self.presentation.networkHistory[name]?.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
+                }
+                self.presentation.history.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
             }
             self.onChange?()
         }

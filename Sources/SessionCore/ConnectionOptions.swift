@@ -16,6 +16,8 @@ public struct ConnectionOptions: Codable, Equatable, Sendable {
         let values = forwards ?? []
         guard values.count <= 32 else { throw ConfigurationError(L10n.text("connection_options.each_connection_supports_up_to_32_port_forwarding_rules")) }
         try values.forEach { try $0.validate() }
+        let identities = values.compactMap(\.id)
+        guard Set(identities).count == identities.count else { throw ConfigurationError("重复的转发规则 ID / Duplicate forwarding IDs") }
         let listeners = values.map { "\($0.kind == .remote ? "remote" : "local"):\($0.listenPort)" }
         guard Set(listeners).count == listeners.count else { throw ConfigurationError(L10n.text("connection_options.port_forwarding_rules_contain_conflicting_listening_ports")) }
     }
@@ -31,6 +33,11 @@ public struct SSHPortForward: Codable, Equatable, Sendable {
             switch self { case .local: "-L"; case .remote: "-R"; case .dynamic: "-D" }
         }
     }
+    public var id: UUID? = nil
+    public var name: String? = nil
+    public var startWithSession: Bool? = nil
+    public var startsAutomatically: Bool { startWithSession ?? true }
+    public var stableID: String { id?.uuidString ?? "\(kind.rawValue):\(listenPort):\(destinationHost):\(destinationPort)" }
     public var kind: Kind
     public var listenPort: Int
     public var destinationHost: String
@@ -40,6 +47,7 @@ public struct SSHPortForward: Codable, Equatable, Sendable {
         self.destinationHost = destinationHost; self.destinationPort = destinationPort
     }
     public func validate() throws {
+        if let name { try validateLabel(name.isEmpty ? "Forward" : name, field: "Forward") }
         guard (1024...65535).contains(listenPort) else { throw ConfigurationError(L10n.text("connection_options.the_listening_port_must_be_between_1024_and_65535")) }
         if kind != .dynamic {
             _ = try SSHLaunchConfiguration(host: destinationHost, port: String(destinationPort), username: "validation")

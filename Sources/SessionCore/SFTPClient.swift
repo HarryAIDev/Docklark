@@ -5,6 +5,7 @@ import Foundation
 public final class SFTPClient {
     let transport: any SFTPTransport
     let cancellation: SFTPCancellation
+    public private(set) var supportsAtomicRename = false
     var requestID: UInt32 = 0
     private let diagnosticID = UUID().uuidString
     private(set) var closed = false
@@ -53,7 +54,8 @@ public final class SFTPClient {
             var extensions = 0
             while reader.remaining > 0 {
                 extensions += 1; guard extensions <= 1024 else { throw SFTPError.limit }
-                _ = try reader.data(); _ = try reader.data()
+                let name = try reader.data(); let version = try reader.data()
+                if name == Data("posix-rename@openssh.com".utf8), version == Data("1".utf8) { supportsAtomicRename = true }
             }
             RuntimeLog.shared.record(.info, "sftp", "protocol_ready", fields: ["client": diagnosticID,
                 "version": "3", "extensions": String(extensions)])
@@ -210,6 +212,50 @@ public final class SFTPClient {
     /// Directories must be empty. Never implement a GUI delete as a recursive shell command.
     public func remove(_ path: SFTPRemotePath, isDirectory: Bool) throws {
         _ = try request(isDirectory ? 15 : 13, SFTPWire.path(path), expecting: 101)
+    }
+    public func readSmallFile(_ path: SFTPRemotePath, maximumBytes: Int = 2 * 1024 * 1024) throws -> SFTPTextSnapshot {
+        let before = try attributes(path)
+        guard before.kind == .file, let size = before.size, size <= maximumBytes else { throw SFTPError.limit }
+        let handle = try openRead(path); defer { try? closeHandle(handle) }
+        var data = Data()
+        while data.count < size {
+            try cancellation.check()
+            data.append(try read(handle, offset: UInt64(data.count), count: min(SFTPWire.blockSize, Int(size) - data.count)))
+        }
+        guard before == (try attributes(path)) else { throw ConfigurationError("文件已变化，请重新打开 / File changed; reopen it") }
+        return SFTPTextSnapshot(path: path, attributes: before, data: data, atomicSave: supportsAtomicRename)
+    }
+    public func saveSmallFile(_ snapshot: SFTPTextSnapshot, data: Data, saveAs: SFTPRemotePath? = nil) throws -> SFTPTextSnapshot {
+        guard data.count <= 2 * 1024 * 1024 else { throw SFTPError.limit }
+        let target = saveAs ?? snapshot.path
+        if saveAs == nil {
+            guard supportsAtomicRename else { throw ConfigurationError("服务端不支持原子替换，请另存 / Atomic replacement unavailable; use Save As") }
+            guard try readSmallFile(snapshot.path).data == snapshot.data,
+                  try attributes(snapshot.path) == snapshot.attributes else { throw ConfigurationError("远端文件已变化，未覆盖 / Remote file changed; not overwritten") }
+        } else { try requireAbsent(target) }
+        let temporary = try target.parent.appending(SFTPName(".docklark-edit-" + UUID().uuidString))
+        let handle = try createFile(temporary)
+        var committed = false, handleClosed = false
+        defer { if !handleClosed { try? closeHandle(handle) }; if !committed { cleanupUpload(temporary) } }
+        var offset = 0
+        while offset < data.count {
+            try cancellation.check(); let end = min(data.count, offset + SFTPWire.blockSize)
+            try write(handle, offset: UInt64(offset), data: data.subdata(in: offset..<end)); offset = end
+        }
+        try closeHandle(handle); handleClosed = true
+        var flags: UInt32 = 4, body = Data()
+        if let uid = snapshot.attributes.uid, let gid = snapshot.attributes.gid, saveAs == nil {
+            flags |= 2; body += SFTPWire.uint32(uid) + SFTPWire.uint32(gid)
+        }
+        body += SFTPWire.uint32((snapshot.attributes.permissions ?? 0o600) & 0o7777)
+        _ = try request(9, SFTPWire.path(temporary) + SFTPWire.uint32(flags) + body, expecting: 101)
+        try cancellation.check()
+        if saveAs == nil {
+            guard try attributes(snapshot.path) == snapshot.attributes, try readSmallFile(snapshot.path).data == snapshot.data else { throw ConfigurationError("远端文件已变化，未覆盖 / Remote file changed; not overwritten") }
+            _ = try request(200, SFTPWire.string(Data("posix-rename@openssh.com".utf8)) + SFTPWire.path(temporary) + SFTPWire.path(target), expecting: 101)
+        } else { try rename(temporary, to: target) }
+        committed = true
+        return try readSmallFile(target)
     }
     func openRead(_ path: SFTPRemotePath) throws -> Data {
         try handle(3, body: SFTPWire.path(path) + SFTPWire.uint32(1) + SFTPWire.uint32(0))

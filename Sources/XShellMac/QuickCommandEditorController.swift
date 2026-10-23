@@ -54,6 +54,8 @@ final class QuickCommandEditorController {
     let groupPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let modePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let dangerButton = NSButton(checkboxWithTitle: L10n.text("catalog_store.dangerous_command_confirm_before_each_send"), target: nil, action: nil)
+    let templateButton = NSButton(checkboxWithTitle: toolText("启用 {{name}} 参数模板", "Enable {{name}} parameters"), target: nil, action: nil)
+    private var parameters: [CommandParameter] = []
     let commandText = NSTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 150))
     var requestGroupName: @MainActor (String?) -> String? = CommandGroupDialogs.name
     var runModal: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
@@ -79,6 +81,9 @@ final class QuickCommandEditorController {
         modePicker.addItems(withTitles: CommandMode.allCases.map(\.title))
         modePicker.selectItem(at: CommandMode.allCases.firstIndex(of: current.mode) ?? 0)
         dangerButton.state = current.dangerous ? .on : .off
+        templateButton.state = current.templateEnabled == true ? .on : .off; parameters = current.parameters ?? []
+        let parameterSettings = ActionButton(toolText("参数设置…", "Parameter settings…")) { [weak self] in self?.configureParameters() }
+        let templateRow = NSStackView(views: [templateButton, parameterSettings]); templateRow.spacing = 8
         commandText.isRichText = false; commandText.allowsUndo = true; commandText.isAutomaticQuoteSubstitutionEnabled = false
         commandText.isAutomaticDashSubstitutionEnabled = false; commandText.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         commandText.isVerticallyResizable = true; commandText.isHorizontallyResizable = false
@@ -87,14 +92,14 @@ final class QuickCommandEditorController {
         let scroll = NSScrollView(frame: commandText.frame)
         scroll.hasVerticalScroller = true; scroll.documentView = commandText; scroll.borderType = .bezelBorder
         let grid = NSGridView(views: [[label(L10n.text("common.name")), nameField], [label(L10n.text("common.group")), groupRow],
-            [label(L10n.text("common.send_mode")), modePicker], [label(L10n.text("catalog_store.confirmation")), dangerButton]])
+            [label(L10n.text("common.send_mode")), modePicker], [label(L10n.text("catalog_store.confirmation")), dangerButton], [label(toolText("参数", "Parameters")), templateRow]])
         grid.columnSpacing = 10; grid.rowSpacing = 8; grid.column(at: 1).xPlacement = .fill
         grid.column(at: 0).width = L10n.language == .english ? 85 : 52
         grid.cell(atColumnIndex: 1, rowIndex: 2).xPlacement = .leading
         grid.cell(atColumnIndex: 1, rowIndex: 3).xPlacement = .leading
         let stack = NSStackView(views: [grid, scroll])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        stack.frame = NSRect(x: 0, y: 0, width: 540, height: 290)
+        stack.frame = NSRect(x: 0, y: 0, width: 540, height: 326)
         grid.widthAnchor.constraint(equalToConstant: 540).isActive = true
         scroll.widthAnchor.constraint(equalToConstant: 540).isActive = true
         scroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
@@ -106,6 +111,22 @@ final class QuickCommandEditorController {
         alert.window.initialFirstResponder = nameField
     }
 
+    private func configureParameters() {
+        let names = CommandTemplate.names(in: commandText.string)
+        guard !names.isEmpty else { reportError(toolText("没有参数", "No parameters"), toolText("使用独立、未加引号的 {{name}} 占位符。", "Use standalone, unquoted {{name}} placeholders.")); return }
+        let controls = names.map { name -> (String, NSButton, NSButton) in
+            let raw = NSButton(checkboxWithTitle: toolText("原文脚本", "Raw script"), target: nil, action: nil)
+            let secret = NSButton(checkboxWithTitle: toolText("敏感（不保存值）", "Sensitive (values not saved)"), target: nil, action: nil)
+            raw.state = parameters.first(where: { $0.name == name })?.raw == true ? .on : .off
+            secret.state = parameters.first(where: { $0.name == name })?.sensitive == true ? .on : .off
+            return (name, raw, secret)
+        }
+        let alert = NSAlert(); alert.messageText = toolText("参数设置", "Parameter settings")
+        alert.informativeText = toolText("默认将参数作为 shell 参数转义。原文脚本允许执行输入的脚本。", "Values are shell-quoted by default. Raw script parameters execute their input as script.")
+        alert.accessoryView = NSGridView(views: controls.map { [label($0.0), $0.1, $0.2] })
+        alert.addButton(withTitle: toolText("保存", "Save")); alert.addButton(withTitle: toolText("取消", "Cancel"))
+        if alert.runModal() == .alertFirstButtonReturn { parameters = controls.map { CommandParameter(name: $0.0, raw: $0.1.state == .on, sensitive: $0.2.state == .on) } }
+    }
     var selectedGroup: String? { groupPicker.selectedItem?.representedObject as? String }
 
     @discardableResult
@@ -122,8 +143,10 @@ final class QuickCommandEditorController {
                 guard let group = selectedGroup, store.value.allCommandGroups.contains(group) else {
                     throw ConfigurationError(L10n.text("command_groups.missing"))
                 }
-                let value = QuickCommand(id: current.id, name: nameField.stringValue, group: group, text: commandText.string,
+                var value = QuickCommand(id: current.id, name: nameField.stringValue, group: group, text: commandText.string,
                     mode: CommandMode.allCases[max(0, modePicker.indexOfSelectedItem)], dangerous: dangerButton.state == .on)
+                value.templateEnabled = templateButton.state == .on ? true : nil
+                value.parameters = value.templateEnabled == true ? CommandTemplate.names(in: value.text).map { name in parameters.first(where: { $0.name == name }) ?? CommandParameter(name: name) } : nil
                 try value.validate(); return value
             } catch {
                 reportError(L10n.text("catalog_store.invalid_command_configuration"), error.localizedDescription)

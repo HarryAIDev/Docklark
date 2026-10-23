@@ -42,6 +42,7 @@ final class DocklarkTerminalView: TerminalView {
     private var updatingColorOverride = false
     var colorSchemeOverride: SessionCore.TerminalColorScheme? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
     var paletteIDOverride: String? { didSet { if !updatingColorOverride { applyTerminalAppearance() } } }
+    var temporaryPaletteID: String? { didSet { applyTerminalAppearance() } }
     private(set) var appliedPalette: TerminalPalette?
     private var workspaceBackgroundOpacity: CGFloat = 1
     var onAppearanceChanged: ((NSColor) -> Void)?
@@ -54,6 +55,7 @@ final class DocklarkTerminalView: TerminalView {
         super.init(frame: frame, options: TerminalOptions(scrollback: TerminalHistorySettings.shared.lines, reflowCursorLine: false))
         shiftAlwaysSelectsText = true
         colorSettings.register(self)
+        TerminalTypographySettings.shared.register(self)
         historySettings.register(self)
         NotificationCenter.default.addObserver(self, selector: #selector(terminalColorsChanged), name: TerminalColorSettings.changed, object: nil)
         applyTerminalAppearance()
@@ -67,7 +69,7 @@ final class DocklarkTerminalView: TerminalView {
         applyTerminalAppearance()
     }
     func applyTerminalAppearance() {
-        let palette = colorSettings.resolved(id: paletteIDOverride, legacy: colorSchemeOverride,
+        let palette = colorSettings.resolved(id: temporaryPaletteID ?? paletteIDOverride, legacy: colorSchemeOverride,
             darkInterface: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         let previous = appliedPalette; appliedPalette = palette
         if let previous, TerminalPaletteAppearance.sameColors(previous, palette) { return }

@@ -18,6 +18,7 @@ final class ResourceMonitorBar: NSView {
     let stateField = label("○", small: true)
     let cpuField = label("CPU —", small: true)
     let memoryField = label(L10n.text("resource_monitor_bar.memory"), small: true)
+    let networkField = label("↓ — / ↑ —", small: true)
     let swapField = label("Swap —", small: true)
     let loadField = label(L10n.text("resource_monitor_bar.load"), small: true)
     let uptimeField = label(L10n.text("resource_monitor_bar.uptime"), small: true)
@@ -29,7 +30,7 @@ final class ResourceMonitorBar: NSView {
     var onContentWidthChanged: (() -> Void)?
     var scrollsAllMetrics = false
     var scrollingContentWidth: CGFloat {
-        let fields = [stateField, connectionStateField, cpuField, memoryField, swapField, loadField, uptimeField] +
+        let fields = [stateField, connectionStateField, cpuField, memoryField, networkField, swapField, loadField, uptimeField] +
             (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField])
         return ceil(38 + min(320, max(56, connectionField.intrinsicContentSize.width)) +
             fields.reduce(0) { $0 + $1.intrinsicContentSize.width } + CGFloat(fields.count + 2) * 8 +
@@ -51,7 +52,7 @@ final class ResourceMonitorBar: NSView {
         settingsButton.setAccessibilityLabel(L10n.text("resource_monitor_bar.resource_monitoring_settings_and_refresh_interval"))
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
         settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for field in [cpuField, memoryField, swapField, loadField, uptimeField, terminalInfoField] {
+        for field in [cpuField, memoryField, networkField, swapField, loadField, uptimeField, terminalInfoField] {
             field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         }
         detailsButton.bezelStyle = .rounded; detailsButton.controlSize = .small
@@ -71,7 +72,7 @@ final class ResourceMonitorBar: NSView {
         stateField.setContentCompressionResistancePriority(.required, for: .horizontal)
         // Optional metrics must not become the window's hard minimum width before
         // layout has a chance to hide them for the newly allocated viewport.
-        for field in [cpuField, memoryField, swapField, loadField, uptimeField, connectionStateField, terminalInfoField] {
+        for field in [cpuField, memoryField, networkField, swapField, loadField, uptimeField, connectionStateField, terminalInfoField] {
             field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         }
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -79,7 +80,7 @@ final class ResourceMonitorBar: NSView {
         metrics.setClippingResistancePriority(.defaultLow, for: .horizontal)
         metrics.distribution = .fill; metrics.detachesHiddenViews = true
         terminalInfoField.isHidden = true
-        for field in [stateField, connectionField, connectionStateField, terminalInfoField, cpuField, memoryField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
+        for field in [stateField, connectionField, connectionStateField, terminalInfoField, cpuField, memoryField, networkField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
         for child in [metrics, detailsButton, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
         NSLayoutConstraint.activate([
             metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -108,8 +109,7 @@ final class ResourceMonitorBar: NSView {
     private func updateVisibleMetrics() {
         guard bounds.width > 0 else { return }
         terminalInfoField.isHidden = terminalInfoField.stringValue.isEmpty
-        let optional = [uptimeField, loadField, swapField, connectionStateField, memoryField, cpuField] +
-            (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField])
+        let optional = [uptimeField, loadField, swapField] + (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField]) + [connectionStateField, networkField, memoryField, cpuField]
         if scrollsAllMetrics {
             metrics.spacing = 8
             connectionMinimum.constant = min(320, max(56, connectionField.intrinsicContentSize.width))
@@ -183,7 +183,7 @@ final class ResourceMonitorBar: NSView {
         detailsText = L10n.text("resource_monitor_bar.connection_nstatus", "\(endpoint ?? L10n.text("common.not_connected"))", "\(connectionStatus)") +
             (dimensions.map { L10n.text("resource_monitor_bar.nterminal_size", "\($0)") } ?? "") + "\n\n" +
             [terminalInfoField.stringValue, cpuField.stringValue, memory, swap, loadField.stringValue,
-             uptimeField.stringValue, sourceField.stringValue, lastPresentation.message].filter { !$0.isEmpty }.joined(separator: "\n") +
+             uptimeField.stringValue, networkField.stringValue, sourceField.stringValue, lastPresentation.message].filter { !$0.isEmpty }.joined(separator: "\n") +
             (lastPresentation.isStale ? L10n.text("resource_monitor_bar.nresource_data_is_stale") : "")
         detailsField.stringValue = detailsText
         detailsField.toolTip = nil
@@ -226,19 +226,24 @@ final class ResourceMonitorBar: NSView {
             (timestamp.map { L10n.text("resource_monitor_bar.last_successful_update_n", "\($0)") } ?? "") +
             L10n.text("resource_monitor_bar.collected_from_the_ssh_login_endpoint_through_a_dedicated")
         toolTip = detail; stateField.toolTip = detail; sourceField.toolTip = detail
-        for field in [cpuField, memoryField, swapField, loadField, uptimeField, sourceField] {
+        for field in [cpuField, memoryField, networkField, swapField, loadField, uptimeField, sourceField] {
             field.textColor = presentation.isStale ? .secondaryLabelColor : .labelColor
         }
         setAccessibilityLabel(L10n.text("resource_monitor_bar.resource_monitor") + presentation.message + (presentation.isStale ? L10n.text("resource_monitor_bar.data_stale") : ""))
         guard let sample = presentation.sample else {
+            networkField.stringValue = "↓ — / ↑ —"
             cpuField.stringValue = "CPU —"; memoryField.stringValue = L10n.text("resource_monitor_bar.memory"); swapField.stringValue = "Swap —"
             loadField.stringValue = L10n.text("resource_monitor_bar.load"); uptimeField.stringValue = L10n.text("resource_monitor_bar.uptime")
             sourceField.stringValue = presentation.message
             // Long failures stay in the tooltip, without expanding the scroll area indefinitely.
             sourceField.stringValue = String(sourceField.stringValue.prefix(36))
-            for field in [cpuField, memoryField, swapField, loadField, uptimeField] { field.toolTip = detail }
+            for field in [cpuField, memoryField, networkField, swapField, loadField, uptimeField] { field.toolTip = detail }
             return
         }
+        let selectedInterface = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + (endpoint ?? "")) ?? sample.defaultInterface
+        let network = selectedInterface.flatMap { presentation.networkRates[$0] }
+        networkField.stringValue = "NET ↓ " + MetricFormat.rate(network?.received) + " ↑ " + MetricFormat.rate(network?.sent) + (presentation.isStale ? "*" : "")
+        networkField.toolTip = "SSH 主机网卡速率 / Host interface rate · " + (selectedInterface ?? "请选择网卡 / Choose an interface")
         let stale = presentation.isStale ? "*" : ""
         cpuField.stringValue = "CPU " + (presentation.cpuPercent.map(percent) ?? "—") + stale
         memoryField.stringValue = L10n.text("resource_monitor_bar.memory_2") + (sample.memoryIsEstimated ? "≈" : "") + percent(sample.memoryPercent) + stale

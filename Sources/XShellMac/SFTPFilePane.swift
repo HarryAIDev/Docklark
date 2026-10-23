@@ -35,6 +35,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     let dragIdentity: UUID
     let table = SFTPFileTable(frame: NSRect(x: 0, y: 0, width: 560, height: 300))
     let pathField = SFTPPathField()
+    private let breadcrumbs = HorizontalBar(height: 24, overlayScrolling: true)
     private let icons = SFTPFileIconProvider()
     private let status = NSTextField(labelWithString: "")
     private var entries: [SFTPEntry] = []
@@ -44,6 +45,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     private var createButton: NSButton?
     private var renameButton: NSButton?
     private var deleteButton: NSButton?
+    private var editFileButton: NSButton?
+    private var treeButton: NSButton?
     private var transferButton: NSButton?
     private var chooseButton: NSButton?
     private let addressBar = SFTPAddressBackground()
@@ -73,6 +76,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     var onDownload: (([SFTPRemotePath]) -> Void)?
     var onCreateDirectory: (() -> Void)?
     var onRename: ((SFTPEntry) -> Void)?
+    var onEditFile: ((SFTPEntry) -> Void)?
+    var onBrowseTree: (() -> Void)?
     var onDelete: (([SFTPEntry]) -> Void)?
 
     init(remote: Bool, path: String, dragIdentity: UUID, shortcutsStore: SFTPDirectoryShortcutsStore? = nil) {
@@ -131,7 +136,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         table.delegate = self; table.dataSource = self; table.usesAlternatingRowBackgroundColors = true
         table.style = .fullWidth
         table.allowsMultipleSelection = true; table.rowHeight = 27; table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        for (id, name, width) in [("name", L10n.text("common.name"), 230.0), ("size", L10n.text("sftp_file_pane.size"), 74.0), ("kind", L10n.text("common.type"), 65.0), ("date", L10n.text("common.modified"), 138.0)] {
+        for (id, name, width) in [("name", L10n.text("common.name"), 230.0), ("size", L10n.text("sftp_file_pane.size"), 74.0), ("kind", L10n.text("common.type"), 65.0), ("date", L10n.text("common.modified"), 138.0), ("permissions", toolText("权限", "Permissions"), 100.0), ("owner", "UID / GID", 86.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = name; column.width = width
             column.minWidth = id == "name" ? 130 : width
             column.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
@@ -163,14 +168,21 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
             choose.setAccessibilityLabel(choose.toolTip)
             chooseButton = choose; actionViews.append(choose)
         }
+        if remote {
+            let tree = ActionButton(toolText("目录树…", "Folder tree…")) { [weak self] in self?.onBrowseTree?() }
+            let edit = ActionButton(toolText("预览／编辑…", "Preview / edit…")) { [weak self] in
+                guard let self, self.canInteract, self.selectedEntries.count == 1, let entry = self.selectedEntries.first, entry.attributes.kind == .file else { return }; self.onEditFile?(entry)
+            }
+            treeButton = tree; editFileButton = edit; actionViews += [tree, edit]
+        }
         actionViews += [NSView(), create, rename, delete]
         let actions = NSStackView(views: actionViews); actions.spacing = 6
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingMiddle
-        let root = NSStackView(views: [heading, navigation, scroll, actions, status])
+        let root = NSStackView(views: [heading, breadcrumbs, navigation, scroll, actions, status])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9
         pin(root, to: self, inset: 10)
-        for child in [heading, navigation, scroll, actions, status] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        for child in [heading, breadcrumbs, navigation, scroll, actions, status] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
         updateControls()
     }
@@ -197,6 +209,15 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         icons.reset()
         if (!hasListing || location != path), let scope = directoryScope { shortcutsStore.recordVisit(path, in: scope) }
         if remote && isHome { remoteHome = path }
+        var components: [SFTPRemotePath] = [], ancestor = path
+        for _ in 0..<48 {
+            components.insert(ancestor, at: 0)
+            let next = ancestor.parent; if next == ancestor { break }; ancestor = next
+        }
+        breadcrumbs.replace(components.map { component in
+            let button = ActionButton(component.lastName?.display ?? "/") { [weak self] in self?.navigate(component) }
+            button.isBordered = false; button.toolTip = component.display; return button
+        })
         location = path; pastedPath = nil; pathWasEdited = false; pathField.stringValue = path.display; pathField.toolTip = path.display
         self.entries = entries; hasListing = true; listingError = nil
         filter(); busy = false; updateStatus()
@@ -231,6 +252,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         pathField.isEnabled = canInteract
         navigationButtons.forEach { $0.isEnabled = canInteract }
         transferButton?.isEnabled = canInteract && transferAvailable && hasTransferableSelection
+        treeButton?.isEnabled = canInteract
+        editFileButton?.isEnabled = canInteract && selectedEntries.count == 1 && selectedEntries.first?.attributes.kind == .file
         chooseButton?.isEnabled = canInteract && chooseUploadAvailable
         createButton?.isEnabled = canMutate
         renameButton?.isEnabled = canMutate && selectedEntries.count == 1
@@ -375,6 +398,8 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         switch tableColumn?.identifier.rawValue {
         case "size": field.stringValue = item.attributes.kind == .directory ? "—" : item.attributes.size.map(Self.bytes) ?? "—"
         case "kind": field.stringValue = Self.kind(item.attributes.kind)
+        case "permissions": field.stringValue = item.attributes.permissions.map { String(format: "%04o", $0 & 0o7777) } ?? "—"
+        case "owner": field.stringValue = (item.attributes.uid.map(String.init) ?? "—") + "/" + (item.attributes.gid.map(String.init) ?? "—")
         case "date":
             if let seconds = item.attributes.modified {
                 field.stringValue = DateFormatter.localizedString(from: Date(timeIntervalSince1970: Double(seconds)), dateStyle: .short, timeStyle: .short)

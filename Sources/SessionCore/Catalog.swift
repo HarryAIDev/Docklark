@@ -95,6 +95,8 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
     public var text: String
     public var mode: CommandMode
     public var dangerous: Bool
+    public var templateEnabled: Bool? = nil
+    public var parameters: [CommandParameter]? = nil
     public init(id: UUID = UUID(), name: String = "", group: String = CommandGroup.defaultName, text: String = "",
                 mode: CommandMode = .preview, dangerous: Bool = false) {
         self.id = id; self.name = name; self.group = group; self.text = text
@@ -105,6 +107,13 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
         guard !text.isEmpty, text.utf8.count <= 65536 else { throw ConfigurationError(L10n.text("catalog.commands_must_be_1_65536_bytes")) }
         guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })
         else { throw ConfigurationError(L10n.text("catalog.commands_cannot_contain_esc_nul_carriage_returns_or_other")) }
+        if templateEnabled == true {
+            let names = CommandTemplate.names(in: text)
+            guard !names.isEmpty, names.count <= 16 else { throw ConfigurationError("参数模板需要 1～16 个参数 / Templates need 1–16 parameters") }
+            let definitions = parameters ?? []
+            guard Set(definitions.map(\.name)).count == definitions.count,
+                  definitions.allSatisfy({ names.contains($0.name) }) else { throw ConfigurationError("无效参数定义 / Invalid parameter definitions") }
+        }
         if mode == .send && text.contains("\n") {
             throw ConfigurationError(L10n.text("catalog.send_without_enter_only_accepts_a_single_line_to"))
         }

@@ -20,6 +20,8 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     let store: CatalogStore
     var onConnect: ((ConnectionProfile) -> Void)?
     private var isClosed = false
+    weak var embeddedHost: NSView?
+    private var isPresented: Bool { window?.isVisible == true || embeddedHost?.window?.isVisible == true }
     lazy var connectionActions = ConnectionActions(store: store,
         canPerform: { [weak self] in self.map { !$0.isClosed } ?? false },
         onConnect: { [weak self] in self?.onConnect?($0) })
@@ -321,7 +323,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         Task { [weak self] in
             guard let self, await store.upsert(edit) else { return }
             reload()
-            if edit.connectAfterSave, window?.isVisible == true { onConnect?(edit.profile) }
+            if edit.connectAfterSave, isPresented { onConnect?(edit.profile) }
         }
     }
     private func mutate(_ body: (inout Catalog) throws -> Void) {

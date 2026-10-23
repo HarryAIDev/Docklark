@@ -119,12 +119,56 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             window.selected?.terminal.onReconnect = nil
             window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE UI TEST\r\n\r\n[\(index + 1)] \(name)\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
         }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkToolsPreview") as? Bool == true {
+            installToolMetrics(window)
+            ToolCenterCoordinator.shared.show(store: store, workspace: window)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkGlassPreview") as? Bool == true,
            let foreground = window.window {
             glassBackdrop = WorkspaceGlassPreview.install(behind: foreground)
             WindowOpacitySettings.shared.set(enabled: true, percent: 60, blurEnabled: true, blurPercent: 90)
         }
         NSApp.activate(ignoringOtherApps: true)
+    }
+    private func installToolMetrics(_ workspace: SessionWindowController) {
+        for (index, session) in workspace.sessions.enumerated() {
+            let fixture = """
+            DOCKLARK_METRICS_V1
+            host demo-linux-\(index)
+            cpu 100 0 30 800 20 0 0 0
+            btime 1700000000
+            MemTotal: 16777216 kB
+            MemAvailable: \(10000000 - index * 1400000) kB
+            SwapTotal: 0 kB
+            SwapFree: 0 kB
+            load 0.15 0.20 0.25
+            uptime 1234567
+            cores 4
+            DOCKLARK_METRICS_END
+            DOCKLARK_EXT_V1
+            net	eth0	268435456	134217728	2
+            route	eth0
+            addr	eth0	192.0.2.\(index + 1)/24
+            fs	/dev/nvme0n1p1	1073741824	214748364	\(70 + index * 7)	43	/
+            temperature	\(35 + index * 5)
+            DOCKLARK_EXT_END
+            """
+            guard let sample = try? RemoteMetricsSample.parse(Data(fixture.utf8)) else { continue }
+            var p = ResourceMonitorPresentation(); p.sample = sample; p.cpuPercent = Double(20 + index * 15); p.updatedAt = Date(); p.filesystemUpdatedAt = Date()
+            p.message = "OFFLINE · Synthetic preview metrics"; p.cpuBreakdown = [12, 7, 1]; p.perCorePercent = ["cpu0": 28, "cpu1": 14, "cpu2": 33, "cpu3": 9]
+            p.networkRates = ["eth0": .init(received: Double(220000 * (index + 1)), sent: Double(60000 * (index + 1)))]
+            p.blockRates = ["nvme0n1": .init(received: 1843200, sent: 819200)]
+            let now = Date()
+            for second in stride(from: -900, through: 0, by: 5) {
+                let phase = Double(second) / 75, receive = max(0, (220000 + sin(phase) * 120000) * Double(index + 1))
+                let point = MetricsHistoryPoint(date: now.addingTimeInterval(Double(second)), cpu: Double(20 + index * 15) + sin(phase) * 12, memory: sample.memoryPercent, received: receive, sent: (60000 + sin(phase) * 40000) * Double(index + 1))
+                p.history.append(point)
+            }
+            p.networkHistory["eth0"] = p.history
+            SessionMonitoringService.shared.installOfflinePresentation(p, session: session)
+        }
     }
     @objc private func newHome() { controllers.last?.addHomeTab() }
     @objc private func exportGlassEvidence() {

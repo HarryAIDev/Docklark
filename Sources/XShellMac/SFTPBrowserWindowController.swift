@@ -43,25 +43,30 @@ final class SFTPBrowserCoordinator {
         open(session)
         windows[session.id]?.navigateToTerminalDirectory(url.path)
     }
-    func open(_ session: any SFTPBrowserSession) {
-        let trace = RuntimeTrace("sftp_ui", "open_window", fields: ["tab": session.id.uuidString,
-            "generation": session.inputGeneration.uuidString, "can_open": String(session.canOpenSFTP)])
-        defer { trace.finish("returned") }
-        guard session.canOpenSFTP else {
-            message(L10n.text("sftp_browser_window_controller.sftp_unavailable_for_this_tab"), session.auxiliaryUnavailableReason ?? L10n.text("sftp_browser_window_controller.the_current_connection_has_no_dedicated_sftp_channel_reconnect"))
-            return
-        }
-        if let current = windows[session.id], current.generation == session.inputGeneration, current.isAvailable {
-            current.showWindow(nil); current.window?.makeKeyAndOrderFront(nil); return
-        }
+    func browser(for session: any SFTPBrowserSession) -> SFTPBrowserWindowController? {
+        guard session.canOpenSFTP else { return nil }
+        if let current = windows[session.id], current.generation == session.inputGeneration, current.isAvailable { return current }
         windows[session.id]?.window?.close()
-        let controller = SFTPBrowserWindowController(session: session)
-        let id = session.id
+        let controller = SFTPBrowserWindowController(session: session), id = session.id
         controller.onClosed = { [weak self, weak controller] in
             if self?.windows[id] === controller { self?.windows.removeValue(forKey: id) }
         }
-        windows[id] = controller; controller.present()
+        windows[id] = controller; return controller
     }
+    func open(_ session: any SFTPBrowserSession) {
+        guard let browser = browser(for: session) else {
+            message(L10n.text("sftp_browser_window_controller.sftp_unavailable_for_this_tab"), session.auxiliaryUnavailableReason ?? "SFTP unavailable"); return
+        }
+        browser.restoreWindow(); browser.present()
+    }
+    func openTransfer(_ id: UUID) {
+        guard let browser = windows.values.first(where: { $0.containsTransfer(id) }) else { return }
+        browser.restoreWindow(); browser.present()
+    }
+    func transferRows() -> [(key: String, values: [String])] {
+        windows.values.flatMap { $0.transferRows }
+    }
+
 }
 
 private typealias SFTPBrowserRequest = SFTPTransferRequest
@@ -122,6 +127,36 @@ private enum SFTPBrowserMutation: Sendable {
 @MainActor
 final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let generation: UUID
+    private let followPath = NSButton(checkboxWithTitle: toolText("跟随终端目录", "Follow terminal directory"), target: nil, action: nil)
+    private var confirmedOSCHost: String?
+    private var followedPath: String?
+    private var compactRows: [NSView] = []
+    private var splitMinimumHeight: NSLayoutConstraint?
+    private var browserRoot: NSStackView?
+    private(set) var isEmbedded = false
+    var onDetach: (() -> Void)?
+    private var textEditors: [SFTPTextEditorController] = []
+    private var directoryTree: SFTPDirectoryTreeController?
+    func containsTransfer(_ id: UUID) -> Bool { jobs.contains { $0.id == id } }
+    var transferRows: [(key: String, values: [String])] {
+        jobs.map { ($0.id.uuidString, [entryLabel, $0.request.name, $0.state.title + " · " + ($0.progress.map { String(format: "%.1f%%", $0.totalBytes == 0 ? 0 : 100 * Double($0.completedBytes) / Double($0.totalBytes)) } ?? "—") + " · " + MetricFormat.rate($0.averageSpeed(at: ProcessInfo.processInfo.systemUptime).map(Double.init)) + " · " + $0.detail]) }
+    }
+    func embed(in host: NSView, onDetach: @escaping () -> Void) {
+        if isEmbedded { self.onDetach?() }
+        self.onDetach = onDetach; isEmbedded = true
+        window?.orderOut(nil); let content = contentController.view
+        window?.contentViewController = nil; content.removeFromSuperview(); pin(content, to: host)
+        compactRows.forEach { $0.isHidden = true }; splitMinimumHeight?.constant = 220
+        fileSplit.splitViewItems.forEach { $0.minimumThickness = 300 }
+        present(activate: false)
+    }
+    func restoreWindow() {
+        guard isEmbedded else { return }
+        isEmbedded = false; let detached = onDetach; onDetach = nil; detached?()
+        contentController.view.removeFromSuperview(); window?.contentViewController = contentController
+        compactRows.forEach { $0.isHidden = false }; splitMinimumHeight?.constant = 310
+        fileSplit.splitViewItems.forEach { $0.minimumThickness = 450 }
+    }
     private let entryLabel: String
     private(set) var endpoint: SFTPEndpoint?
     private(set) var connectionError: String?
@@ -179,7 +214,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         super.init(window: window)
         window.title = L10n.text("sftp_browser_window_controller.file_transfer_docklark", "\(entryLabel)"); window.minSize = NSSize(width: 980, height: 620)
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
-        contentController.view = NSView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
+        contentController.view = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
         window.contentViewController = contentController
         build(); bind(localPane); bind(remotePane); updateBrowserControls(); window.center()
         window.initialFirstResponder = localPane.table
@@ -259,9 +294,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         activity = .init(activeFiles: 2); updateQueue(); showWindow(nil); window?.makeKeyAndOrderFront(nil)
     }
     #endif
-    func present() {
+    func present(activate: Bool = true) {
         guard !closed else { return }
-        showWindow(nil); window?.makeKeyAndOrderFront(nil)
+        if activate { showWindow(nil); window?.makeKeyAndOrderFront(nil) }
         guard !presented else { return }; presented = true
         // Paint the window before resolving metadata or starting a subsystem request.
         // Missing/failed channels remain retryable inside this window, not a modal gate.
@@ -274,7 +309,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             self.connectRemote(path: SFTPRemotePath(self.initialRemotePath))
         }
         monitorTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkSession() }
+            MainActor.assumeIsolated { self?.checkSession(); self?.followTerminalDirectory() }
         }
         if let monitorTimer { RunLoop.main.add(monitorTimer, forMode: .common) }
     }
@@ -296,7 +331,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         hidden.font = .systemFont(ofSize: 11)
         let refresh = ActionButton(L10n.text("sftp_browser_window_controller.refresh_both_panes")) { [weak self] in self?.refreshBoth() }
         refreshButton = refresh
-        let header = NSStackView(views: [banner, info, NSView(), hidden, refresh]); header.spacing = 8
+        followPath.target = self; followPath.action = #selector(toggleFollow)
+        let header = NSStackView(views: [banner, info, NSView(), followPath, hidden, refresh]); header.spacing = 8
         fileSplit.splitView.isVertical = true; fileSplit.splitView.dividerStyle = .thin
         for pane in [localPane, remotePane] {
             let controller = NSViewController(); controller.view = pane
@@ -352,6 +388,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.maximumNumberOfLines = 2
         let separator = NSBox(); separator.boxType = .separator
         let root = NSStackView(views: [header, split, separator, actions, queueArea, progressBar, detail])
+        browserRoot = root; compactRows = [separator, actions, queueArea, progressBar, detail]
+        root.detachesHiddenViews = true
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
         pin(root, to: content, inset: 12)
         for child in [header, split, separator, actions, queueArea, progressBar, detail] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
@@ -359,12 +397,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         queueArea.heightAnchor.constraint(lessThanOrEqualToConstant: 170).isActive = true
         let queueHeight = queueArea.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.23)
         queueHeight.priority = .defaultHigh; queueHeight.isActive = true
-        split.heightAnchor.constraint(greaterThanOrEqualToConstant: 310).isActive = true
+        splitMinimumHeight = split.heightAnchor.constraint(greaterThanOrEqualToConstant: 310); splitMinimumHeight?.isActive = true
         updateQueue()
     }
     private func bind(_ pane: SFTPFilePane) {
         let remote = pane.remote
         pane.isSessionCurrent = { [weak self] in self?.isAvailable == true }
+        if remote {
+            pane.onEditFile = { [weak self] entry in self?.editRemoteFile(entry) }
+            pane.onBrowseTree = { [weak self] in self?.browseRemoteTree() }
+        }
         pane.onChooseUpload = { [weak self] in self?.chooseUpload() }
         pane.onNavigatePath = { [weak self] path in self?.navigate(remote: remote, path: path) }
         pane.onNavigate = { [weak self] path in self?.navigate(remote: remote, path: path) }
@@ -383,11 +425,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         pane.onDelete = { [weak self] in self?.delete($0, remote: remote) }
     }
     private func checkSession() {
-        guard valid, !closed, !isAvailable else { return }
-        RuntimeLog.shared.debug("sftp_ui", "session_invalidated", fields: ["generation": generation.uuidString])
-        valid = false; cancelAll()
-        banner.stringValue = L10n.text("sftp_browser_window_controller.the_original_ssh_connection_ended_or_reconnected_this_window")
-        localPane.available = false; remotePane.available = false
+        guard !closed else { return }
+        if valid, !isAvailable {
+            RuntimeLog.shared.debug("sftp_ui", "session_invalidated", fields: ["generation": generation.uuidString])
+            valid = false; cancelAll()
+            banner.stringValue = L10n.text("sftp_browser_window_controller.the_original_ssh_connection_ended_or_reconnected_this_window")
+            localPane.available = false; remotePane.available = false
+        }
+        if !valid, !isEmbedded, window?.isVisible != true, textEditors.allSatisfy({ $0.window?.isVisible != true }), directoryTree?.window?.isVisible != true {
+            window?.close()
+        }
     }
     private func connectRemote(path: SFTPRemotePath) {
         RuntimeLog.shared.debug("sftp_ui", "resolve_endpoint", fields: ["generation": generation.uuidString,
@@ -779,6 +826,34 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 self.refreshBoth(); self.runNext()
             }
         }
+    }
+    @objc private func toggleFollow() {
+        guard followPath.state == .on else { confirmedOSCHost = nil; return }
+        guard let session = session as? SSHSession, let url = session.shellIntegration.directory,
+              let hostname = url.host, !hostname.isEmpty,
+              confirm(toolText("跟随终端目录？", "Follow terminal directory?"), entryLabel + "\nOSC host: " + hostname + "\n" + url.path, accept: toolText("确认同一主机", "Confirm same host")), isAvailable else {
+            followPath.state = .off; return
+        }
+        confirmedOSCHost = hostname; followedPath = nil; followTerminalDirectory()
+    }
+    private func followTerminalDirectory() {
+        guard followPath.state == .on, isAvailable, let session = session as? SSHSession,
+              let url = session.shellIntegration.directory else { return }
+        guard url.host == confirmedOSCHost else { followPath.state = .off; confirmedOSCHost = nil; return }
+        guard url.path != followedPath, !hasActiveJobs, mutationToken == nil else { return }
+        followedPath = url.path; navigateToTerminalDirectory(url.path)
+    }
+    private func editRemoteFile(_ entry: SFTPEntry) {
+        guard isAvailable, let endpoint, let path = try? remotePane.location.appending(entry.rawName) else { return }
+        textEditors.removeAll { $0.window?.isVisible != true }
+        let editor = SFTPTextEditorController(endpoint: endpoint, path: path, isCurrent: { [weak self] in self?.isAvailable == true })
+        textEditors.append(editor); editor.showWindow(nil); editor.window?.makeKeyAndOrderFront(nil)
+    }
+    private func browseRemoteTree() {
+        guard isAvailable, let endpoint else { return }
+        directoryTree?.close()
+        directoryTree = SFTPDirectoryTreeController(endpoint: endpoint, isCurrent: { [weak self] in self?.isAvailable == true }, navigate: { [weak self] path in self?.navigate(remote: true, path: path) })
+        directoryTree?.showWindow(nil); directoryTree?.window?.makeKeyAndOrderFront(nil)
     }
     private lazy var pathFieldEditor: SFTPPathFieldEditor = {
         let editor = SFTPPathFieldEditor(); editor.isFieldEditor = true; return editor

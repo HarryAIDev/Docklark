@@ -69,7 +69,7 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
             "-o", "StrictHostKeyChecking=ask",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
             "-o", "PermitLocalCommand=no",
-            "-o", "ClearAllForwardings=\((options.forwards ?? []).isEmpty ? "yes" : "no")",
+            "-o", "ClearAllForwardings=\((options.forwards ?? []).filter(\.startsAutomatically).isEmpty ? "yes" : "no")",
             "-o", "ExitOnForwardFailure=yes", "-o", "GatewayPorts=no",
             "-o", "ControlMaster=no", "-o", "ControlPath=none",
             "-o", "EscapeChar=none", "-o", "ConnectTimeout=\(options.connectTimeout ?? 15)",
@@ -86,7 +86,7 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
         if let identityFile {
             result += ["-o", "IdentitiesOnly=yes", "-i", identityFile]
         }
-        for forward in options.forwards ?? [] { result += [forward.kind.flag, forward.specification] }
+        for forward in (options.forwards ?? []).filter(\.startsAutomatically) { result += [forward.kind.flag, forward.specification] }
         return result + [host]
     }
 

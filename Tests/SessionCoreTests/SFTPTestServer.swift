@@ -38,6 +38,7 @@ final class SFTPTestServer: SFTPTransport {
     private(set) var maximumOutstanding = 0
     var closed = false
     var types: [UInt8] = []
+    var atomicRename = false
     var shortRead = false
     var shortReadSize = 7
     var transform: ((Data) -> Data)?
@@ -66,7 +67,12 @@ final class SFTPTestServer: SFTPTransport {
         var reader = SFTPReader(payload); let type = try reader.byte(); types.append(type)
         try before?(type)
         store.lock.lock(); defer { store.lock.unlock() }
-        if type == 1 { _ = try reader.uint32(); replies.append(Data([2]) + SFTPWire.uint32(3)); return }
+        if type == 1 {
+            _ = try reader.uint32()
+            var version = Data([2]) + SFTPWire.uint32(3)
+            if atomicRename { version += SFTPWire.string("posix-rename@openssh.com") + SFTPWire.string("1") }
+            replies.append(version); return
+        }
         let id = try reader.uint32()
         switch type {
         case 16:
@@ -113,6 +119,15 @@ final class SFTPTestServer: SFTPTransport {
             if failWriteAt == writeCount { status(id, 4); return }
             guard let handle = handles[token], var node = rawNodes[handle.path], offset == UInt64(node.data.count) else { status(id, 4); return }
             node.data.append(bytes); rawNodes[handle.path] = node; onWrite?(); status(id, 0)
+        case 9:
+            let path = SFTPRemotePath(rawBytes: try reader.data()), attributes = try reader.attributes()
+            guard var node = rawNodes[path] else { status(id, 2); return }
+            if let permissions = attributes.permissions { node.mode = (node.mode & 0xF000) | (permissions & 0o7777) }
+            rawNodes[path] = node; status(id, 0)
+        case 200:
+            let name = try reader.string(), old = SFTPRemotePath(rawBytes: try reader.data()), new = SFTPRemotePath(rawBytes: try reader.data())
+            guard atomicRename, name == "posix-rename@openssh.com", let node = rawNodes[old] else { status(id, 8); return }
+            rawNodes[new] = node; rawNodes.removeValue(forKey: old); status(id, 0)
         case 14:
             let path = SFTPRemotePath(rawBytes: try reader.data()); _ = try reader.attributes()
             guard rawNodes[path] == nil else { status(id, 4); return }; rawNodes[path] = Node(mode: 0o40700); status(id, 0)

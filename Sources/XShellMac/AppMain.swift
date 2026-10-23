@@ -141,24 +141,19 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
         return controller
     }
+    private func openManagedConnection(_ profile: ConnectionProfile) {
+        if workspace() == nil { newWindow(nil) }
+        workspace()?.open(profile); workspace()?.window?.makeKeyAndOrderFront(nil)
+    }
     @objc private func manageConnections(_ sender: Any?) {
         guard workspaceReady else { onboarding?.present(); return }
-        if connections == nil {
-            let controller = CatalogManagerController(kind: .connections, store: store)
-            controller.onConnect = { [weak self] profile in
-                guard let self else { return }
-                if self.workspace() == nil { self.newWindow(nil) }
-                self.workspace()?.open(profile); self.workspace()?.window?.makeKeyAndOrderFront(nil)
-            }
-            connections = controller
-        }
-        connections?.reload(); connections?.showWindow(nil); connections?.window?.makeKeyAndOrderFront(nil)
+        ToolCenterCoordinator.shared.show(store: store, page: .connections, workspace: workspace(), onConnect: { [weak self] in self?.openManagedConnection($0) })
     }
     @objc private func manageCommands(_ sender: Any?) {
         guard workspaceReady else { onboarding?.present(); return }
-        if commands == nil { commands = CatalogManagerController(kind: .commands, store: store) }
-        commands?.reload(); commands?.showWindow(nil); commands?.window?.makeKeyAndOrderFront(nil)
+        ToolCenterCoordinator.shared.show(store: store, page: .commands, workspace: workspace(), onConnect: { [weak self] in self?.openManagedConnection($0) })
     }
+
     @objc private func about(_ sender: Any?) {
         let alert = NSAlert(); alert.messageText = AppIdentity.name
         alert.informativeText = AppIdentity.aboutText

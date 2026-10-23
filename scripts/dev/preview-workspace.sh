@@ -2,8 +2,8 @@
 # Build an isolated Debug app for native pointer/keyboard acceptance.
 # --live permits real connections using a separate validation catalog and app identity.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--glass" && "$1" != "--live" ) ]]; then
-    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--glass|--live]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--glass" && "$1" != "--live" && "$1" != "--tools" ) ]]; then
+    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--glass|--live|--tools]\n' "$0" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -14,6 +14,7 @@ app="$root/build/preview.noindex/Docklark Preview.app"
 if [[ "${1:-}" == "--live" ]]; then app="$root/build/preview.noindex/Docklark.app"; fi
 if [[ "${1:-}" == "--onboarding" ]]; then app="$root/build/preview.noindex/Docklark Onboarding Preview.app"; fi
 if [[ "${1:-}" == "--activity" ]]; then app="$root/build/preview.noindex/Docklark Activity Preview.app"; fi
+if [[ "${1:-}" == "--tools" ]]; then app="$root/build/preview.noindex/Docklark Tools Preview.app"; fi
 if [[ "${1:-}" == "--glass" ]]; then app="$root/build/preview.noindex/Docklark Glass Preview.app"; fi
 # Remove only the obsolete resource layout left by earlier development previews.
 if [[ -d "$app/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/XShellMac_SessionCore.bundle"; fi
@@ -57,6 +58,11 @@ if [[ "${1:-}" == "--onboarding" ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.onboarding-preview' "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Onboarding Preview' "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :DocklarkOnboardingPreview bool true' "$app/Contents/Info.plist"
+fi
+if [[ "${1:-}" == "--tools" ]]; then
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.tools-preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Tools Preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkToolsPreview bool true' "$app/Contents/Info.plist"
 fi
 if [[ "${1:-}" == "--live" ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.validation' "$app/Contents/Info.plist"

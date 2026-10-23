@@ -110,9 +110,9 @@ final class OnboardingTests: XCTestCase {
             savePalette: { palette, _ in saved.append(palette); return store.modify { $0.terminalPalettes.append(palette) } },
             applyAppearance: { _ in }, enterWorkspace: { entered += 1 })
         let ui = controller(model); model.move(to: .terminal); ui.createCustomPalette()
-        XCTAssertEqual(ui.paletteTable.selectedRow, 8)
+        XCTAssertEqual(ui.paletteTable.selectedRow, TerminalPalette.builtIns.count + 1)
         ui.window?.appearance = NSAppearance(named: .darkAqua)
-        XCTAssertEqual(ui.paletteTable.selectedRow, 8)
+        XCTAssertEqual(ui.paletteTable.selectedRow, TerminalPalette.builtIns.count + 1)
         let editor = try XCTUnwrap(ui.colorEditors.first)
         editor.hex.stringValue = "#123456"; editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editor.hex))
         XCTAssertEqual(model.draft.customPalette?.foreground, 0x123456)

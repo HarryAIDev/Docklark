@@ -46,7 +46,7 @@ public enum RemoteMetricsCommand {
     printf 'DOCKLARK_METRICS_END\n'
     """#
     public static var script: String {
-        "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nLC_ALL=C; export LC_ALL\ncase $(uname -s) in\nLinux)\n" + linuxScript + "\n;;\nDarwin)\n" + DarwinMetricsCommand.script + "\n;;\n*) exit 65;;\nesac"
+        "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nLC_ALL=C; export LC_ALL\ncase $(uname -s) in\nLinux)\n" + linuxScript + "\n" + ExtendedMetricsCommand.linux + "\n;;\nDarwin)\n" + DarwinMetricsCommand.script + "\n" + ExtendedMetricsCommand.darwin + "\n;;\n*) exit 65;;\nesac"
     }
     public static var remoteCommand: String {
         "sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
@@ -77,6 +77,9 @@ public struct RemoteMonitorTarget: Equatable, Sendable {
         self.generation = generation; self.socketPath = socketPath
         self.host = host; self.port = port; self.username = username
     }
+    public func arguments(command: String) -> [String] {
+        Array(arguments.dropLast()) + ["sh -c " + ShellArgument.quote(command)]
+    }
     public var arguments: [String] {
         // OpenSSH normally falls back to a new TCP connection when multiplexing fails.
         // A fixed failing proxy makes this request fail closed: never reauthenticate,
@@ -105,6 +108,12 @@ public struct RemoteMetricsSample: Equatable, Sendable {
     public let uptime: TimeInterval
     public var platform: RemoteMetricsPlatform = .linux
     public var sampledCPUPercent: Double? = nil
+    public var networkInterfaces: [NetworkInterfaceCounters] = []
+    public var defaultInterface: String? = nil
+    public var filesystems: [FilesystemUsage] = []
+    public var blockDevices: [BlockDeviceCounters] = []
+    public var perCoreTicks: [String: [UInt64]] = [:]
+    public var temperatureCelsius: Double? = nil
     public var memoryPercent: Double { 100 * Double(memoryUsedKiB) / Double(memoryTotalKiB) }
     public var swapPercent: Double? { swapTotalKiB == 0 ? nil : 100 * Double(swapUsedKiB) / Double(swapTotalKiB) }
 
@@ -176,9 +185,11 @@ public struct RemoteMetricsSample: Equatable, Sendable {
         }
         let uptime = try decimal(up[0])
         guard uptime <= 1_000_000_000_000 else { throw ResourceMonitorError.invalidSample }
-        return Self(hostname: hostname, bootTime: try integer("btime"), cpuTicks: cpu, cpuCount: Int(cores),
+        var sample = Self(hostname: hostname, bootTime: try integer("btime"), cpuTicks: cpu, cpuCount: Int(cores),
                     memoryTotalKiB: total, memoryUsedKiB: total - available, memoryIsEstimated: estimated,
                     swapTotalKiB: swap, swapUsedKiB: swap - swapFree, load: try loads.map(decimal), uptime: uptime)
+        sample.readExtensions(lines)
+        return sample
     }
     public func cpuPercent(since previous: Self?) -> Double? {
         if platform == .macOS { return sampledCPUPercent }
