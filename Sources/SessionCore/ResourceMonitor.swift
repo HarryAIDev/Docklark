@@ -48,8 +48,8 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public init() {}
 }
 
-/// A pane monitors only its currently selected, visible SSH connection. Generation
-/// guards reject replies after tab switches, disconnects, reconnects or interval edits.
+/// One connection's sampler, independent of its presentation. Generation guards
+/// reject replies after disconnects, reconnects, pauses or interval edits.
 @MainActor
 public final class ResourceMonitor {
     public typealias Completion = (Result<Data, ResourceMonitorError>) -> Void
@@ -59,6 +59,7 @@ public final class ResourceMonitor {
     public private(set) var presentation = ResourceMonitorPresentation()
     public private(set) var isCollecting = false
     private var target: RemoteMonitorTarget?
+    private var lastTarget: RemoteMonitorTarget?
     private var interval = ResourceMonitorPreferences.defaultInterval
     private var enabled = true
     private var idleReason = L10n.text("common.connect_to_monitor_linux_macos_resources")
@@ -82,14 +83,15 @@ public final class ResourceMonitor {
     public func configure(target: RemoteMonitorTarget?, interval: Int, enabled: Bool, idleReason: String) {
         let interval = ResourceMonitorPreferences.intervalRange.contains(interval) ? interval : ResourceMonitorPreferences.defaultInterval
         guard target != self.target || interval != self.interval || enabled != self.enabled || idleReason != self.idleReason else { return }
-        let replacingConnection = target != nil && target != self.target
+        let replacingConnection = target != nil && target != lastTarget
         invalidate()
         self.target = target; self.interval = interval; self.enabled = enabled; self.idleReason = idleReason
+        if let target { lastTarget = target }
         previous = nil; lastDiagnosticState = nil
         if replacingConnection { presentation = ResourceMonitorPresentation() }
         else {
             presentation.isStale = presentation.sample != nil; presentation.networkRates = [:]
-            presentation.history.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
+            appendGap(at: Date())
         }
         RuntimeLog.shared.record(.info, "monitor", "configured", fields: ["generation": target?.generation.uuidString ?? "none",
             "enabled": String(enabled), "interval": String(interval), "has_target": String(target != nil)])
@@ -106,7 +108,7 @@ public final class ResourceMonitor {
         }
     }
     public func stop() {
-        invalidate(); target = nil; previous = nil; lastDiagnosticState = nil
+        invalidate(); target = nil; lastTarget = nil; previous = nil; lastDiagnosticState = nil
         presentation = ResourceMonitorPresentation(); onChange?()
     }
     private func invalidate() {
@@ -114,6 +116,11 @@ public final class ResourceMonitor {
             "collecting": String(isCollecting), "epoch": epoch.uuidString])
         epoch = UUID(); timer?.cancel(); timer = nil
         let cancel = cancelRequest; cancelRequest = nil; isCollecting = false; cancel?()
+    }
+    private func appendGap(at date: Date) {
+        let point = MetricsHistoryPoint(date: date, cpu: nil, memory: nil, received: nil, sent: nil)
+        presentation.history.append(point)
+        for name in presentation.networkHistory.keys { presentation.networkHistory[name]?.append(point) }
     }
     public func refreshNow() {
         RuntimeLog.shared.debug("monitor", "refresh_requested", fields: ["generation": target?.generation.uuidString ?? "none",
@@ -123,14 +130,13 @@ public final class ResourceMonitor {
             return
         }
         guard canPoll() else {
-            RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "not_visible", "generation": target.generation.uuidString])
-            // A hidden/minimised pane retains no apparently-live values. Resume from
-            // a fresh baseline when it becomes visible; never stack pending requests.
+            RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "unavailable", "generation": target.generation.uuidString])
             if isCollecting {
                 epoch = UUID(); let cancel = cancelRequest; cancelRequest = nil; isCollecting = false; cancel?()
             }
-            previous = nil; presentation.isStale = presentation.sample != nil
-            presentation.message = L10n.text("common.window_hidden_monitoring_paused"); onChange?(); return
+            if previous != nil { appendGap(at: Date()) }
+            previous = nil; presentation.isStale = presentation.sample != nil; presentation.networkRates = [:]
+            presentation.message = L10n.text("resource_monitor.monitoring_paused"); onChange?(); return
         }
         guard !isCollecting else {
             RuntimeLog.shared.debug("monitor", "refresh_skipped", fields: ["reason": "request_in_flight", "generation": target.generation.uuidString])
@@ -148,14 +154,17 @@ public final class ResourceMonitor {
             }
             self.isCollecting = false; self.cancelRequest = nil
             guard self.canPoll() else {
-                trace.finish("not_visible")
+                trace.finish("unavailable")
+                if self.previous != nil { self.appendGap(at: Date()) }
                 self.previous = nil; self.presentation.isStale = self.presentation.sample != nil
-                self.presentation.message = L10n.text("common.window_hidden_monitoring_paused"); self.onChange?(); return
+                self.presentation.networkRates = [:]
+                self.presentation.message = L10n.text("resource_monitor.monitoring_paused"); self.onChange?(); return
             }
             do {
                 let bytes = try result.get()
                 trace.event("response", fields: ["sample_bytes": String(bytes.count)])
                 let sample = try RemoteMetricsSample.parse(bytes)
+                let collectedAt = Date()
                 if let previous = self.previous, previous.bootTime != sample.bootTime || previous.hostname != sample.hostname {
                     self.presentation.history.reset(); self.presentation.networkHistory = [:]
                 }
@@ -181,13 +190,13 @@ public final class ResourceMonitor {
                 for interface in sample.networkInterfaces {
                     let value = self.presentation.networkRates[interface.name]
                     var history = self.presentation.networkHistory[interface.name] ?? MetricsHistory()
-                    history.append(.init(date: Date(), cpu: nil, memory: nil, received: value?.received, sent: value?.sent))
+                    history.append(.init(date: collectedAt, cpu: nil, memory: nil, received: value?.received, sent: value?.sent))
                     self.presentation.networkHistory[interface.name] = history
                 }
                 let rate = sample.defaultInterface.flatMap { self.presentation.networkRates[$0] }
-                self.presentation.history.append(.init(date: Date(), cpu: self.presentation.cpuPercent, memory: sample.memoryPercent, received: rate?.received, sent: rate?.sent))
+                self.presentation.history.append(.init(date: collectedAt, cpu: self.presentation.cpuPercent, memory: sample.memoryPercent, received: rate?.received, sent: rate?.sent))
                 self.previous = sample; self.presentation.sample = sample
-                self.presentation.updatedAt = Date(); self.presentation.isStale = false; self.presentation.collectionError = nil
+                self.presentation.updatedAt = collectedAt; self.presentation.isStale = false; self.presentation.collectionError = nil
                 self.presentation.message = L10n.text("resource_monitor.monitoring_host", "\(sample.hostname)")
                 if self.lastDiagnosticState != "ready" {
                     RuntimeLog.shared.record(.info, "monitor", "sample_ready", fields: ["generation": target.generation.uuidString,
@@ -209,10 +218,7 @@ public final class ResourceMonitor {
                 self.presentation.collectionError = error.localizedDescription
                 self.presentation.message = error.localizedDescription
                 self.presentation.networkRates = [:]
-                for name in self.presentation.networkHistory.keys {
-                    self.presentation.networkHistory[name]?.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
-                }
-                self.presentation.history.append(.init(date: Date(), cpu: nil, memory: nil, received: nil, sent: nil))
+                self.appendGap(at: Date())
             }
             self.onChange?()
         }

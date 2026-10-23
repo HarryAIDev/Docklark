@@ -270,7 +270,10 @@ final class WorkspaceCommandController: NSObject {
             }
             button.hoverFeedback.enabled = true
             button.contextMenuProvider = { [weak self] in self?.makeCommandMenu(command.id) ?? NSMenu() }
-            button.toolTip = "\(CommandGroup.displayName(command.group)) · \(command.mode.title)\n" + L10n.text("workspace_command_controller.quick_command_focus_hint") + "\n" + L10n.text("shortcut_drag.command_hint")
+            button.tooltipFeedback.textProvider = { [weak self] in
+                guard let self, let current = self.workspace?.store.value.commands.first(where: { $0.id == command.id }) else { return nil }
+                return self.quickCommandTooltip(current)
+            }
             return button
         }
         quickBar.replace(buttons.isEmpty ? [label(L10n.text("workspace_command_controller.add_quick_commands_in_manage_commands"), small: true)] : buttons)
@@ -354,14 +357,28 @@ final class WorkspaceCommandController: NSObject {
     func useCommand(_ command: QuickCommand) {
         prepareQuickCommand(command)()
     }
+    private func quickCommandTarget() -> TerminalTarget? {
+        guard let workspace, let terminal = workspace.window?.firstResponder as? DocklarkTerminalView,
+              let session = workspace.sessions.first(where: { $0.terminal === terminal }),
+              let pane = workspace.layout.containing(session.id), pane.selected == session.id else { return nil }
+        return TerminalTarget(sessionID: session.id, generation: session.inputGeneration, paneID: pane.id)
+    }
+    func quickCommandTooltip(_ command: QuickCommand) -> String {
+        let target = quickCommandTarget()
+        let stages = target == nil || command.mode == .preview
+        let available = target.map { target in focusedSession(for: target).map { stages || $0.canAcceptInput } ?? false } ?? true
+        var action = !available ? L10n.text("quick_tooltip.unavailable")
+            : stages ? L10n.text("quick_tooltip.stage")
+            : L10n.text(command.mode == .execute ? "quick_tooltip.execute" : "quick_tooltip.send")
+        if available {
+            if command.dangerous && !stages { action = L10n.text("quick_tooltip.confirm", action) }
+            if command.templateEnabled == true { action = L10n.text("quick_tooltip.parameters", action) }
+        }
+        return L10n.text("quick_tooltip.content", command.name, CommandGroup.displayName(command.group), action, command.text)
+    }
     /// Capture at mouse-down, or immediately for accessibility/programmatic activation.
     func prepareQuickCommand(_ command: QuickCommand) -> () -> Void {
-        let target: TerminalTarget?
-        if let workspace, let terminal = workspace.window?.firstResponder as? DocklarkTerminalView,
-           let session = workspace.sessions.first(where: { $0.terminal === terminal }),
-           let pane = workspace.layout.containing(session.id), pane.selected == session.id {
-            target = TerminalTarget(sessionID: session.id, generation: session.inputGeneration, paneID: pane.id)
-        } else { target = nil }
+        let target = quickCommandTarget()
         return { [weak self] in self?.useQuickCommand(command, target: target) }
     }
     private func focusedSession(for target: TerminalTarget) -> SSHSession? {

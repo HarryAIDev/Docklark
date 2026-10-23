@@ -176,7 +176,6 @@ final class WorkspaceToolPanels: NSViewController {
     func closePanels() {
         hideFiles()
         inspectorWindow?.close()
-        if let inspector { SessionMonitoringService.shared.release(inspector.demandID) }
     }
     @objc private func layoutDividers() {
         guard !layingOutDividers else { return }

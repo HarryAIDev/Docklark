@@ -25,7 +25,7 @@ final class WorkbenchUpgradeUITests: XCTestCase {
         let pane = try XCTUnwrap(workspace.panes[workspace.layout.activePane])
         let shared = SessionMonitoringService.shared.monitor(for: session)
         XCTAssertTrue(pane.resourceMonitor === shared)
-        SessionMonitoringService.shared.setOverviewDemand(UUID(), sessions: [session], visible: true)
+        SessionMonitoringService.shared.register(session)
         XCTAssertTrue(SessionMonitoringService.shared.monitor(for: session) === shared)
         XCTAssertFalse(shared.isCollecting)
     }

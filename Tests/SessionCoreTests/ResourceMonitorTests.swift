@@ -67,13 +67,13 @@ final class ResourceMonitorTests: XCTestCase {
         monitor.refreshNow(); replies[2](.success(metricsFixture(uptime: "1240")))
         XCTAssertFalse(monitor.presentation.isStale); XCTAssertNil(monitor.presentation.cpuPercent)
     }
-    func testHiddenPaneDoesNotCollectOrPublishAnInflightResult() async throws {
-        var visible = false, replies: [ResourceMonitor.Completion] = []
+    func testUnavailableConnectionDoesNotCollectOrPublishAnInflightResult() async throws {
+        var available = false, replies: [ResourceMonitor.Completion] = []
         let monitor = ResourceMonitor(schedulesAutomatically: false) { _, done in replies.append(done); return {} }
-        monitor.canPoll = { visible }
+        monitor.canPoll = { available }
         monitor.configure(target: try target(), interval: 5, enabled: true, idleReason: "test")
         monitor.refreshNow(); XCTAssertTrue(replies.isEmpty)
-        visible = true; monitor.refreshNow(); visible = false; replies[0](.success(metricsFixture()))
+        available = true; monitor.refreshNow(); available = false; replies[0](.success(metricsFixture()))
         XCTAssertNil(monitor.presentation.sample)
     }
     func testAutomaticTimerRespectsInterval() async throws {
@@ -89,4 +89,42 @@ final class ResourceMonitorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(950)); XCTAssertEqual(calls, 2)
         monitor.stop()
     }
+    func testSampleTimestampsAndPauseGapsMatchAcrossCPUAndNetwork() async throws {
+        var replies: [ResourceMonitor.Completion] = []
+        let monitor = ResourceMonitor(schedulesAutomatically: false) { _, done in replies.append(done); return {} }
+        let target = try target()
+        func sample(_ uptime: Int) -> Data {
+            var data = metricsFixture(uptime: String(uptime))
+            data.append(Data("\nDOCKLARK_EXT_V1\nnet\teth0\t\(uptime * 100)\t1000\t\nroute\teth0\nDOCKLARK_EXT_END\n".utf8))
+            return data
+        }
+        monitor.configure(target: target, interval: 5, enabled: true, idleReason: "test")
+        for uptime in [100, 105] { monitor.refreshNow(); replies.last?(.success(sample(uptime))) }
+        XCTAssertEqual(monitor.presentation.updatedAt, monitor.presentation.history.points.last?.date)
+        XCTAssertEqual(monitor.presentation.updatedAt, monitor.presentation.networkHistory["eth0"]?.points.last?.date)
+        monitor.configure(target: target, interval: 5, enabled: false, idleReason: "test")
+        XCTAssertNil(monitor.presentation.networkHistory["eth0"]?.points.last?.received)
+        XCTAssertEqual(monitor.presentation.history.points.last?.date, monitor.presentation.networkHistory["eth0"]?.points.last?.date)
+        monitor.configure(target: target, interval: 5, enabled: true, idleReason: "test")
+        XCTAssertEqual(monitor.presentation.history.points.filter { $0.memory != nil }.count, 2)
+        monitor.refreshNow(); replies.last?(.success(sample(110)))
+        XCTAssertNil(monitor.presentation.cpuPercent); XCTAssertTrue(monitor.presentation.networkRates.isEmpty)
+        monitor.refreshNow(); replies.last?(.failure(.timeout))
+        XCTAssertEqual(monitor.presentation.history.points.last?.date, monitor.presentation.networkHistory["eth0"]?.points.last?.date)
+        XCTAssertNil(monitor.presentation.networkHistory["eth0"]?.points.last?.received)
+    }
+    func testTemporaryTargetLossKeepsHistoryButNewGenerationClearsIt() async throws {
+        var replies: [ResourceMonitor.Completion] = []
+        let monitor = ResourceMonitor(schedulesAutomatically: false) { _, done in replies.append(done); return {} }
+        let original = try target()
+        monitor.configure(target: original, interval: 5, enabled: true, idleReason: "test")
+        monitor.refreshNow(); replies[0](.success(metricsFixture()))
+        monitor.configure(target: nil, interval: 5, enabled: true, idleReason: "unavailable")
+        monitor.configure(target: original, interval: 5, enabled: true, idleReason: "test")
+        XCTAssertEqual(monitor.presentation.history.points.filter { $0.memory != nil }.count, 1)
+        monitor.configure(target: try target(), interval: 5, enabled: true, idleReason: "test")
+        XCTAssertTrue(monitor.presentation.history.points.isEmpty)
+        XCTAssertNil(monitor.presentation.sample)
+    }
+
 }

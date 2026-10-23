@@ -26,69 +26,7 @@ final class ToolDocumentView: NSView { override var isFlipped: Bool { true } }
 final class ToolDocumentStack: NSStackView { override var isFlipped: Bool { true } }
 
 @MainActor
-final class MetricTrendView: NSView {
-    var points: [MetricsHistoryPoint] = [] { didSet { needsDisplay = true } }
-    var minutes: Double = 5 { didSet { needsDisplay = true } }
-    var network = false
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        heightAnchor.constraint(equalToConstant: 112).isActive = true
-    }
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.controlBackgroundColor.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        let plot = bounds.insetBy(dx: 12, dy: 20)
-        let now = Date()
-        let start = now.addingTimeInterval(-minutes * 60)
-        let visible = points.filter { $0.date >= start }
-        let series =
-            network ? [visible.map(\.received), visible.map(\.sent)] : [visible.map(\.cpu), visible.map(\.memory)]
-        let upper = network ? max(1, series.flatMap { $0.compactMap { $0 } }.max() ?? 1) : 100
-        NSColor.separatorColor.setStroke()
-        for fraction in [0.0, 0.5, 1] {
-            let line = NSBezierPath()
-            line.move(to: NSPoint(x: plot.minX, y: plot.minY + fraction * plot.height))
-            line.line(to: NSPoint(x: plot.maxX, y: plot.minY + fraction * plot.height))
-            line.lineWidth = 0.5
-            line.stroke()
-        }
-        for (index, values) in series.enumerated() {
-            let path = NSBezierPath()
-            var last: Date?
-            for (point, value) in zip(visible, values) {
-                guard let value else {
-                    last = nil
-                    continue
-                }
-                let location = NSPoint(
-                    x: plot.minX + point.date.timeIntervalSince(start) / (minutes * 60) * plot.width,
-                    y: plot.minY + min(1, max(0, value / upper)) * plot.height)
-                if let last, point.date.timeIntervalSince(last) < 90 {
-                    path.line(to: location)
-                } else {
-                    path.move(to: location)
-                }
-                last = point.date
-            }
-            if index == 1 { path.setLineDash([4, 3], count: 2, phase: 0) }
-            (index == 0 ? NSColor.systemBlue : NSColor.systemOrange).setStroke()
-            path.lineWidth = 1.5
-            path.stroke()
-        }
-        let text = network ? "↓ RX  /  ↑ TX · " + MetricFormat.rate(upper) : "CPU / RAM · 0–100%"
-        (text as NSString).draw(
-            at: NSPoint(x: 12, y: 3),
-            withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor])
-        setAccessibilityLabel(text + toolText("，最近 ", ", last ") + String(Int(minutes)) + toolText(" 分钟", " minutes"))
-    }
-}
-
-@MainActor
 final class ResourceInspectorController: NSViewController {
-    let demandID = UUID()
     var sessionProvider: () -> SSHSession?
     private let host = NSTextField(wrappingLabelWithString: "")
     private let metrics = NSTextField(wrappingLabelWithString: "")
@@ -153,7 +91,7 @@ final class ResourceInspectorController: NSViewController {
             if let s = self?.sessionProvider() { SessionMonitoringService.shared.monitor(for: s).refreshNow() }
         }
         NotificationCenter.default.addObserver(
-            self, selector: #selector(update), name: SessionMonitoringService.changed, object: nil)
+            self, selector: #selector(monitorChanged(_:)), name: SessionMonitoringService.changed, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("Use init(sessionProvider:)") }
     override func viewDidAppear() {
@@ -162,15 +100,27 @@ final class ResourceInspectorController: NSViewController {
     }
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        SessionMonitoringService.shared.release(demandID)
+        cpuTrend.clearHover()
+        netTrend.clearHover()
+    }
+    @objc private func monitorChanged(_ note: Notification) {
+        guard view.window?.isVisible == true, view.window?.isMiniaturized == false,
+              !view.isHiddenOrHasHiddenAncestor, !NSApp.isHidden,
+              note.userInfo?["sessionID"] as? UUID == sessionProvider()?.id else { return }
+        update()
     }
     @objc func update() {
         let session = sessionProvider()
-        let visible =
-            view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor && view.window?.isMiniaturized == false
-        SessionMonitoringService.shared.setDemand(demandID, session: session, visible: visible)
+        cpuTrend.sourceID = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }
+        netTrend.sourceID = cpuTrend.sourceID
+        cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval)
+        netTrend.samplingInterval = cpuTrend.samplingInterval
         guard let session else {
             host.stringValue = toolText("请选择已连接的 SSH 会话", "Select an existing SSH session")
+            cpuTrend.points = []; netTrend.points = []; netTrend.interfaceName = nil
+            metrics.stringValue = "—"; disks.stringValue = "—"; networkInfo.stringValue = "—"
+            interface.removeAllItems(); interface.isEnabled = false
+            settings.update(ResourceMonitorPresentation(), endpoint: nil)
             return
         }
         let p = SessionMonitoringService.shared.presentation(for: session)
@@ -189,6 +139,8 @@ final class ResourceInspectorController: NSViewController {
             networkInfo.stringValue = "—"
             cpuTrend.points = []
             netTrend.points = []
+            netTrend.interfaceName = nil
+            interface.removeAllItems(); interface.isEnabled = false
             return
         }
         let saved = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.endpointLabel)
@@ -212,6 +164,7 @@ final class ResourceInspectorController: NSViewController {
         } else if net == nil {
             networkInfo.stringValue = toolText("请选择监控网卡", "Choose the interface to monitor")
         }
+        netTrend.interfaceName = chosen
         netTrend.points = chosen.flatMap { p.networkHistory[$0]?.points } ?? []
         let breakdown =
             p.cpuBreakdown.map {

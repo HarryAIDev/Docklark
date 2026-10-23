@@ -11,6 +11,14 @@ protocol HoverTooltipTarget: AnyObject {
 final class HoverTooltipFeedback: NSResponder {
     private weak var view: NSView?
     private var tracking: NSTrackingArea?
+    var textProvider: (() -> String?)? { didSet { invalidate(); updateTracking() } }
+    var anchorProvider: (() -> NSRect?)?
+    var onDismiss: (() -> Void)?
+    var delay = HoverTooltipController.delay
+    var resolvedText: String? {
+        if let textProvider { return textProvider() }
+        return text
+    }
     var text: String? {
         didSet {
             guard text != oldValue else { return }
@@ -24,7 +32,7 @@ final class HoverTooltipFeedback: NSResponder {
         guard let view else { return }
         if let tracking { view.removeTrackingArea(tracking) }
         tracking = nil
-        guard text?.isEmpty == false else { return }
+        guard textProvider != nil || text?.isEmpty == false else { return }
         let area = NSTrackingArea(rect: .zero,
             options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
         view.addTrackingArea(area); tracking = area
@@ -107,15 +115,21 @@ final class HoverTooltipController: NSObject {
     }
     func updatePointer(in window: NSWindow?) {
         guard let window, canPresent(window), let target = target(in: window) else { dismiss(); return }
-        guard owner !== target else { return }
+        if owner === target {
+            if isVisible, let text = (target as? HoverTooltipTarget)?.tooltipFeedback.resolvedText {
+                present(text, for: target, in: window)
+            }
+            return
+        }
         dismiss(); owner = target; requestedAt = ProcessInfo.processInfo.systemUptime
         let token = generation
         pending = Task { @MainActor [weak self, weak target] in
-            try? await Task.sleep(for: .seconds(Self.delay))
+            let delay = (target as? HoverTooltipTarget)?.tooltipFeedback.delay ?? Self.delay
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, let target, self.generation == token else { return }
             self.pending = nil
             guard let window = target.window, self.canPresent(window), self.target(in: window) === target,
-                  let text = (target as? HoverTooltipTarget)?.tooltipFeedback.text, !text.isEmpty else {
+                  let text = (target as? HoverTooltipTarget)?.tooltipFeedback.resolvedText, !text.isEmpty else {
                 self.dismiss(); return
             }
             self.present(text, for: target, in: window)
@@ -125,8 +139,9 @@ final class HoverTooltipController: NSObject {
         let location = pointerLocation(window)
         var hit = workspaceHoverHit(in: window, at: location)
         while let view = hit {
-            if let target = view as? HoverTooltipTarget, target.tooltipFeedback.text?.isEmpty == false,
-               !view.isHiddenOrHasHiddenAncestor, view.visibleRect.contains(view.convert(location, from: nil)) {
+            if let target = view as? HoverTooltipTarget,
+               !view.isHiddenOrHasHiddenAncestor, view.visibleRect.contains(view.convert(location, from: nil)),
+               target.tooltipFeedback.resolvedText?.isEmpty == false {
                 return view
             }
             hit = view.superview
@@ -138,8 +153,10 @@ final class HoverTooltipController: NSObject {
             guard let owner, owner === subtree || owner.isDescendant(of: subtree) else { return }
         }
         guard owner != nil || pending != nil || displayedText != nil else { return }
+        let onDismiss = (owner as? HoverTooltipTarget)?.tooltipFeedback.onDismiss
         generation += 1; pending?.cancel(); pending = nil; owner = nil
         displayedText = nil; presentationDelay = nil; panel?.orderOut(nil)
+        onDismiss?()
     }
     @objc private func applicationInactive(_ note: Notification) { dismiss() }
     @objc private func windowChanged(_ note: Notification) {
@@ -149,7 +166,8 @@ final class HoverTooltipController: NSObject {
         if let view = note.object as? NSView { dismiss(in: view) }
     }
     private func present(_ text: String, for view: NSView, in window: NSWindow) {
-        let anchor = window.convertToScreen(view.convert(view.visibleRect, to: nil))
+        let localAnchor = (view as? HoverTooltipTarget)?.tooltipFeedback.anchorProvider?() ?? view.visibleRect
+        let anchor = window.convertToScreen(view.convert(localAnchor, to: nil))
         let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) } ?? window.screen
         guard let visible = screen?.visibleFrame else { dismiss(); return }
         let panel = self.panel ?? HoverTooltipPanel()
@@ -185,12 +203,24 @@ private final class HoverTooltipPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     func setText(_ text: String, maximumSize: NSSize) -> NSSize {
-        textField.stringValue = text
         let cell = textField.cell!
+        textField.stringValue = text
         var textBounds = NSRect(x: 0, y: 0, width: max(1, maximumSize.width - 16), height: CGFloat.greatestFiniteMagnitude)
         let width = min(maximumSize.width, ceil(cell.cellSize(forBounds: textBounds).width) + 16)
         // Measure the actual cell again at its final width so its padding and wrapping fit vertically.
         textBounds.size.width = max(1, width - 16)
+        if cell.cellSize(forBounds: textBounds).height + 10 > maximumSize.height {
+            // Bound long commands by the actual available screen space, with an explicit ellipsis.
+            let characters = Array(text)
+            var lower = 0, upper = characters.count
+            while lower < upper {
+                let middle = (lower + upper + 1) / 2
+                textField.stringValue = String(characters.prefix(middle)) + "…"
+                if cell.cellSize(forBounds: textBounds).height + 10 <= maximumSize.height { lower = middle }
+                else { upper = middle - 1 }
+            }
+            textField.stringValue = String(characters.prefix(lower)) + "…"
+        }
         let height = min(maximumSize.height, ceil(cell.cellSize(forBounds: textBounds).height) + 10)
         let size = NSSize(width: width, height: height)
         textField.frame = NSRect(x: 8, y: 5, width: size.width - 16, height: size.height - 10)

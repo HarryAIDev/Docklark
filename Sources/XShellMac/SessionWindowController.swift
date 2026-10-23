@@ -139,6 +139,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         refreshAll(); select(next.id); next.start()
     }
     private func bind(_ session: SSHSession) {
+        SessionMonitoringService.shared.register(session)
         session.ownerWindow = window
         let currentProfile = store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
         session.terminal.configureColors(id: currentProfile.terminalPaletteID, legacy: currentProfile.terminalColorScheme)
@@ -210,7 +211,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     func rebuildLayout() {
         let ids = Set(layout.panes.map(\.id))
-        for (id, pane) in panes where !ids.contains(id) { SessionMonitoringService.shared.release(pane.id) }
         panes = panes.filter { ids.contains($0.key) }
         for state in layout.panes where panes[state.id] == nil { panes[state.id] = SessionPaneController(id: state.id, workspace: self) }
         // Native split controllers own their layout constraints and divider tracking.
@@ -460,7 +460,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         toolPanels?.closePanels()
-        for pane in panes.values { SessionMonitoringService.shared.release(pane.id) }
         (window?.contentView as? WorkspaceBackgroundView)?.stopBackdropBlur()
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }

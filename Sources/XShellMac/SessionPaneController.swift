@@ -36,7 +36,6 @@ final class SessionPaneController: NSViewController {
     private var terminalMinimumHeight: NSLayoutConstraint!
     private let emptyMonitor = ResourceMonitor()
     var resourceMonitor: ResourceMonitor { selected.map { SessionMonitoringService.shared.monitor(for: $0) } ?? emptyMonitor }
-    private var systemSleeping = false
     var state: WorkspacePane? { workspace?.layout.pane(id) }
     var selected: SSHSession? { state?.selected.flatMap { workspace?.session($0) } }
     // Compatibility accessors, not per-pane views: every pane returns the SAME window composer.
@@ -49,15 +48,13 @@ final class SessionPaneController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         let root = SessionPaneView(frame: NSRect(x: 0, y: 0, width: 420, height: 340)); root.controller = self; view = root
         buildInterface()
-        NotificationCenter.default.addObserver(self, selector: #selector(sharedMonitorChanged), name: SessionMonitoringService.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sharedMonitorChanged(_:)), name: SessionMonitoringService.changed, object: nil)
         monitorBar.onPreferencesChanged = { [weak self] in self?.refreshMonitoring() }
         monitorBar.onRefresh = { [weak self] in self?.resourceMonitor.refreshNow() }
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
                      NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(monitorVisibilityChanged), name: name, object: nil)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(monitorWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(monitorDidWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("Use init(id:workspace:)") }
     private func buildInterface() {
@@ -247,27 +244,20 @@ final class SessionPaneController: NSViewController {
         refreshTraffic(); refreshActivityIndicators()
     }
     override func viewDidAppear() { super.viewDidAppear(); refreshMonitoring(); workspace?.markVisibleSessionsRead() }
-    override func viewWillDisappear() { SessionMonitoringService.shared.release(id); super.viewWillDisappear() }
-    @objc private func sharedMonitorChanged() {
-        if let selected { monitorBar.update(SessionMonitoringService.shared.presentation(for: selected), endpoint: selected.endpointLabel) }
+    @objc private func sharedMonitorChanged(_ note: Notification) {
+        guard monitoringVisible, let selected,
+              note.userInfo?["sessionID"] as? UUID == selected.id else { return }
+        monitorBar.update(SessionMonitoringService.shared.presentation(for: selected), endpoint: selected.endpointLabel)
     }
     private var monitoringVisible: Bool {
-        !systemSleeping && view.window?.isVisible == true && view.window?.isMiniaturized == false &&
+        view.window?.isVisible == true && view.window?.isMiniaturized == false &&
             !view.isHiddenOrHasHiddenAncestor && !monitorHost.isHidden && !NSApp.isHidden
     }
     @objc private func monitorVisibilityChanged() { refreshMonitoring() }
-    @objc private func monitorWillSleep() { systemSleeping = true; refreshMonitoring() }
-    @objc private func monitorDidWake() { systemSleeping = false; refreshMonitoring() }
     func refreshMonitoring() {
-        let session = selected
-        let reason: String
-        if systemSleeping { reason = L10n.text("session_pane_controller.system_sleeping_monitoring_paused") }
-        else if !monitoringVisible { reason = L10n.text("common.window_hidden_monitoring_paused") }
-        else if session?.isTransferring == true { reason = L10n.text("session_pane_controller.file_transfer_active_monitoring_paused") }
-        else { reason = session?.auxiliaryUnavailableReason ?? L10n.text("common.connect_to_monitor_linux_macos_resources") }
-        SessionMonitoringService.shared.setDemand(id, session: session, visible: monitoringVisible && !systemSleeping)
-        if let session { monitorBar.update(SessionMonitoringService.shared.presentation(for: session), endpoint: session.endpointLabel) }
-        else { var value = ResourceMonitorPresentation(); value.message = reason; monitorBar.update(value, endpoint: nil) }
-
+        guard monitoringVisible else { return }
+        if let session = selected {
+            monitorBar.update(SessionMonitoringService.shared.presentation(for: session), endpoint: session.endpointLabel)
+        } else { monitorBar.update(ResourceMonitorPresentation(), endpoint: nil) }
     }
 }

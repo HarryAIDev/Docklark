@@ -175,7 +175,7 @@ class WorkspaceHoverButton: NSButton, WorkspaceHoverTarget, HoverTooltipTarget {
     lazy var hoverFeedback = ButtonHoverFeedback(self)
     lazy var tooltipFeedback = HoverTooltipFeedback(self)
     override var toolTip: String? {
-        get { tooltipFeedback.text }
+        get { tooltipFeedback.resolvedText }
         set { super.toolTip = nil; tooltipFeedback.text = newValue }
     }
     override func accessibilityHelp() -> String? { super.accessibilityHelp() ?? toolTip }

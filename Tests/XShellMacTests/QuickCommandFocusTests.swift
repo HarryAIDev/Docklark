@@ -63,6 +63,34 @@ final class QuickCommandFocusTests: XCTestCase {
         try Data(contentsOf: fixture.directory.appendingPathComponent(name))
     }
 
+    func testTooltipReportsActualActionAndOnlyFourFieldsWithoutSending() async throws {
+        let f = try fixture(), workspace = try workspace([f]), controller = workspace.commandController
+        try await f.local()
+        for mode in CommandMode.allCases {
+            let command = QuickCommand(name: "简洁提示-" + mode.rawValue, group: "测试分类", text: "echo hello", mode: mode)
+            let button = try button(command, in: workspace)
+            workspace.focusSelected()
+            let terminalAction = L10n.text(mode == .preview ? "quick_tooltip.stage" : mode == .execute ? "quick_tooltip.execute" : "quick_tooltip.send")
+            XCTAssertEqual(button.toolTip, L10n.text("quick_tooltip.content", command.name, command.group, terminalAction, command.text))
+            workspace.focusComposer()
+            XCTAssertEqual(button.toolTip, L10n.text("quick_tooltip.content", command.name, command.group, L10n.text("quick_tooltip.stage"), command.text))
+            XCTAssertEqual(controller.composer.string, "")
+            XCTAssertTrue(workspace.window?.firstResponder === controller.composer)
+        }
+        var template = QuickCommand(name: "模板", group: "测试分类", text: "echo {{path}}\necho done", mode: .execute, dangerous: true)
+        template.templateEnabled = true
+        workspace.focusSelected()
+        let text = controller.quickCommandTooltip(template)
+        XCTAssertTrue(text.contains(L10n.text("quick_tooltip.parameters", L10n.text("quick_tooltip.confirm", L10n.text("quick_tooltip.execute")))))
+        XCTAssertTrue(text.hasSuffix(template.text))
+        XCTAssertFalse(text.contains(L10n.text("workspace_command_controller.quick_command_focus_hint")))
+        let saved = try button(QuickCommand(name: "可更新", text: "echo before"), in: workspace)
+        let provider = try XCTUnwrap(saved.tooltipFeedback.textProvider)
+        var changed = try XCTUnwrap(workspace.store.value.commands.first { $0.name == "可更新" })
+        changed.text = "echo after"; XCTAssertTrue(workspace.store.upsert(changed))
+        XCTAssertTrue(provider()?.hasSuffix("echo after") == true)
+    }
+
     func testTerminalSendModesWriteExactBytesAndKeepFocus() async throws {
         let f = try fixture(), workspace = try workspace([f])
         try await f.local()
@@ -291,6 +319,7 @@ final class QuickCommandFocusTests: XCTestCase {
         f.type("stty raw -echo; printf '\(header)'; sleep 10\r")
         try await f.wait { f.session.isTransferring }
         workspace.focusSelected()
+        XCTAssertTrue(controller.quickCommandTooltip(QuickCommand(name: "busy", text: "echo busy", mode: .execute)).contains(L10n.text("quick_tooltip.unavailable")))
         var rejected = 0; controller.reportMessage = { _, _ in rejected += 1 }
         try click(QuickCommand(name: "busy", text: "must-not-enter-transfer", mode: .execute), in: workspace)
         XCTAssertEqual(rejected, 1); XCTAssertTrue(f.session.isTransferring)

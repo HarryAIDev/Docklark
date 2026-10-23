@@ -44,6 +44,31 @@ final class HoverTooltipTests: XCTestCase {
         try capture.run(); capture.waitUntilExit(); XCTAssertEqual(capture.terminationStatus, 0)
     }
 
+    func testDynamicContentIsResolvedAfterDelayAndUpdatedWithoutRestartingHover() async throws {
+        let (window, button, _, _) = try await fixture()
+        var value = "before"
+        button.tooltipFeedback.textProvider = { value }
+        hover(button)
+        value = "after focus change"
+        try await waitForTooltip()
+        XCTAssertEqual(tooltip.displayedText, value)
+        let responder = window.firstResponder
+        value = "current action"
+        tooltip.updatePointer(in: window)
+        XCTAssertEqual(tooltip.displayedText, value)
+        XCTAssertTrue(window.firstResponder === responder)
+    }
+    func testOversizedTooltipHasVisibleEllipsisAndFitsScreen() async throws {
+        let (_, button, _, _) = try await fixture()
+        button.toolTip = String(repeating: "echo multiline command\n", count: 1000)
+        hover(button); try await waitForTooltip()
+        let panel = try XCTUnwrap(tooltip.tooltipWindow)
+        let field = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertTrue(field.stringValue.hasSuffix("…"))
+        XCTAssertLessThan(field.stringValue.count, button.toolTip!.count)
+        XCTAssertLessThanOrEqual(panel.frame.height, try XCTUnwrap(panel.screen).visibleFrame.height)
+    }
+
     func testTooltipWaits300MillisecondsAndPreservesInputFocusInBothThemes() async throws {
         let (window, button, _, _) = try await fixture()
         let responder = window.firstResponder, keyWindow = NSApp.keyWindow

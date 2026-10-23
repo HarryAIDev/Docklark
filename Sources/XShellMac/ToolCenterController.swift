@@ -102,7 +102,6 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     var onOpenConnection: ((ConnectionProfile) -> Void)?
     weak var preferredWorkspace: SessionWindowController?
     private(set) var page: ToolCenterPage = .overview
-    private let demandID = UUID()
     private let search = NSSearchField()
     private let sessionPicker = ToolPopUpButton()
     private let table = ToolTableView()
@@ -270,7 +269,6 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             button.isCurrentPage = item == page
         }
         host.subviews.forEach { $0.removeFromSuperview() }
-        SessionMonitoringService.shared.release(demandID)
         window?.title = page.title + " · Docklark"
         if page == .connections || page == .commands {
             let controller: CatalogManagerController
@@ -445,11 +443,10 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         tick()
     }
     @objc private func catalogChanged() { if page == .forwarding { reloadLocal() } }
-    @objc private func monitorChanged() { if page == .overview { reloadLocal() } }
+    @objc private func monitorChanged() { if page == .overview && isVisible { reloadLocal() } }
     private var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden }
     private func tick() {
         guard isVisible else {
-            SessionMonitoringService.shared.release(demandID)
             cancelRemote?()
             cancelRemote = nil
             return
@@ -471,7 +468,6 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             filterRows()
         }
         if page == .overview {
-            SessionMonitoringService.shared.setOverviewDemand(demandID, sessions: allSessions.map(\.1), visible: true)
             reloadLocal()
         } else if page == .sessions || page == .transfers || page == .forwarding {
             reloadLocal()
@@ -999,7 +995,6 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         cancelRemote?()
         cancelRemote = nil
         jobEpoch = UUID()
-        SessionMonitoringService.shared.release(demandID)
     }
 }
 

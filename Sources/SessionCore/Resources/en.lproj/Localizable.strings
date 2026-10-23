@@ -1210,3 +1210,17 @@
 "shortcut_drag.stage" = "Stage in composer for this session";
 "shortcut_drag.unavailable" = "This terminal cannot accept commands now";
 "shortcut_drag.changed" = "The items have changed. Please drag again.";
+
+// Resource trends and concise quick-command tooltips
+"quick_tooltip.unavailable" = "Temporarily unavailable";
+"quick_tooltip.stage" = "Load into input";
+"quick_tooltip.execute" = "Send and execute";
+"quick_tooltip.send" = "Send without Enter";
+"quick_tooltip.confirm" = "Confirm, then %@";
+"quick_tooltip.parameters" = "Enter parameters, then %@";
+"quick_tooltip.content" = "Name: %@\nCategory: %@\nAction: %@\nCommand: %@";
+"metric_trend.no_samples" = "No samples";
+"metric_trend.cpu_memory" = "CPU / Memory";
+"metric_trend.memory" = "Memory";
+"metric_trend.receive" = "Receive RX";
+"metric_trend.send" = "Send TX";

@@ -8,6 +8,7 @@ import OSLog
 /// A stable tab owns its local/remote PTYs, terminal and FIFO writer. Never route by focus.
 @MainActor
 final class SSHSession: NSObject, TerminalViewDelegate {
+    static let lifecycleChanged = Notification.Name("Docklark.SSHSessionLifecycleChanged")
     let id = UUID()
     let tabAppearance = WorkspaceTabAppearance()
     private(set) var profile: ConnectionProfile
@@ -264,6 +265,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             observeShellEvents()
         }
         state = next; disconnecting = next == .switching || next == .closing
+        NotificationCenter.default.post(name: Self.lifecycleChanged, object: self)
         updateStatus(text)
     }
     private func clearWriter() {
