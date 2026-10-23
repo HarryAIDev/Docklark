@@ -185,6 +185,36 @@ final class CommandEditingWorkflowTests: XCTestCase {
         try await f.wait { browser.verifiedDirectory == last }
         f.session.close(); browser.refreshDirectoryFollow(); XCTAssertEqual(browser.followStatus, .unavailable)
     }
+    func testDirectoryFollowTimerWaitsForHostConfirmationAndRechecksHostAfterDialog() async throws {
+        let (f, _) = try await fixture()
+        let browser = try XCTUnwrap(SFTPBrowserCoordinator.shared.browser(for: f.session))
+        defer { browser.approveDirectoryFollow = nil; browser.window?.close() }
+        let path = try canonical(f.directory)
+        var components = URLComponents(); components.scheme = "file"; components.host = "fixture-host"; components.path = path
+        var terminal = try XCTUnwrap(components.url)
+        browser.terminalDirectoryProvider = { terminal }
+        browser.present(); try await f.wait { browser.verifiedDirectory != nil }
+        browser.approveDirectoryFollow = { _, _ in
+            // A real NSAlert keeps the browser's half-second timer running.
+            browser.refreshDirectoryFollow()
+            XCTAssertEqual(browser.followStatus, .disabled)
+            return true
+        }
+        browser.setDirectoryFollowEnabled(true)
+        try await f.wait { browser.followStatus == .enabled && browser.verifiedDirectory?.utf8 == path }
+        browser.setDirectoryFollowEnabled(false)
+        browser.approveDirectoryFollow = { _, _ in
+            components.host = "nested-host"; terminal = components.url!
+            browser.refreshDirectoryFollow()
+            return true
+        }
+        browser.setDirectoryFollowEnabled(true)
+        XCTAssertEqual(browser.followStatus, .disabled)
+        XCTAssertEqual(browser.verifiedDirectory?.utf8, path)
+        browser.approveDirectoryFollow = { _, _ in browser.refreshDirectoryFollow(); return false }
+        browser.setDirectoryFollowEnabled(true)
+        XCTAssertEqual(browser.followStatus, .disabled)
+    }
     func testEditorFindLinesDirtyDiffCancelAtomicSaveConflictAndSaveAs() async throws {
         let (f, _) = try await fixture()
         let file = f.directory.appendingPathComponent("editor.txt")

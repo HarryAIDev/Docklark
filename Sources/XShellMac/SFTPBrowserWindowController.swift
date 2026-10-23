@@ -1012,8 +1012,10 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard followPath.state == .on else {
             cancelPendingFollow(); confirmedOSCHost = nil; return
         }
+        // Confirmation runs a nested event loop. Do not let the refresh timer follow
+        // an endpoint before its OSC host has been confirmed.
+        followPath.state = .off; cancelPendingFollow(); confirmedOSCHost = nil
         guard isAvailable, let url = terminalDirectoryProvider?(), let hostname = url.host, !hostname.isEmpty else {
-            followPath.state = .off
             if isAvailable {
                 message(toolText("尚未收到终端目录", "Terminal directory unavailable"),
                         toolText("请先回到 SSH 入口主机的 Bash 或 Zsh 提示符，再从目录跟随菜单启用 Shell 集成；收到目录后重新开启跟随。集成仅作用于当前会话。", "Return to the SSH entry host's Bash or Zsh prompt and enable shell integration from the follow menu. Enable following again once a directory arrives. Integration is session-only."))
@@ -1022,8 +1024,9 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
         let accepted = approveDirectoryFollow?(entryLabel, url) ?? confirm(toolText("跟随终端目录？", "Follow terminal directory?"),
             entryLabel + "\nOSC host: " + hostname + "\n" + url.path + "\n" + toolText("请确认终端仍在同一主机；嵌套 SSH 的目录不能用于入口主机的 SFTP。", "Confirm that the terminal is on the same host. Nested SSH paths cannot be used for this entry host's SFTP."), accept: toolText("确认同一主机", "Confirm same host"))
-        guard accepted, isAvailable, terminalDirectoryProvider?()?.host == hostname else { followPath.state = .off; return }
-        confirmedOSCHost = hostname; followedPath = nil; refreshDirectoryFollow()
+        guard accepted, isAvailable, terminalDirectoryProvider?()?.host == hostname else { return }
+        confirmedOSCHost = hostname; followedPath = nil; followPath.state = .on
+        refreshDirectoryFollow()
     }
     func retryDirectoryFollow() {
         guard followPath.state == .on else { return }
