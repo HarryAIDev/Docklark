@@ -213,7 +213,7 @@ public final class SFTPClient {
     public func remove(_ path: SFTPRemotePath, isDirectory: Bool) throws {
         _ = try request(isDirectory ? 15 : 13, SFTPWire.path(path), expecting: 101)
     }
-    public func readSmallFile(_ path: SFTPRemotePath, maximumBytes: Int = 2 * 1024 * 1024) throws -> SFTPTextSnapshot {
+    public func readSmallFile(_ path: SFTPRemotePath, maximumBytes: Int = SFTPTextSnapshot.maximumBytes) throws -> SFTPTextSnapshot {
         let before = try attributes(path)
         guard before.kind == .file, let size = before.size, size <= maximumBytes else { throw SFTPError.limit }
         let handle = try openRead(path); defer { try? closeHandle(handle) }
@@ -226,7 +226,7 @@ public final class SFTPClient {
         return SFTPTextSnapshot(path: path, attributes: before, data: data, atomicSave: supportsAtomicRename)
     }
     public func saveSmallFile(_ snapshot: SFTPTextSnapshot, data: Data, saveAs: SFTPRemotePath? = nil) throws -> SFTPTextSnapshot {
-        guard data.count <= 2 * 1024 * 1024 else { throw SFTPError.limit }
+        guard data.count <= SFTPTextSnapshot.maximumBytes else { throw SFTPError.limit }
         let target = saveAs ?? snapshot.path
         if saveAs == nil {
             guard supportsAtomicRename else { throw ConfigurationError("服务端不支持原子替换，请另存 / Atomic replacement unavailable; use Save As") }

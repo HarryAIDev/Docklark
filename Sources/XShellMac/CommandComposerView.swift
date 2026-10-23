@@ -6,6 +6,10 @@ final class CommandComposerView: NSTextView {
     override var undoManager: UndoManager? { draftUndoManager }
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Bool)?
+    var onHistory: (() -> Void)?
+    var onCompletion: (() -> Void)?
+    var onDraftEdited: (() -> Void)?
+    override func didChangeText() { super.didChangeText(); onDraftEdited?() }
     func resetUndoHistory() {
         breakUndoCoalescing()
         draftUndoManager.removeAllActions()
@@ -36,6 +40,11 @@ final class CommandComposerView: NSTextView {
     /// Whitespace is still a draft. Never intercept editing or IME composition.
     var canForwardInterrupt: Bool { string.isEmpty && !hasMarkedText() }
     override func keyDown(with event: NSEvent) {
+        if !hasMarkedText() {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if event.keyCode == 15, flags == .control, let onHistory { onHistory(); return }
+            if event.keyCode == 48, flags.isEmpty, let onCompletion { onCompletion(); return }
+        }
         if event.keyCode == 53, !hasMarkedText(), onCancel?() == true { return }
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn, !hasMarkedText(),

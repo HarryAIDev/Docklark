@@ -188,6 +188,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             return .terminateCancel
         }
         RuntimeLog.shared.record(.info, "app", "quit_requested")
+        if !quitPending, !SFTPTextEditorController.confirmApplicationTermination() {
+            ApplicationRelaunch.shared.cancel(); return .terminateCancel
+        }
         guard controllers.contains(where: { $0.hasRunningSession }) else {
             guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }
             controllers.forEach { $0.stopSession() }; return .terminateNow

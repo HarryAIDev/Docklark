@@ -2,8 +2,8 @@
 # Build an isolated Debug app for native pointer/keyboard acceptance.
 # --live permits real connections using a separate validation catalog and app identity.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--glass" && "$1" != "--live" && "$1" != "--tools" && "$1" != "--operations" ) ]]; then
-    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--glass|--live|--tools|--operations]\n' "$0" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$1" != "--sftp" && "$1" != "--activity" && "$1" != "--glass" && "$1" != "--live" && "$1" != "--tools" && "$1" != "--operations" && "$1" != "--commands" ) ]]; then
+    printf 'Usage: %s [--home|--onboarding|--sftp|--activity|--glass|--live|--tools|--operations|--commands]\n' "$0" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -14,6 +14,7 @@ app="$root/build/preview.noindex/Docklark Preview.app"
 if [[ "${1:-}" == "--live" ]]; then app="$root/build/preview.noindex/Docklark.app"; fi
 if [[ "${1:-}" == "--onboarding" ]]; then app="$root/build/preview.noindex/Docklark Onboarding Preview.app"; fi
 if [[ "${1:-}" == "--activity" ]]; then app="$root/build/preview.noindex/Docklark Activity Preview.app"; fi
+if [[ "${1:-}" == "--commands" ]]; then app="$root/build/preview.noindex/Docklark Command Preview.app"; fi
 if [[ "${1:-}" == "--operations" ]]; then app="$root/build/preview.noindex/Docklark Operations Preview.app"; fi
 if [[ "${1:-}" == "--tools" ]]; then app="$root/build/preview.noindex/Docklark Tools Preview.app"; fi
 if [[ "${1:-}" == "--glass" ]]; then app="$root/build/preview.noindex/Docklark Glass Preview.app"; fi
@@ -69,6 +70,11 @@ if [[ "${1:-}" == "--operations" ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.operations-preview' "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Operations Preview' "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :DocklarkOperationsPreview bool true' "$app/Contents/Info.plist"
+fi
+if [[ "${1:-}" == "--commands" ]]; then
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.command-preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleName Docklark Command Preview' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :DocklarkCommandEditorPreview bool true' "$app/Contents/Info.plist"
 fi
 if [[ "${1:-}" == "--live" ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.harry.docklark.validation' "$app/Contents/Info.plist"

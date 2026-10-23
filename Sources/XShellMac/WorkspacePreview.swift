@@ -41,6 +41,7 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     private var transfers: [TransferWindowController] = []
     private let sftpSession = OfflineSFTPSession()
     private var sftpBrowser: SFTPBrowserWindowController?
+    private var textEditor: SFTPTextEditorController?
     private var managers: [CatalogManagerController] = []
     private weak var activityTarget: SSHSession?
     private var activityTimer: Timer?
@@ -74,6 +75,10 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkGlassPreview") as? Bool == true {
             let entry = appMenu.addItem(withTitle: "Export Blur Comparison…", action: #selector(exportGlassEvidence), keyEquivalent: "4")
             entry.target = self
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkCommandEditorPreview") as? Bool == true {
+            let item = appMenu.addItem(withTitle: toolText("预览远端文本编辑器", "Preview remote text editor"), action: #selector(previewTextEditor), keyEquivalent: "4")
+            item.target = self
         }
         appMenu.addItem(withTitle: L10n.text("workspace_preview.quit_offline_preview"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = menu; appearance.apply(.dark)
@@ -118,6 +123,15 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             window.selected?.terminal.canReconnect = { false }
             window.selected?.terminal.onReconnect = nil
             window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE UI TEST\r\n\r\n[\(index + 1)] \(name)\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkCommandEditorPreview") as? Bool == true {
+            let history = window.commandController.history, target = window.selected?.endpointLabel ?? "offline"
+            history.record("systemctl status nginx", targets: [target], dangerous: false, allowed: true)
+            history.record("journalctl -u nginx --since today", targets: [target], dangerous: false, allowed: true)
+            history.record("df -h", targets: [target], dangerous: false, allowed: true)
+            store.upsert(QuickCommand(name: "服务状态", text: "systemctl status nginx", mode: .preview))
+            window.commandController.composer.replaceDraft(with: "sys"); window.focusComposer()
+            NSApp.activate(ignoringOtherApps: true); return
         }
         if Bundle.main.object(forInfoDictionaryKey: "DocklarkOperationsPreview") as? Bool == true {
             installToolMetrics(window)
@@ -181,6 +195,16 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc private func newHome() { controllers.last?.addHomeTab() }
+    @objc private func previewTextEditor() {
+        guard let endpoint = try? SFTPEndpoint(generation: UUID(), socketPath: SSHControlPath.sessionDirectoryPath() + "/master", host: "preview.invalid", port: 22, username: "demo") else { return }
+        let contents = "# OFFLINE · 编辑预览，不连接服务器\nserver {\n    listen 8080;\n    server_name demo.local;\n\n    location / {\n        root /srv/demo;\n        index index.html;\n    }\n}\n"
+        let snapshot = SFTPTextSnapshot(path: "/srv/demo/nginx.conf", attributes: .init(size: UInt64(contents.utf8.count), permissions: 0o100640), data: Data(contents.utf8), atomicSave: true)
+        let editor = SFTPTextEditorController(endpoint: endpoint, path: snapshot.path, initialSnapshot: snapshot, isCurrent: { true })
+        editor.approveSave = { difference, path in _ = confirmTextSave(difference, path: "OFFLINE · " + path); return false }
+        editor.window?.title = "OFFLINE · nginx.conf · Docklark"
+        editor.status.stringValue = toolText("离线预览：保存仅展示差异，不写入远端。", "Offline preview: Save shows the diff without writing remote data.")
+        textEditor = editor; editor.presentRetained()
+    }
     @objc private func exportGlassEvidence() {
         guard let foreground = controllers.last?.window, let glassBackdrop else { return }
         Task {
@@ -251,7 +275,8 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        ApplicationRelaunch.shared.prepareForTermination() ? .terminateNow : .terminateCancel
+        guard SFTPTextEditorController.confirmApplicationTermination() else { return .terminateCancel }
+        return ApplicationRelaunch.shared.prepareForTermination() ? .terminateNow : .terminateCancel
     }
 }
 

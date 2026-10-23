@@ -34,6 +34,10 @@ extension SSHSession: SFTPBrowserSession {
 final class SFTPBrowserCoordinator {
     static let shared = SFTPBrowserCoordinator()
     private var windows: [UUID: SFTPBrowserWindowController] = [:]
+    func verifiedDirectory(for session: SSHSession) -> SFTPRemotePath? {
+        guard let browser = windows[session.id], browser.generation == session.inputGeneration else { return nil }
+        return browser.verifiedDirectory
+    }
     func openTerminalDirectory(_ session: SSHSession) {
         guard session.canOpenSFTP, let url = session.shellIntegration.directory else { return }
         let ticket = session.inputGeneration
@@ -130,6 +134,15 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private let followPath = NSButton(checkboxWithTitle: toolText("跟随终端目录", "Follow terminal directory"), target: nil, action: nil)
     private var confirmedOSCHost: String?
     private var followedPath: String?
+    private var pendingFollowPath: String?
+    private var followFailure: (path: String, message: String)?
+    private var followHostChanged = false
+    private var manuallyBrowsed = false
+    private var followButtons: [NSButton] = []
+    private(set) var followStatus = DirectoryFollowStatus.disabled
+    private(set) var followDetail = ""
+    var terminalDirectoryProvider: (() -> URL?)?
+    var approveDirectoryFollow: ((String, URL) -> Bool)?
     private var compactRows: [NSView] = []
     private var splitMinimumHeight: NSLayoutConstraint?
     private var browserRoot: NSStackView?
@@ -153,7 +166,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private(set) var isEmbedded = false
     private var detachedWindowFrame: NSRect?
     var onDetach: (() -> Void)?
-    private var textEditors: [SFTPTextEditorController] = []
+    private let textEditors = NSHashTable<SFTPTextEditorController>.weakObjects()
     private var directoryTree: SFTPDirectoryTreeController?
     func containsTransfer(_ id: UUID) -> Bool { jobs.contains { $0.id == id } }
     var transferRows: [(key: String, values: [String])] {
@@ -255,6 +268,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
     private var initialRemotePath = "."
     private var remoteReady = false
     private var localReady = false
+    var verifiedDirectory: SFTPRemotePath? { isAvailable && remoteReady ? remotePane.location : nil }
     var onClosed: (() -> Void)?
     var isAvailable: Bool {
         valid && !closed && session?.canOpenSFTP == true && session?.inputGeneration == generation
@@ -266,6 +280,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let stored = defaults.integer(forKey: "Docklark.SFTP.MaxConcurrentFiles")
         maxConcurrentFiles = (1...5).contains(stored) ? stored : 3
         self.session = session; generation = session.inputGeneration; entryLabel = session.endpointLabel
+        if let ssh = session as? SSHSession { terminalDirectoryProvider = { [weak ssh] in ssh?.shellIntegration.directory } }
         let identity = UUID(), shortcuts = SFTPDirectoryShortcutsStore(defaults: defaults)
         localPane = SFTPFilePane(remote: false, path: NSHomeDirectory(), dragIdentity: identity, shortcutsStore: shortcuts)
         remotePane = SFTPFilePane(remote: true, path: ".", dragIdentity: identity, shortcutsStore: shortcuts)
@@ -276,7 +291,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         window.isReleasedWhenClosed = false; window.delegate = self; window.tabbingMode = .disallowed
         contentController.view = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 1180, height: 740))
         window.contentViewController = contentController
-        build(); bind(localPane); bind(remotePane); updateBrowserControls(); window.center()
+        build(); bind(localPane); bind(remotePane); updateBrowserControls(); updateFollowPresentation(); window.center()
         window.initialFirstResponder = localPane.table
     }
     required init?(coder: NSCoder) { fatalError("Use init(session:)") }
@@ -373,7 +388,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             self.connectRemote(path: SFTPRemotePath(self.initialRemotePath))
         }
         monitorTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkSession(); self?.followTerminalDirectory() }
+            MainActor.assumeIsolated { self?.checkSession(); self?.refreshDirectoryFollow() }
         }
         if let monitorTimer { RunLoop.main.add(monitorTimer, forMode: .common) }
     }
@@ -396,7 +411,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         let refresh = ActionButton(L10n.text("sftp_browser_window_controller.refresh_both_panes")) { [weak self] in self?.refreshBoth() }
         refreshButton = refresh
         followPath.target = self; followPath.action = #selector(toggleFollow)
-        let header = NSStackView(views: [banner, info, NSView(), followPath, hidden, refresh]); header.spacing = 8
+        let header = NSStackView(views: [banner, info, NSView(), makeFollowButton(), hidden, refresh]); header.spacing = 8
         regularHeader = header
         let compactHost = label(entryLabel, small: true)
         compactHost.lineBreakMode = .byTruncatingMiddle; compactHost.toolTip = connectionInfo
@@ -425,7 +440,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         options.menu = optionsMenu
         let close = ActionButton("×") { [weak self] in self?.onRequestHide?() }
         close.setAccessibilityLabel(toolText("收起文件面板", "Hide file panel"))
-        let compact = NSStackView(views: [compactHost, NSView(), local, upload, options, separate, close]); compact.spacing = 6
+        let compact = NSStackView(views: [compactHost, NSView(), makeFollowButton(), local, upload, options, separate, close]); compact.spacing = 6
         compact.heightAnchor.constraint(equalToConstant: 24).isActive = true; compactHeader = compact
         let destination = ActionButton("") { [weak self] in self?.chooseDownloadDirectory() }
         destinationButton = destination; destination.isBordered = false
@@ -523,8 +538,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             pane.onBrowseTree = { [weak self] in self?.browseRemoteTree() }
         }
         pane.onChooseUpload = { [weak self] in self?.chooseUpload() }
-        pane.onNavigatePath = { [weak self] path in self?.navigate(remote: remote, path: path) }
-        pane.onNavigate = { [weak self] path in self?.navigate(remote: remote, path: path) }
+        pane.onNavigatePath = { [weak self] path in self?.navigate(remote: remote, path: path, userInitiated: true) }
+        pane.onNavigate = { [weak self] path in self?.navigate(remote: remote, path: path, userInitiated: true) }
         pane.onTransfer = { [weak self] entries in
             guard let self else { return }
             if remote {
@@ -547,7 +562,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             banner.stringValue = L10n.text("sftp_browser_window_controller.the_original_ssh_connection_ended_or_reconnected_this_window")
             localPane.available = false; remotePane.available = false
         }
-        if !valid, !isEmbedded, window?.isVisible != true, textEditors.allSatisfy({ $0.window?.isVisible != true }), directoryTree?.window?.isVisible != true {
+        updateFollowPresentation()
+        if !valid, !isEmbedded, window?.isVisible != true, textEditors.allObjects.allSatisfy({ $0.window?.isVisible != true }), directoryTree?.window?.isVisible != true {
             window?.close()
         }
     }
@@ -562,14 +578,18 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             RuntimeLog.shared.record(.error, "sftp_ui", "endpoint_unavailable", fields: ["generation": generation.uuidString,
                 "session_present": String(session != nil), "can_open": String(session?.canOpenSFTP == true)])
             remotePane.showError(reason + L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is"))
+            if let pendingFollowPath { followFailure = (pendingFollowPath, reason); self.pendingFollowPath = nil; updateFollowPresentation() }
             return
         }
         self.endpoint = endpoint
         remotePane.directoryScope = SFTPDirectoryScope(endpoint: endpoint)
         navigate(remote: true, path: path)
     }
-    private func navigate(remote: Bool, path: String) { navigate(remote: remote, path: SFTPRemotePath(path)) }
-    private func navigate(remote: Bool, path: SFTPRemotePath) {
+    private func navigate(remote: Bool, path: String, userInitiated: Bool = false) { navigate(remote: remote, path: SFTPRemotePath(path), userInitiated: userInitiated) }
+    private func navigate(remote: Bool, path: SFTPRemotePath, userInitiated: Bool = false) {
+        if remote, userInitiated, followPath.state == .on {
+            followedPath = terminalDirectoryProvider?()?.path; pendingFollowPath = nil; followFailure = nil; manuallyBrowsed = true
+        }
         RuntimeLog.shared.debug("sftp_ui", "navigation_requested", fields: ["generation": generation.uuidString,
             "side": remote ? "remote" : "local", "available": String(isAvailable), "has_endpoint": String(endpoint != nil)])
         guard isAvailable else { checkSession(); return }
@@ -621,8 +641,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                     if remote { self.connectionError = reason }
                     pane.showError(reason + (remote ? L10n.text("sftp_browser_window_controller.click_refresh_to_try_again_the_terminal_connection_is") : ""))
                 }
+                if remote, self.pendingFollowPath == requested.utf8 {
+                    self.pendingFollowPath = nil
+                    switch result {
+                    case .success: self.followedPath = requested.utf8; self.followFailure = nil; self.manuallyBrowsed = false
+                    case .failure(let error): self.followFailure = (requested.display, error.localizedDescription)
+                    }
+                }
                 self.updateBrowserControls()
                 self.updateCompactSummary()
+                self.updateFollowPresentation()
             }
         }
     }
@@ -947,33 +975,115 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
     }
-    @objc private func toggleFollow() {
-        defer { compactFollowItem?.state = followPath.state }
-        guard followPath.state == .on else { confirmedOSCHost = nil; return }
-        guard let session = session as? SSHSession, let url = session.shellIntegration.directory,
-              let hostname = url.host, !hostname.isEmpty,
-              confirm(toolText("跟随终端目录？", "Follow terminal directory?"), entryLabel + "\nOSC host: " + hostname + "\n" + url.path, accept: toolText("确认同一主机", "Confirm same host")), isAvailable else {
-            followPath.state = .off; return
-        }
-        confirmedOSCHost = hostname; followedPath = nil; followTerminalDirectory()
+    private func makeFollowButton() -> NSButton {
+        let button = WorkspaceHoverButton(title: "", target: self, action: #selector(showFollowMenu(_:)))
+        button.bezelStyle = .rounded; button.controlSize = .small; button.font = .systemFont(ofSize: 11)
+        button.cell?.lineBreakMode = .byTruncatingTail
+        button.widthAnchor.constraint(equalToConstant: L10n.language == .english ? 132 : 118).isActive = true
+        button.identifier = .init("Docklark.Files.DirectoryFollow")
+        followButtons.append(button); return button
     }
-    private func followTerminalDirectory() {
-        guard followPath.state == .on, isAvailable, let session = session as? SSHSession,
-              let url = session.shellIntegration.directory else { return }
-        guard url.host == confirmedOSCHost else { followPath.state = .off; compactFollowItem?.state = .off; confirmedOSCHost = nil; return }
-        guard url.path != followedPath, !hasActiveJobs, mutationToken == nil else { return }
-        followedPath = url.path; navigateToTerminalDirectory(url.path)
+    @objc private func showFollowMenu(_ sender: NSButton) {
+        updateFollowPresentation()
+        let menu = NSMenu(); menu.autoenablesItems = false
+        let summary = NSMenuItem(title: followStatus.title, action: nil, keyEquivalent: ""); summary.isEnabled = false; menu.addItem(summary)
+        let toggle = ActionMenuItem(followPath.state == .on ? toolText("停止跟随", "Stop following") : toolText("开启跟随…", "Enable following…")) { [weak self] in
+            guard let self else { return }; self.setDirectoryFollowEnabled(self.followPath.state != .on)
+        }
+        toggle.isEnabled = isAvailable; menu.addItem(toggle)
+        let retry = ActionMenuItem(toolText("立即同步／重试", "Sync now / retry")) { [weak self] in self?.retryDirectoryFollow() }
+        retry.isEnabled = isAvailable && followPath.state == .on; menu.addItem(retry)
+        let integration = ActionMenuItem(toolText("启用 Shell 集成…", "Enable shell integration…")) { [weak self] in
+            guard let self, let session = self.session as? SSHSession, self.isAvailable else { return }
+            session.chooseShellIntegration()
+        }
+        integration.isEnabled = (session as? SSHSession)?.canSendCommands == true; menu.addItem(integration)
+        menu.addItem(ActionMenuItem(toolText("状态与使用说明", "Status and instructions")) { [weak self] in
+            guard let self else { return }; message(self.followStatus.title, self.followDetail)
+        })
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+    func setDirectoryFollowEnabled(_ enabled: Bool) {
+        followPath.state = enabled ? .on : .off; toggleFollow()
+    }
+    @objc private func toggleFollow() {
+        defer { updateFollowPresentation() }
+        followHostChanged = false; followFailure = nil; manuallyBrowsed = false
+        guard followPath.state == .on else {
+            cancelPendingFollow(); confirmedOSCHost = nil; return
+        }
+        guard isAvailable, let url = terminalDirectoryProvider?(), let hostname = url.host, !hostname.isEmpty else {
+            followPath.state = .off
+            if isAvailable {
+                message(toolText("尚未收到终端目录", "Terminal directory unavailable"),
+                        toolText("请先回到 SSH 入口主机的 Bash 或 Zsh 提示符，再从目录跟随菜单启用 Shell 集成；收到目录后重新开启跟随。集成仅作用于当前会话。", "Return to the SSH entry host's Bash or Zsh prompt and enable shell integration from the follow menu. Enable following again once a directory arrives. Integration is session-only."))
+            }
+            return
+        }
+        let accepted = approveDirectoryFollow?(entryLabel, url) ?? confirm(toolText("跟随终端目录？", "Follow terminal directory?"),
+            entryLabel + "\nOSC host: " + hostname + "\n" + url.path + "\n" + toolText("请确认终端仍在同一主机；嵌套 SSH 的目录不能用于入口主机的 SFTP。", "Confirm that the terminal is on the same host. Nested SSH paths cannot be used for this entry host's SFTP."), accept: toolText("确认同一主机", "Confirm same host"))
+        guard accepted, isAvailable, terminalDirectoryProvider?()?.host == hostname else { followPath.state = .off; return }
+        confirmedOSCHost = hostname; followedPath = nil; refreshDirectoryFollow()
+    }
+    func retryDirectoryFollow() {
+        guard followPath.state == .on else { return }
+        followFailure = nil; followedPath = nil; manuallyBrowsed = false
+        refreshDirectoryFollow()
+    }
+    func refreshDirectoryFollow() {
+        defer { updateFollowPresentation() }
+        guard followPath.state == .on, isAvailable, let url = terminalDirectoryProvider?() else { return }
+        guard url.host == confirmedOSCHost else {
+            followPath.state = .off; followHostChanged = true
+            cancelPendingFollow(); confirmedOSCHost = nil; followedPath = nil
+            return
+        }
+        guard url.path != followedPath, pendingFollowPath == nil, !hasActiveJobs, mutationToken == nil,
+              followFailure?.path != url.path else { return }
+        pendingFollowPath = url.path; followFailure = nil; manuallyBrowsed = false
+        navigateToTerminalDirectory(url.path)
+    }
+    private func cancelPendingFollow() {
+        guard pendingFollowPath != nil else { return }
+        listingTokens[true]?.1.cancel(); listingTokens.removeValue(forKey: true)
+        pendingFollowPath = nil; remotePane.busy = false
+        initialRemotePath = remotePane.location.utf8 ?? "."
+        if presented, endpoint != nil, isAvailable { navigate(remote: true, path: remotePane.location) }
+    }
+    private func updateFollowPresentation() {
+        let directory = terminalDirectoryProvider?()
+        if !isAvailable { followStatus = .unavailable }
+        else if followHostChanged { followStatus = .hostChanged }
+        else if directory == nil { followStatus = .needsIntegration }
+        else if followPath.state != .on { followStatus = .disabled }
+        else if hasActiveJobs || mutationToken != nil { followStatus = .waitingForTransfer }
+        else if pendingFollowPath != nil { followStatus = .synchronizing }
+        else if followFailure != nil { followStatus = .failed }
+        else if manuallyBrowsed { followStatus = .waitingForDirectoryChange }
+        else { followStatus = .enabled }
+        followDetail = entryLabel + "\n" + followStatus.title
+            + "\n" + toolText("终端目录：", "Terminal directory: ") + (directory?.absoluteString ?? "—")
+            + "\n" + toolText("文件目录：", "File directory: ") + remotePane.location.display
+            + "\n" + toolText("仅从终端同步到文件面板。手动浏览文件后，等待下一次终端目录变化；传输期间等待，结束后同步最新目录。", "Follows from terminal to files only. Manual file navigation waits for the next terminal directory change; transfers defer syncing until they finish.")
+        if followStatus == .needsIntegration {
+            followDetail += "\n" + toolText("请在 SSH 入口主机的 Shell 提示符下启用当前会话的 Shell 集成。", "Enable session-only shell integration at the SSH entry host's shell prompt.")
+        }
+        if let error = followFailure?.message { followDetail += "\n" + error }
+        for button in followButtons { button.title = followStatus.title; button.toolTip = followDetail; button.setAccessibilityLabel(followStatus.title) }
+        compactFollowItem?.state = followPath.state
     }
     private func editRemoteFile(_ entry: SFTPEntry) {
         guard isAvailable, let endpoint, let path = try? remotePane.location.appending(entry.rawName) else { return }
-        textEditors.removeAll { $0.window?.isVisible != true }
-        let editor = SFTPTextEditorController(endpoint: endpoint, path: path, isCurrent: { [weak self] in self?.isAvailable == true })
-        textEditors.append(editor); editor.showWindow(nil); editor.window?.makeKeyAndOrderFront(nil)
+        let source = session, generation = generation
+        let editor = SFTPTextEditorController(endpoint: endpoint, path: path, isCurrent: { [weak source] in
+            source?.canOpenSFTP == true && source?.inputGeneration == generation
+        })
+        textEditors.add(editor); editor.presentRetained()
     }
     private func browseRemoteTree() {
         guard isAvailable, let endpoint else { return }
         directoryTree?.close()
-        directoryTree = SFTPDirectoryTreeController(endpoint: endpoint, isCurrent: { [weak self] in self?.isAvailable == true }, navigate: { [weak self] path in self?.navigate(remote: true, path: path) })
+        directoryTree = SFTPDirectoryTreeController(endpoint: endpoint, isCurrent: { [weak self] in self?.isAvailable == true }, navigate: { [weak self] path in self?.navigate(remote: true, path: path, userInitiated: true) })
         directoryTree?.showWindow(nil); directoryTree?.window?.makeKeyAndOrderFront(nil)
     }
     private lazy var pathFieldEditor: SFTPPathFieldEditor = {

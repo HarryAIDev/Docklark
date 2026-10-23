@@ -26,6 +26,11 @@ final class WorkspaceCommandController: NSObject {
     private var lastPlan: CommandDeliveryPlan?
     private var stagedPlan: CommandDeliveryPlan?
     private var stagedDanger = false
+    private var historyEligible = true
+    let history: CommandHistoryStore
+    lazy var assistance = CommandAssistController(owner: self, history: history)
+    let noHistory = NSButton(checkboxWithTitle: toolText("不记录", "No history"), target: nil, action: nil)
+    var editHistoryCommand: ((QuickCommand) -> QuickCommand?)?
     private struct ScopeRequest {
         let scope: CommandSendScope
         let selected: Set<UUID>
@@ -45,14 +50,15 @@ final class WorkspaceCommandController: NSObject {
     var approveDelivery: ((String, String) -> Bool)?
     var reportMessage: (String, String) -> Void = { message($0, $1) }
 
-    init(workspace: SessionWindowController) {
-        self.workspace = workspace
+    init(workspace: SessionWindowController, history: CommandHistoryStore = .shared) {
+        self.workspace = workspace; self.history = history
         super.init()
         buildInterface(); reloadCatalog(); refresh()
         NotificationCenter.default.addObserver(self, selector: #selector(recipientsDidChange),
                                                name: Self.recipientsChanged, object: nil)
     }
     func stop() {
+        assistance.dispose()
         if let id = workspace?.workspaceID { for (_, session) in members { session.broadcastSources.removeValue(forKey: id) } }
         NotificationCenter.default.removeObserver(self); composer.resetUndoHistory()
     }
@@ -89,6 +95,13 @@ final class WorkspaceCommandController: NSObject {
         composer.textContainer?.containerSize.height = CGFloat.greatestFiniteMagnitude
         composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         composer.onSubmit = { [weak self] in self?.sendComposer() }
+        composer.onHistory = { [weak self] in guard let self else { return }; self.assistance.show(.history, anchor: self.composer) }
+        composer.onCompletion = { [weak self] in guard let self else { return }; self.assistance.show(.completion, anchor: self.composer) }
+        composer.onDraftEdited = { [weak self] in
+            guard let self else { return }
+            if self.composer.string.isEmpty { self.historyEligible = true }
+            if self.assistance.isShown { self.assistance.close() }
+        }
         composer.onCancel = { [weak self] in
             guard self?.hasTemporaryScope == true else { return false }
             self?.cancelTemporaryCommand(); return true
@@ -108,7 +121,19 @@ final class WorkspaceCommandController: NSObject {
         temporaryScopeButton.bezelStyle = .rounded; temporaryScopeButton.controlSize = .small
         temporaryScopeButton.target = self; temporaryScopeButton.action = #selector(cancelTemporaryCommand)
         temporaryScopeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let input = NSStackView(views: [scopePicker, targetButton, temporaryScopeButton, scroll, sendButton])
+        let historyButton = ActionButton(toolText("历史", "History")) { [weak self] in
+            guard let self else { return }; self.assistance.show(.history, anchor: self.composer)
+        }
+        historyButton.hoverFeedback.enabled = true
+        historyButton.identifier = .init("Docklark.Composer.History"); historyButton.toolTip = toolText("本次运行历史 · Ctrl+R", "History for this run · Ctrl+R")
+        let completionButton = ActionButton(toolText("补全", "Complete")) { [weak self] in
+            guard let self else { return }; self.assistance.show(.completion, anchor: self.composer)
+        }
+        completionButton.hoverFeedback.enabled = true
+        completionButton.identifier = .init("Docklark.Composer.Completion"); completionButton.toolTip = toolText("命令或远端路径 · Tab", "Commands or remote paths · Tab")
+        noHistory.refusesFirstResponder = true; noHistory.font = .systemFont(ofSize: 11)
+        noHistory.identifier = .init("Docklark.Composer.NoHistory")
+        let input = NSStackView(views: [scopePicker, targetButton, temporaryScopeButton, scroll, historyButton, completionButton, noHistory, sendButton])
         inputRow = input
         input.identifier = NSUserInterfaceItemIdentifier("Docklark.ComposerInputRow")
         input.orientation = .horizontal; input.alignment = .centerY; input.distribution = .fill
@@ -155,6 +180,7 @@ final class WorkspaceCommandController: NSObject {
                                    selected: request?.selected ?? selectedSessionIDs, candidates: candidates, activePane: workspace.layout.activePane)
     }
     private func clearDraft() {
+        assistance.close(); historyEligible = true
         composer.replaceDraft(with: ""); stagedDanger = false; stagedPlan = nil; stagedRequest = nil
     }
     /// Keyboard navigation keeps the draft with its original recipients. Reuse the
@@ -186,6 +212,7 @@ final class WorkspaceCommandController: NSObject {
         if let lastPlan {
             if plan.map({ !lastPlan.hasSameTargets(as: $0) }) ?? true { clearDraft(); plan = currentPlan() }
         }
+        if assistance.isShown, plan == nil { assistance.close() }
         lastPlan = plan
         let effectiveScope = stagedRequest?.scope ?? scope
         scopePicker.selectItem(at: effectiveScope.rawValue)
@@ -422,6 +449,7 @@ final class WorkspaceCommandController: NSObject {
         guard let command = resolveParameters(original, request: request) else { return }
         guard let plan = makePlan(request) else { return }
         stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
+        historyEligible = false
         workspace?.focusComposer(); refresh()
     }
     struct DropTarget: Equatable {
@@ -511,9 +539,30 @@ final class WorkspaceCommandController: NSObject {
         guard let plan = currentPlan(), let previous = stagedPlan ?? lastPlan, previous.hasSameTargets(as: plan) else {
             reportMessage(L10n.text("common.command_not_sent"), L10n.text("workspace_command_controller.the_delivery_scope_or_connection_changed_confirm_your_targets")); refresh(); return
         }
-        if deliver(composer.string, execute: true, dangerous: stagedDanger, plan: plan, request: stagedRequest) {
+        let text = composer.string, record = historyEligible && noHistory.state != .on, dangerous = stagedDanger
+        if deliver(text, execute: true, dangerous: dangerous, plan: plan, request: stagedRequest) {
+            let ids = Set(plan.recipients.map(\.sessionID))
+            history.record(text, targets: members.filter { ids.contains($0.1.id) }.map { $0.1.endpointLabel }, dangerous: dangerous, allowed: record)
             clearDraft(); composer.scrollRangeToVisible(NSRange(location: 0, length: 0)); refresh()
         }
+    }
+    func loadHistoryEntry(_ entry: CommandHistoryEntry, expected: CommandDeliveryPlan) {
+        guard let current = currentPlan(), expected.hasSameTargets(as: current) else { return }
+        composer.replaceDraft(with: entry.text); stagedPlan = current; stagedDanger = entry.dangerous; historyEligible = true
+        workspace?.focusComposer(); refresh()
+    }
+    func loadSuggestedCommand(_ command: QuickCommand, expected: CommandDeliveryPlan) {
+        guard let current = currentPlan(), expected.hasSameTargets(as: current) else { return }
+        stageCommand(command, request: stagedRequest)
+    }
+    func loadPathCompletion(_ text: String, expected: CommandDeliveryPlan) {
+        guard let current = currentPlan(), expected.hasSameTargets(as: current) else { return }
+        composer.replaceDraft(with: text); stagedPlan = current; workspace?.focusComposer(); refresh()
+    }
+    func saveHistoryAsQuickCommand(_ entry: CommandHistoryEntry) {
+        guard let store = workspace?.store else { return }
+        let initial = QuickCommand(name: String(entry.text.split(separator: "\n").first?.prefix(60) ?? ""), text: entry.text, mode: .preview, dangerous: entry.dangerous)
+        if let edited = editHistoryCommand?(initial) ?? (editHistoryCommand == nil ? editCommand(store: store, existing: initial) : nil) { _ = store.upsert(edited) }
     }
     @discardableResult
     private func deliver(_ text: String, execute: Bool, dangerous: Bool, plan: CommandDeliveryPlan, request: ScopeRequest?) -> Bool {
