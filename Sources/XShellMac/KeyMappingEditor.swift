@@ -2,9 +2,13 @@ import AppKit
 import SessionCore
 
 @MainActor
-private final class KeyRecorder: NSButton {
+final class KeyRecorder: NSButton {
     var recorded: (UInt16, [String], String)?
     override var acceptsFirstResponder: Bool { true }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, window?.makeFirstResponder(self) == true else { return false }
+        title = toolText("请按组合键…", "Press a shortcut…"); return true
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else { return false }; keyDown(with: event); return true
     }

@@ -27,6 +27,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     }
     private let catalog: CatalogStore
     private let configuration: WorkbenchStore
+    private let sessionProvider: (() -> SSHSession?)?
     private weak var workspace: SessionWindowController?
     private var sessionID: UUID?
     private let pages = NSSegmentedControl()
@@ -45,11 +46,11 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     private var refreshTimer: Timer?
     private var actionSignature = ""
     private var page: Page { Page(rawValue: pages.selectedSegment) ?? .highlights }
-    private var session: SSHSession? { allSessions.first { $0.id == sessionID } }
+    private var session: SSHSession? { sessionProvider?() ?? allSessions.first { $0.id == sessionID } }
     private var allSessions: [SSHSession] { SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === catalog }.flatMap(\.sessions) }
     private var selectedID: UUID? { rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].0 : nil }
-    init(catalog: CatalogStore) {
-        self.catalog = catalog; configuration = WorkbenchStore.forCatalog(catalog)
+    init(catalog: CatalogStore, sessionProvider: (() -> SSHSession?)? = nil) {
+        self.catalog = catalog; self.sessionProvider = sessionProvider; configuration = WorkbenchStore.forCatalog(catalog)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window); window.title = toolText("工作台设置与自动化", "Workbench settings & automation"); window.isReleasedWhenClosed = false; window.delegate = self
         window.minSize = NSSize(width: 760, height: 500)
@@ -61,7 +62,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         sessionPicker.target = self; sessionPicker.action = #selector(sessionChanged); sessionPicker.setAccessibilityLabel(toolText("操作所属会话", "Target session"))
         endpoint.font = .monospacedSystemFont(ofSize: 12, weight: .regular); endpoint.isSelectable = true
         status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
-        let header = NSStackView(views: [search, sessionPicker]); header.spacing = 12
+        let header = NSStackView(views: [search, sessionPicker]); header.spacing = 12; header.detachesHiddenViews = true
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let column = NSTableColumn(identifier: .init("name")); column.title = toolText("名称", "Name"); table.addTableColumn(column)
         table.delegate = self; table.dataSource = self; table.rowHeight = 32; table.style = .inset
@@ -97,7 +98,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         sessionPicker.addItem(withTitle: toolText("选择会话…", "Choose session…"))
         for item in allSessions { sessionPicker.addItem(withTitle: item.displayName + " · " + item.state.indicator); sessionPicker.lastItem?.representedObject = item.id }
         if let selected = sessionPicker.itemArray.first(where: { $0.representedObject as? UUID == sessionID }) { sessionPicker.select(selected) }
-        endpoint.stringValue = session.map { toolText("SSH 入口／受管目标：", "SSH entry / managed target: ") + $0.monitoringEndpointLabel } ?? toolText("未选择会话。规则和流程仍可编辑；连接后可运行。", "No session selected. Edit rules and workflows here; connect before running.")
+        sessionPicker.isHidden = page == .connection || page == .settings
         switch page {
         case .highlights: rows = configuration.value.highlightSets.map { ($0.id, $0.name, $0.rules.map { $0.name + " · " + $0.pattern }.joined(separator: "\n")) }
         case .alerts: rows = configuration.value.alerts.map { ($0.id, ($0.enabled ? "✓ " : "") + $0.name, $0.pattern + "\n" + toolText("冷却：", "Cooldown: ") + String(Int($0.cooldown)) + "s") }
@@ -133,7 +134,16 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     private func updatePreview() {
         readTask?.cancel()
         loadedLogID = nil
-        guard rows.indices.contains(table.selectedRow) else { preview.string = toolText("暂无项目。使用“新建”添加规则或流程。", "No entries. Use New to add rules or workflows."); return }
+        updateContextLabel()
+        guard rows.indices.contains(table.selectedRow) else {
+            switch page {
+            case .logs: preview.string = toolText("暂无会话日志。选择已连接会话后点击“开始／恢复”；记录后可刷新、查找和导出。", "No transcripts. Select a connected session and choose Start / resume, then refresh, find or export the recording.")
+            case .connection: preview.string = toolText("没有匹配的已保存连接。请在连接管理中新建连接或调整搜索词。", "No matching saved connections. Add a connection in Connection Manager or change the search.")
+            case .settings: preview.string = toolText("没有匹配的设置。请调整搜索词。", "No matching settings. Change the search.")
+            default: preview.string = toolText("暂无项目。使用“新建”添加规则或流程。", "No entries. Use New to add rules or workflows.")
+            }
+            return
+        }
         let row = rows[table.selectedRow]; preview.string = row.2
         if page == .logs, let url = logFiles[row.0] {
             readTask = Task { [weak self] in
@@ -150,6 +160,17 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             }
         }
     }
+    private func updateContextLabel() {
+        if page == .connection {
+            if let profile = catalog.value.connections.first(where: { $0.id == selectedID }) {
+                endpoint.stringValue = toolText("已保存连接：", "Saved connection: ") + profile.name + " · \(profile.username)@\(profile.host):\(profile.port)"
+            } else { endpoint.stringValue = toolText("请选择要编辑的已保存连接。", "Select the saved connection to edit.") }
+        } else if page == .settings {
+            endpoint.stringValue = toolText("界面与终端键位设置保存在本机。", "Interface and terminal key settings are saved on this Mac.")
+        } else {
+            endpoint.stringValue = session.map { toolText("SSH 入口／受管目标：", "SSH entry / managed target: ") + $0.monitoringEndpointLabel } ?? toolText("未选择会话。规则和流程仍可编辑；连接后可运行。", "No session selected. Edit rules and workflows here; connect before running.")
+        }
+    }
     private func buildActions() {
         actions.arrangedSubviews.forEach { actions.removeArrangedSubview($0); $0.removeFromSuperview() }
         func add(_ title: String, enabled: Bool = true, _ body: @escaping () -> Void) {
@@ -162,18 +183,22 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             add(toolText("删除", "Delete"), enabled: selectedID != nil) { [weak self] in self?.removeSelected() }
             if page == .highlights {
                 add(toolText("设为全局", "Use globally"), enabled: selectedID != nil) { [weak self] in guard let self, let id = selectedID else { return }; configuration.modify { $0.defaultHighlightSetID = id } }
-                add(toolText("用于此会话", "Use for session"), enabled: session != nil) { [weak self] in self?.session?.workbench?.temporaryHighlightID = self?.selectedID; self?.session?.workbench?.settingsChanged() }
-                add(toolText("用于连接", "Use for connection"), enabled: session != nil) { [weak self] in self?.applySetToConnection() }
-                add(toolText("清除全局", "Clear global")) { [weak self] in self?.configuration.modify { $0.defaultHighlightSetID = nil } }
+                add(toolText("用于此会话", "Use for session"), enabled: selectedID != nil && session != nil) { [weak self] in guard let self, let id = selectedID else { return }; session?.workbench?.temporaryHighlightID = id; session?.workbench?.settingsChanged() }
+                add(toolText("用于连接", "Use for connection"), enabled: selectedID != nil && session.map { source in catalog.value.connections.contains { $0.id == source.profile.id } } == true) { [weak self] in self?.applySetToConnection() }
+                add(toolText("清除全局", "Clear global"), enabled: configuration.value.defaultHighlightSetID != nil) { [weak self] in self?.configuration.modify { $0.defaultHighlightSetID = nil } }
             } else if page == .alerts {
                 add(toolText("启用／停用", "Enable / disable"), enabled: selectedID != nil) { [weak self] in guard let self, let id = selectedID else { return }; configuration.modify { value in if let index = value.alerts.firstIndex(where: { $0.id == id }) { value.alerts[index].enabled.toggle() } } }
                 let notifying = configuration.value.alerts.first { $0.id == selectedID }?.notify == true
                 add(notifying ? toolText("关闭系统通知", "Disable notification") : toolText("启用系统通知…", "Enable notification…"), enabled: selectedID != nil) { [weak self] in self?.enableNotification() }
             } else {
-                add(toolText("运行", "Run"), enabled: session?.state == .connected && session?.canSendCommands == true) { [weak self] in self?.runWorkflow(singleStep: false) }
-                add(toolText("单步", "Step"), enabled: session?.state == .connected && session?.canSendCommands == true) { [weak self] in self?.runWorkflow(singleStep: true) }
+                add(toolText("运行", "Run"), enabled: selectedID != nil && session?.state == .connected && session?.canSendCommands == true) { [weak self] in self?.runWorkflow(singleStep: false) }
+                add(toolText("单步", "Step"), enabled: selectedID != nil && session?.state == .connected && session?.canSendCommands == true) { [weak self] in self?.runWorkflow(singleStep: true) }
                 add(toolText("继续", "Continue"), enabled: session?.workbench?.execution?.state == .paused) { [weak self] in self?.session?.workbench?.continueWorkflow(singleStep: false) }
-                add(toolText("停止", "Stop"), enabled: session?.workbench?.execution != nil) { [weak self] in self?.session?.workbench?.stopWorkflow() }
+                let runActive: Bool = switch session?.workbench?.execution?.state {
+                case .running?, .waiting?, .paused?: true
+                default: false
+                }
+                add(toolText("停止", "Stop"), enabled: runActive) { [weak self] in self?.session?.workbench?.stopWorkflow() }
             }
         case .logs:
             let available = session?.state == .connected
@@ -243,7 +268,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     }
     private func runWorkflow(singleStep: Bool) {
         guard let id = selectedID, let workflow = configuration.value.workflows.first(where: { $0.id == id }), let session else { return }
-        if singleStep, session.workbench?.execution?.state == .paused { session.workbench?.continueWorkflow(singleStep: true); return }
+        if singleStep, session.workbench?.execution?.state == .paused, session.workbench?.execution?.workflow.id == workflow.id { session.workbench?.continueWorkflow(singleStep: true); return }
         guard confirm(toolText("运行流程", "Run workflow"), session.endpointLabel + "\n\n" + workflow.name + "\n" + rows[table.selectedRow].2, accept: toolText("开始", "Start")) else { return }
         session.workbench?.run(workflow, singleStep: singleStep); updateStatus()
     }
@@ -252,7 +277,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         if let runtime = session?.workbench {
             if runtime.logActive { text += runtime.logPaused ? toolText(" · 记录暂停", " · recording paused") : toolText(" · 正在记录", " · recording") }
             if let run = runtime.execution {
-                text += " · \(min(run.index + 1, run.workflow.steps.count))/\(run.workflow.steps.count) · "
+                text += " · " + run.workflow.name + " · \(min(run.index + 1, run.workflow.steps.count))/\(run.workflow.steps.count) · "
                 switch run.state {
                 case .waiting: text += toolText("等待：", "Waiting: ") + (run.step?.text ?? "")
                 case .paused: text += toolText("已暂停", "Paused")

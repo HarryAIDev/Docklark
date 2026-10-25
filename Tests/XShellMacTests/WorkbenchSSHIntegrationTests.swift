@@ -79,4 +79,39 @@ final class WorkbenchSSHIntegrationTests: XCTestCase {
         XCTAssertFalse(text.contains("AFTER_PAUSE_MARKER")); XCTAssertFalse(text.contains("MUST_NOT_RUN"))
         XCTAssertFalse(text.contains("StrictHostKeyChecking")); XCTAssertFalse(text.contains("DOCKLARK_ASKPASS"))
     }
+    func testConnectedSettingsRequireRuleAndWorkflowSelections() async throws {
+        let fixture = try TerminalFixture()
+        defer { Task { await fixture.cleanup() } }
+        let port = try fixture.startServer(), known = fixture.directory.appendingPathComponent("settings_known_hosts")
+        try knownHosts([(fixture, port)], at: known)
+        let store = CatalogStore(url: fixture.directory.appendingPathComponent("settings-data/catalog.json"), passwords: RouteTestVault())
+        XCTAssertTrue(store.upsert(fixture.session.profile))
+        let configuration = WorkbenchStore.forCatalog(store)
+        fixture.session.workbench = WorkbenchSessionController(session: fixture.session, store: configuration)
+        fixture.session.startLocalShell(); try await wait { fixture.session.state == .local }
+        let arguments = ["ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known.path,
+            "-o", "IdentitiesOnly=yes", "-i", fixture.directory.appendingPathComponent("identity").path, "-p", String(port), "\(NSUserName())@127.0.0.1"]
+        XCTAssertTrue(fixture.session.sendCommand(arguments.map(SessionBridge.shellQuote).joined(separator: " "), execute: true))
+        try await wait { fixture.session.state == .connected }
+        let settings = WorkbenchSettingsController(catalog: store, sessionProvider: { [weak session = fixture.session] in session })
+        settings.showWindow(nil); defer { settings.close() }
+        let root = try XCTUnwrap(settings.window?.contentView)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func button(_ title: String) throws -> NSButton { try XCTUnwrap(descendants(root).compactMap { $0 as? NSButton }.first { $0.title == title }) }
+        XCTAssertFalse(try button(toolText("用于此会话", "Use for session")).isEnabled)
+        XCTAssertFalse(try button(toolText("用于连接", "Use for connection")).isEnabled)
+        XCTAssertFalse(try button(toolText("清除全局", "Clear global")).isEnabled)
+        XCTAssertTrue(configuration.modify { $0.highlightSets = [TerminalRuleSet(name: "one", rules: [TerminalTextRule(name: "error", pattern: "ERROR")])] })
+        XCTAssertTrue(try button(toolText("用于此会话", "Use for session")).isEnabled)
+        XCTAssertTrue(try button(toolText("用于连接", "Use for connection")).isEnabled)
+        let pages = try XCTUnwrap(descendants(root).compactMap { $0 as? NSSegmentedControl }.first)
+        pages.selectedSegment = 2
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(pages.action), to: pages.target, from: pages))
+        XCTAssertFalse(try button(toolText("运行", "Run")).isEnabled)
+        XCTAssertFalse(try button(toolText("单步", "Step")).isEnabled)
+        XCTAssertTrue(configuration.modify { $0.workflows = [TerminalWorkflow(name: "pause", steps: [.init(.pause)])] })
+        XCTAssertTrue(try button(toolText("运行", "Run")).isEnabled)
+        XCTAssertTrue(try button(toolText("单步", "Step")).isEnabled)
+        XCTAssertFalse(try button(toolText("停止", "Stop")).isEnabled)
+    }
 }

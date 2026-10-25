@@ -79,7 +79,11 @@ final class WorkspaceQuickSwitcher: NSWindowController, NSTableViewDataSource, N
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 740, height: 520), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init(window: panel); panel.title = toolText("快速切换", "Quick switcher"); panel.isReleasedWhenClosed = false; panel.minSize = NSSize(width: 560, height: 360)
         search.placeholderString = toolText("搜索连接、会话、命令、工作区或功能", "Search connections, sessions, commands, workspaces or actions")
-        search.delegate = self; search.target = self; search.action = #selector(openSelected)
+        // Filtering must never dispatch a connection, command or application action.
+        // NSSearchField otherwise invokes its action automatically after a typing delay.
+        search.sendsWholeSearchString = true; search.sendsSearchStringImmediately = false
+        search.delegate = self; search.target = nil; search.action = nil
+        search.identifier = .init("Docklark.QuickSwitcher.Search")
         let column = NSTableColumn(identifier: .init("entry")); table.addTableColumn(column); table.headerView = nil
         table.rowHeight = 44; table.style = .inset; table.delegate = self; table.dataSource = self; table.target = self; table.doubleAction = #selector(openSelected)
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true
@@ -93,6 +97,7 @@ final class WorkspaceQuickSwitcher: NSWindowController, NSTableViewDataSource, N
     func controlTextDidChange(_ obj: Notification) { reload() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) { window?.orderOut(nil); workspace?.window?.makeKeyAndOrderFront(nil); return true }
+        if selector == #selector(NSResponder.insertNewline(_:)) { openSelected(); return true }
         if selector == #selector(NSResponder.moveDown(_:)) || selector == #selector(NSResponder.moveUp(_:)) {
             guard !rows.isEmpty else { return true }
             let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
@@ -149,13 +154,13 @@ extension SessionWindowController {
         let value = WorkspaceSnapshot(name: name.stringValue, windows: SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === store }.map { $0.snapshot() })
         if !snapshots.save(value, named: true) { message(toolText("工作区未保存", "Workspace was not saved"), snapshots.error ?? "") }
     }
-    func showWorkspacesMenu(_ anchor: NSView) {
-        let menu = NSMenu()
+    func makeWorkspacesMenu() -> NSMenu {
+        let menu = NSMenu(); menu.autoenablesItems = false
         menu.addItem(ActionMenuItem(toolText("保存当前工作区…", "Save current workspace…")) { [weak self] in self?.saveNamedWorkspace() })
         let store = WorkspaceSnapshotStore.forCatalog(store)
         if let last = store.contents.last { menu.addItem(ActionMenuItem(toolText("恢复上次布局", "Restore last layout")) { [weak self] in self?.restoreNamedWorkspace?(last) }) }
         menu.addItem(.separator())
         for snapshot in store.contents.saved { menu.addItem(ActionMenuItem(snapshot.name) { [weak self] in self?.restoreNamedWorkspace?(snapshot) }) }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height), in: anchor)
+        return menu
     }
 }
