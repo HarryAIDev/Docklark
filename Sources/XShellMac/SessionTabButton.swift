@@ -43,11 +43,16 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         showsStatus = preferences.shows(.status)
         let status = Self.status(for: tab.session?.state ?? .idle)
         statusColor = status.color
-        let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? tab.home?.restoredName ?? L10n.text("common.new_tab")
+        let displayName = tab.session?.displayName ?? tab.home?.tabTitle ?? L10n.text("common.new_tab")
+        let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? displayName
+        let pendingEndpoint: String? = tab.home?.restoredProfileID.flatMap { id in
+            guard let profile = pane.workspace?.store.value.connections.first(where: { $0.id == id }) else { return nil }
+            return try? profile.configuration().endpointLabel
+        }
         fullTitle = [showsStatus ? status.symbol : nil,
                      preferences.shows(.numbers) ? String(index + 1) : nil,
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
-        baseToolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))", "\(tab.session?.endpointLabel ?? L10n.text("common.quick_connect"))")
+        baseToolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", displayName, tab.session?.endpointLabel ?? pendingEndpoint ?? L10n.text("common.quick_connect"))
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
         hoverFeedback.onStyleChanged = { [weak self] active in
@@ -62,7 +67,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         selectButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(selectButton)
         closeButton.isBordered = false; closeButton.font = .systemFont(ofSize: 18)
         closeButton.isEnabled = !tab.isLocked
-        closeButton.toolTip = L10n.text("session_tab_button.close_this_tab"); closeButton.setAccessibilityLabel(L10n.text("session_tab_button.close", "\(tab.session?.displayName ?? L10n.text("common.new_tab"))"))
+        closeButton.toolTip = L10n.text("session_tab_button.close_this_tab"); closeButton.setAccessibilityLabel(L10n.text("session_tab_button.close", displayName))
         closeButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(closeButton)
         let measured = (fullTitle as NSString).size(withAttributes: [.font: font]).width
         NSLayoutConstraint.activate([

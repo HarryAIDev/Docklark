@@ -27,6 +27,20 @@ final class WorkbenchSessionController {
     var temporaryHighlightID: UUID?
     var connectionSettings: ConnectionWorkbenchSettings?
     var onChanged: (() -> Void)?
+    // Keep modal responses replaceable without dismissing dialogs in another application.
+    var approveWorkflowStep: (String, String) -> Bool = { endpoint, text in
+        confirm(toolText("执行流程步骤", "Run workflow step"), endpoint + "\n\n" + text, accept: toolText("发送", "Send"))
+    }
+    var requestWorkflowInput: (String, String) -> (text: String, execute: Bool)? = { endpoint, prompt in
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 400, height: 26))
+        let alert = NSAlert(); alert.messageText = prompt.isEmpty ? toolText("输入本次使用的内容", "Enter a value for this run") : prompt
+        alert.informativeText = endpoint; alert.accessoryView = field
+        alert.addButton(withTitle: toolText("发送并回车", "Send with Return")); alert.addButton(withTitle: toolText("仅发送", "Send only")); alert.addButton(withTitle: toolText("取消", "Cancel"))
+        defer { field.stringValue = "" }
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return nil }
+        return (field.stringValue, response == .alertFirstButtonReturn)
+    }
     init(session: SSHSession, store: WorkbenchStore) {
         self.session = session; self.store = store
         connectionSettings = session.profile.workbench
@@ -186,24 +200,19 @@ final class WorkbenchSessionController {
         case .waitText, .waitRegex: break
         case .pause: execution?.advance(at: now); if execution?.state != .completed { execution?.pause() }
         case .send, .execute:
-            let approved = step.requiresConfirmation != true || confirm(toolText("执行流程步骤", "Run workflow step"), session.endpointLabel + "\n\n" + step.text, accept: toolText("发送", "Send"))
+            let approved = step.requiresConfirmation != true || approveWorkflowStep(session.endpointLabel, step.text)
             guard approved, workflowRunID == runID, execution?.state == .waiting, execution?.index == run.index, session.inputGeneration == run.generation,
                   session.canSendCommands,
                   session.sendCommand(step.text, execute: step.kind == .execute, expectedGeneration: run.generation, focusTerminal: false) else { stopWorkflow(); return }
-            execution?.advance(at: now); if stepMode, execution?.state != .completed { execution?.pause() }
+            // The next step gets its own deadline, excluding time spent in the prompt or send.
+            execution?.advance(at: ProcessInfo.processInfo.systemUptime); if stepMode, execution?.state != .completed { execution?.pause() }
         case .input:
             pauseLogging()
             execution?.pause()
-            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 400, height: 26))
-            let alert = NSAlert(); alert.messageText = step.text.isEmpty ? toolText("输入本次使用的内容", "Enter a value for this run") : step.text
-            alert.informativeText = session.endpointLabel; alert.accessoryView = field
-            alert.addButton(withTitle: toolText("发送并回车", "Send with Return")); alert.addButton(withTitle: toolText("仅发送", "Send only")); alert.addButton(withTitle: toolText("取消", "Cancel"))
-            defer { field.stringValue = "" }
-            let response = alert.runModal()
-            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn,
+            guard let response = requestWorkflowInput(session.endpointLabel, step.text),
                   workflowRunID == runID, execution?.state == .paused, execution?.index == run.index, session.inputGeneration == run.generation,
-                  (try? session.sendInteractiveInput(field.stringValue, execute: response == .alertFirstButtonReturn, expectedGeneration: run.generation)) == true else { stopWorkflow(); return }
-            execution?.advance(at: now); if stepMode, execution?.state != .completed { execution?.pause() }
+                  (try? session.sendInteractiveInput(response.text, execute: response.execute, expectedGeneration: run.generation)) == true else { stopWorkflow(); return }
+            execution?.advance(at: ProcessInfo.processInfo.systemUptime); if stepMode, execution?.state != .completed { execution?.pause() }
         }
         if execution?.state == .completed { workflowTimer?.invalidate(); workflowTimer = nil }
         if execution?.state == .running { driveWorkflow() }

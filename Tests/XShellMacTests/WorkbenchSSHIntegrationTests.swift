@@ -27,6 +27,75 @@ final class WorkbenchSSHIntegrationTests: XCTestCase {
         }.joined(separator: "\n") + "\n"
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
+    private func connectedRuntime(_ fixture: TerminalFixture) async throws -> WorkbenchSessionController {
+        let port = try fixture.startServer(), known = fixture.directory.appendingPathComponent("workflow_known_hosts")
+        try knownHosts([(fixture, port)], at: known)
+        let store = CatalogStore(url: fixture.directory.appendingPathComponent("workflow-data/catalog.json"), passwords: RouteTestVault())
+        let runtime = WorkbenchSessionController(session: fixture.session, store: WorkbenchStore.forCatalog(store))
+        fixture.session.workbench = runtime
+        fixture.session.startLocalShell(); try await wait { fixture.session.state == .local }
+        let arguments = ["ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known.path,
+            "-o", "IdentitiesOnly=yes", "-i", fixture.directory.appendingPathComponent("identity").path, "-p", String(port), "\(NSUserName())@127.0.0.1"]
+        XCTAssertTrue(fixture.session.sendCommand(arguments.map(SessionBridge.shellQuote).joined(separator: " "), execute: true))
+        try await wait { fixture.session.state == .connected }
+        return runtime
+    }
+    func testStepConfirmationDelayDoesNotConsumeNextWaitTimeout() async throws {
+        let fixture = try TerminalFixture()
+        defer { Task { await fixture.cleanup() } }
+        let runtime = try await connectedRuntime(fixture)
+        var approvalFinished = 0.0, confirmations = 0
+        runtime.approveWorkflowStep = { _, _ in
+            confirmations += 1
+            Thread.sleep(forTimeInterval: 2.2)
+            approvalFinished = ProcessInfo.processInfo.systemUptime
+            return true
+        }
+        var step = WorkflowStep(.execute, ": # confirmed step")
+        step.requiresConfirmation = true
+        runtime.run(TerminalWorkflow(name: "confirmation delay", steps: [step, .init(.waitText, "CONFIRM_MATCH", timeout: 2)]))
+        XCTAssertEqual(confirmations, 1); XCTAssertEqual(runtime.execution?.state, .waiting)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(runtime.execution).startedAt, approvalFinished)
+        XCTAssertTrue(fixture.session.sendCommand("printf '%s%s\\n' 'CONFIRM_' 'MATCH'", execute: true))
+        try await wait { runtime.execution?.state == .completed }
+    }
+    func testSensitiveInputDelayStartsNextWaitAfterInputAndKeepsLoggingPaused() async throws {
+        let fixture = try TerminalFixture()
+        defer { Task { await fixture.cleanup() } }
+        let runtime = try await connectedRuntime(fixture)
+        runtime.startLogging()
+        var inputFinished = 0.0
+        runtime.requestWorkflowInput = { _, _ in
+            Thread.sleep(forTimeInterval: 2.2)
+            inputFinished = ProcessInfo.processInfo.systemUptime
+            return (": # non-sensitive input fixture", true)
+        }
+        runtime.run(TerminalWorkflow(name: "input delay", steps: [.init(.input, "Fixture input"), .init(.waitText, "INPUT_MATCH", timeout: 2)]))
+        XCTAssertEqual(runtime.execution?.state, .waiting)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(runtime.execution).startedAt, inputFinished)
+        XCTAssertTrue(runtime.logPaused)
+        XCTAssertTrue(fixture.session.sendCommand("printf '%s%s\\n' 'INPUT_' 'MATCH'", execute: true))
+        try await wait { runtime.execution?.state == .completed }
+        runtime.stopLogging(); await runtime.flushTranscript()
+    }
+    func testCancelledOrStoppedPromptsCannotSendOrResumeWorkflow() async throws {
+        let fixture = try TerminalFixture()
+        defer { Task { await fixture.cleanup() } }
+        let runtime = try await connectedRuntime(fixture)
+        var step = WorkflowStep(.execute, "echo SHOULD_NEVER_BE_SENT")
+        step.requiresConfirmation = true
+        runtime.approveWorkflowStep = { _, _ in false }
+        runtime.run(TerminalWorkflow(name: "cancel confirmation", steps: [step]))
+        if case .stopped = runtime.execution?.state {} else { XCTFail("Cancelled confirmation must stop the workflow") }
+        runtime.approveWorkflowStep = { [weak runtime] _, _ in runtime?.stopWorkflow(); return true }
+        runtime.run(TerminalWorkflow(name: "late confirmation", steps: [step]))
+        if case .stopped = runtime.execution?.state {} else { XCTFail("Stopped workflow must reject a late confirmation") }
+        runtime.requestWorkflowInput = { _, _ in nil }
+        runtime.run(TerminalWorkflow(name: "cancel input", steps: [.init(.input), step]))
+        if case .stopped = runtime.execution?.state {} else { XCTFail("Cancelled input must stop the workflow") }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(fixture.output.contains("SHOULD_NEVER_BE_SENT"))
+    }
     func testSingleAndTwoJumpMastersReachFinalHostWithStrictPinnedHostKeys() async throws {
         let first = try TerminalFixture(), second = try TerminalFixture(), destination = try TerminalFixture()
         defer { Task { await first.cleanup(); await second.cleanup(); await destination.cleanup() } }

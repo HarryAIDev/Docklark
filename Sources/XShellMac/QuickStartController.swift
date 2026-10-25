@@ -24,6 +24,11 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     var isLocked = false
     var restoredProfileID: UUID?
     var restoredName: String?
+    var restoredDisplayName: String? {
+        guard let restoredName, !restoredName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return restoredName
+    }
+    var tabTitle: String { restoredDisplayName ?? L10n.text("common.new_tab") }
     weak var workspace: SessionWindowController?
     let addressField = NSComboBox(frame: .zero)
     private let scroll = NSScrollView()
@@ -109,7 +114,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         clearButtonHover(); HoverTooltipController.shared.dismiss(in: document)
         tiles.forEach { $0.removeFromSuperview() }; sectionLabels.forEach { $0.removeFromSuperview() }; sectionLabels = []
         let pending = restoredProfileID.flatMap { id in workspace.store.value.connections.first { $0.id == id } }
-        titleLabel.stringValue = restoredName?.isEmpty == false ? toolText("待连接 · ", "Ready to connect · ") + restoredName! : L10n.text("quick_start.title")
+        titleLabel.stringValue = restoredDisplayName.map { toolText("待连接 · ", "Ready to connect · ") + $0 } ?? L10n.text("quick_start.title")
         subtitle.stringValue = restoredProfileID != nil && pending == nil ? toolText("连接资料不可用，请选择或新建连接", "Connection reference is unavailable; choose or create a connection") : toolText("选择连接或输入 SSH 地址", "Choose a connection or enter an SSH address")
         rowProfiles = pending.map { [$0] } ?? workspace.recents.value.profiles(in: workspace.store.value)
         var lastSection = ""

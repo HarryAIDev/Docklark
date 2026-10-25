@@ -70,6 +70,41 @@ final class WorkbenchFeatureUITests: XCTestCase {
         XCTAssertTrue(store.modify { $0.connections.removeAll() })
         let missing = workspace(store); try missing.restore(snapshot); XCTAssertFalse(missing.hasRunningSession)
     }
+    func testRestoredTabTitlesAndAccessibilitySurviveEmptyLegacyNamesAndRepeatedRoundTrips() throws {
+        let store = try store(), source = workspace(store)
+        let profile = ConnectionProfile(name: "Saved host", host: "example.invalid", username: "operator")
+        XCTAssertTrue(store.upsert(profile)); source.open(profile, startImmediately: false)
+        source.addHomeTab()
+        let emptyID = try XCTUnwrap(source.selectedTabID)
+        source.addHomeTab()
+        let customName = "  我的笔记 / Notes  "
+        try XCTUnwrap(source.tab(try XCTUnwrap(source.selectedTabID))?.home).restoredName = customName
+        let original = source.snapshot()
+        for legacyName in ["", " \n "] {
+            var snapshot = original
+            snapshot.tabs[try XCTUnwrap(snapshot.tabs.firstIndex { $0.id == emptyID })].name = legacyName
+            for _ in 0..<2 {
+                let encoded = try JSONEncoder().encode(snapshot)
+                let target = workspace(store)
+                try target.restore(JSONDecoder().decode(WorkspaceWindowSnapshot.self, from: encoded))
+                XCTAssertFalse(target.hasRunningSession); XCTAssertTrue(target.sessions.isEmpty)
+                let tabs = descendants(try XCTUnwrap(target.window?.contentView)).compactMap { $0 as? SessionTabButton }
+                XCTAssertEqual(tabs.count, 3)
+                for tab in tabs {
+                    let home = try XCTUnwrap(target.tab(tab.sessionID)?.home)
+                    let expected = home.restoredProfileID != nil ? profile.name : home.restoredName == customName ? customName : L10n.text("common.new_tab")
+                    XCTAssertTrue(tab.attributedTitle.string.hasSuffix(expected), tab.attributedTitle.string)
+                    XCTAssertEqual(tab.closeButton.accessibilityLabel(), L10n.text("session_tab_button.close", expected))
+                    XCTAssertTrue(tab.toolTip?.hasPrefix(expected + "\n") == true)
+                    let toggle = try XCTUnwrap(tab.subviews.compactMap { $0 as? NSButton }.first { $0 !== tab.closeButton })
+                    XCTAssertTrue(toggle.accessibilityLabel()?.hasSuffix(expected) == true)
+                    XCTAssertEqual(toggle.accessibilityHelp(), tab.toolTip)
+                    if home.restoredProfileID != nil { XCTAssertTrue(tab.toolTip?.contains("operator @ example.invalid : 22") == true) }
+                }
+                snapshot = target.snapshot()
+            }
+        }
+    }
     func testSensitiveSnippetMigrationStoresOnlyReferenceAndRollsBackOnCatalogFailure() async throws {
         let vault = SnippetTestVault(), store = try store(vault: vault), command = QuickCommand(name: "Token", text: "temporary-example")
         XCTAssertTrue(store.upsert(command)); var errors = 0; store.reportError = { _, _ in errors += 1 }
