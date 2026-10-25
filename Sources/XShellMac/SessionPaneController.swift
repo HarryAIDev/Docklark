@@ -29,6 +29,7 @@ final class SessionPaneController: NSViewController {
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
+    let commandTargetBorder = CommandTargetBorderView(frame: .zero)
     let accentStrip = NSView()
     let monitorBar = ResourceMonitorBar()
     private let monitorHost = WorkspaceBackgroundSurface()
@@ -181,6 +182,7 @@ final class SessionPaneController: NSViewController {
         ])
         items.append(addHost)
         tabBar.replace(items); refreshStatus()
+        updateCommandTargets()
         if reveal { revealSelectedTab() }
     }
     func revealSelectedTab() { tabToReveal = state?.selected; view.needsLayout = true }
@@ -219,6 +221,15 @@ final class SessionPaneController: NSViewController {
     func refreshActivityIndicators() {
         tabButtons.forEach { $0.updateUnreadIndicator() }
         statusAccessory.updateCount(workspace?.layout.tabs.count ?? 0, unread: workspace?.unreadCount ?? 0)
+    }
+    func updateCommandTargets() {
+        tabButtons.forEach { $0.updateCommandTarget(CommandTargetHighlights.presentation(for: $0.sessionID)) }
+        commandTargetBorder.highlight = state?.selected.map { CommandTargetHighlights.presentation(for: $0) } ?? CommandTargetHighlight()
+        if commandTargetBorder.superview == nil {
+            commandTargetBorder.frame = terminalContainer.bounds; commandTargetBorder.autoresizingMask = [.width, .height]
+            terminalContainer.addSubview(commandTargetBorder, positioned: .above, relativeTo: nil)
+        }
+        commandTargetBorder.toolTip = commandTargetBorder.highlight.description
     }
     func refreshTraffic() { statusAccessory.updateTraffic(selected?.activity.traffic ?? .init()) }
     func applyBackgroundOpacity(_ alpha: CGFloat) {

@@ -10,6 +10,10 @@ final class WorkspaceCommandController: NSObject {
     let composer = CommandComposerView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
     let scopePicker = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     let targetButton = WorkspaceHoverButton(title: L10n.text("workspace_command_controller.select_targets"), target: nil, action: nil)
+    let targetSummary = CommandTargetSummaryView(frame: .zero)
+    private(set) var targetPresentation: CommandTargetPresentation?
+    private(set) var targetPicker: CommandTargetPickerController?
+    private var knownTargetEntries: [UUID: CommandTargetEntry] = [:]
     private let groups = WorkspaceHoverPopUpButton(frame: .zero, pullsDown: false)
     let quickBar = HorizontalBar(height: 30, overlayScrolling: true, row: ShortcutStackView())
     private(set) var quickCommandsBar: WorkspaceShortcutBar!
@@ -46,7 +50,7 @@ final class WorkspaceCommandController: NSObject {
     private var stagedRequest: ScopeRequest?
     var hasTemporaryScope: Bool { stagedRequest != nil }
     var preferredHeight: Double {
-        workspace?.viewPreferences.isVisible(.composer) == false ? 0 : Double(expandedHeight + 12)
+        workspace?.viewPreferences.isVisible(.composer) == false ? 0 : Double(expandedHeight + 12 + (targetSummary.isHidden ? 0 : 30))
     }
     var workspaceProvider: () -> [SessionWindowController] = { SessionMoveCoordinator.shared.registeredWorkspaces }
     // Test injection avoids dismissing a real modal dialog from a test runner.
@@ -62,7 +66,11 @@ final class WorkspaceCommandController: NSObject {
     }
     func stop() {
         assistance.dispose()
-        if let id = workspace?.workspaceID { for (_, session) in members { session.broadcastSources.removeValue(forKey: id) } }
+        targetPicker?.close(); targetPresentation = nil
+        if let id = workspace?.workspaceID {
+            for (_, session) in members { session.broadcastSourceNames.removeValue(forKey: id); session.broadcastSources.removeValue(forKey: id) }
+        }
+        CommandTargetHighlights.remove(self)
         NotificationCenter.default.removeObserver(self); composer.resetUndoHistory()
     }
     @objc private func recipientsDidChange() { refresh() }
@@ -146,12 +154,20 @@ final class WorkspaceCommandController: NSObject {
         input.detachesHiddenViews = true; input.spacing = 6
         input.setClippingResistancePriority(.required, for: .horizontal)
         inputOverflow = HorizontalOverflowView(content: input, height: 28)
-        let root = NSStackView(views: [inputOverflow!]); root.orientation = .vertical; root.alignment = .leading
+        targetSummary.isHidden = true
+        targetSummary.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        targetSummary.showAllButton.handler = { [weak self] in self?.showCommandTargets(selecting: false) }
+        targetSummary.exitButton.handler = { [weak self] in self?.setScope(.activeSession) }
+        let root = NSStackView(views: [targetSummary, inputOverflow!]); root.orientation = .vertical; root.alignment = .leading
         rootStack = root; root.detachesHiddenViews = true
         root.spacing = 4; root.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
         inputOverflow.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true
+        targetSummary.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true
         pin(root, to: view)
-        heightConstraint = view.heightAnchor.constraint(equalToConstant: 38); heightConstraint.isActive = true
+        heightConstraint = view.heightAnchor.constraint(equalToConstant: 38)
+        // NSStackView detaches a hidden summary during layout. Let its contents win
+        // during that transition instead of producing contradictory required heights.
+        heightConstraint.priority = .defaultHigh; heightConstraint.isActive = true
         applyVisibility()
     }
     func applyVisibility() {
@@ -159,9 +175,9 @@ final class WorkspaceCommandController: NSObject {
         inputRow.isHidden = !preferences.isVisible(.composer)
         inputOverflow.isHidden = inputRow.isHidden
         view.isHidden = inputRow.isHidden
-        heightConstraint.constant = preferredHeight
-        rootStack.spacing = 0
+        rootStack.spacing = targetSummary.isHidden ? 0 : 4
         rootStack.edgeInsets = view.isHidden ? .init() : NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+        heightConstraint.constant = preferredHeight
     }
 
     private var workspaces: [SessionWindowController] {
@@ -173,6 +189,60 @@ final class WorkspaceCommandController: NSObject {
         workspaces.flatMap { window in window.sessions.map { (window, $0) } }
     }
     func currentPlan() -> CommandDeliveryPlan? { makePlan(stagedRequest) }
+    var commandTargetSelection: Set<UUID> {
+        if let stagedRequest { return stagedRequest.selected }
+        return scope == .selectedSessions ? selectedSessionIDs : Set(targetPresentation?.entries.map(\.id) ?? [])
+    }
+    func selectCommandTargets(_ ids: Set<UUID>) {
+        if stagedRequest != nil { clearDraft() }
+        scope = .selectedSessions; selectedSessionIDs = ids; refresh()
+    }
+    func availableCommandTargets() -> [CommandTargetEntry] {
+        var entries: [UUID: CommandTargetEntry] = [:]
+        for (window, session) in members {
+            let catalog = window.store.value
+            let profile = catalog.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
+            let ordinary = !session.isAuxiliaryTool && (session.state.isRemote || session.state == .switching)
+            let folder = session.isAuxiliaryTool || session.state == .local ? nil : profile.group
+            let group = folder.flatMap { path in
+                ConnectionFolder.ancestors(of: path).reversed().first { catalog.connectionFolderColors[$0] != nil }
+            } ?? folder ?? toolText(session.isAuxiliaryTool ? "容器" : "本地", session.isAuxiliaryTool ? "Containers" : "Local")
+            let ready = window.window?.attachedSheet == nil && session.canSendCommands
+            let reason: String?
+            if window.window?.attachedSheet != nil { reason = toolText("窗口有待处理的对话框", "Window has a pending dialog") }
+            else if session.isTransferring { reason = toolText("文件传输中", "File transfer in progress") }
+            else if !ready { reason = session.state == .connected ? toolText("暂不可发送（等待输入或认证）", "Not ready (input or authentication pending)") : session.statusText }
+            else { reason = nil }
+            entries[session.id] = CommandTargetEntry(id: session.id, windowID: window.workspaceID,
+                windowTitle: WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows")) + " · " + window.workspaceID.uuidString.prefix(4),
+                name: WorkspaceMenuRules.displayTitle(session.displayName), endpoint: session.endpointLabel,
+                folder: folder, folderGroup: group, folderColor: folder.flatMap { catalog.connectionFolderColor(for: $0) },
+                isOrdinarySSH: ordinary, canSend: ready, unavailableReason: reason, isMissing: false)
+        }
+        for id in commandTargetSelection where entries[id] == nil {
+            if let previous = knownTargetEntries[id] { entries[id] = previous.missing() }
+            else {
+                entries[id] = CommandTargetEntry(id: id, windowID: nil, windowTitle: "", name: String(id.uuidString.prefix(8)),
+                    endpoint: "", folder: nil, folderGroup: toolText("已关闭会话", "Closed sessions"), folderColor: nil,
+                    isOrdinarySSH: false, canSend: false, unavailableReason: toolText("会话已关闭或窗口不可用", "Session closed or window unavailable"), isMissing: true)
+            }
+        }
+        return entries.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+    private func updateTargetPresentation(_ plan: CommandDeliveryPlan?) {
+        guard let workspace else { return }
+        let available = availableCommandTargets()
+        knownTargetEntries = available.reduce(into: [:]) { $0[$1.id] = $1 }
+        let ids = Set(plan?.recipients.map(\.sessionID) ?? [])
+            .union((stagedRequest?.scope ?? scope) == .selectedSessions ? commandTargetSelection : [])
+        let presentation = CommandTargetPresentation(sourceWindowID: workspace.workspaceID,
+            sourceTitle: String(WorkspaceMenuRules.displayTitle(workspace.window?.title ?? L10n.text("common.workspace_windows")).prefix(34)) + " · " + workspace.workspaceID.uuidString.prefix(4),
+            scope: stagedRequest?.scope ?? scope, entries: available.filter { ids.contains($0.id) }, canSend: plan?.canSend == true)
+        if presentation != targetPresentation { targetPresentation = presentation; targetSummary.update(presentation) }
+        targetSummary.isHidden = !presentation.isBatch
+        applyVisibility(); workspace.updateMinimumSize()
+        targetPicker?.reload()
+    }
     private func makePlan(_ request: ScopeRequest?) -> CommandDeliveryPlan? {
         guard let workspace, workspace.acceptsCommandRouting else { return nil }
         let candidates = members.map { window, session in
@@ -242,12 +312,14 @@ final class WorkspaceCommandController: NSObject {
         sendButton.isEnabled = plan?.canSend == true
         // A draft may be composed while temporarily busy, but never sent into authentication.
         composer.isEditable = workspace?.acceptsCommandRouting == true
+        updateTargetPresentation(plan)
         let ids = Set(plan?.recipients.map(\.sessionID) ?? [])
         if let source = workspace?.workspaceID {
             for (_, session) in members {
                 if effectiveScope != .activeSession && ids.contains(session.id) {
+                    session.broadcastSourceNames[source] = targetPresentation?.sourceTitle
                     session.broadcastSources[source] = { [weak self] in self?.setScope(.activeSession) }
-                } else { session.broadcastSources.removeValue(forKey: source) }
+                } else { session.broadcastSourceNames.removeValue(forKey: source); session.broadcastSources.removeValue(forKey: source) }
             }
         }
         let details = members.filter { ids.contains($0.1.id) }.map { window, session in
@@ -257,36 +329,15 @@ final class WorkspaceCommandController: NSObject {
             L10n.text("workspace_command_controller.nwindow_wide_scopes_include_ssh_sessions_only_excluding_local")
         temporaryScopeButton.toolTip = L10n.text("workspace.cancel_temporary_target") + "\n" + (scopePicker.toolTip ?? "")
         sendButton.toolTip = plan?.canSend == true ? L10n.text("workspace_command_controller.enter_sends_and_executes_only_quick_commands_marked_as") : L10n.text("workspace_command_controller.targets_are_missing_authenticating_transferring_files_or_have_an")
+        CommandTargetHighlights.refresh()
     }
 
     @objc private func chooseTargets() {
-        let menu = NSMenu(); menu.autoenablesItems = false
-        menu.addItem(ActionMenuItem(L10n.text("workspace_command_controller.clear_selection")) { [weak self] in self?.setSelectedSessions([]) })
-        menu.addItem(.separator())
-        for window in workspaces where !window.sessions.isEmpty {
-            let ids = Set(window.sessions.map(\.id))
-            let all = ActionMenuItem(L10n.text("workspace_command_controller.window") + WorkspaceMenuRules.displayTitle(window.window?.title ?? L10n.text("common.workspace_windows")) + L10n.text("workspace_command_controller.all_sessions")) { [weak self] in
-                guard let self else { return }
-                // Snapshot only the sessions shown in this menu, not new sessions joining later.
-                if ids.isSubset(of: self.selectedSessionIDs) { self.selectedSessionIDs.subtract(ids) }
-                else { self.selectedSessionIDs.formUnion(ids) }
-                self.refresh()
-            }
-            all.state = ids.isSubset(of: selectedSessionIDs) ? .on : (ids.isDisjoint(with: selectedSessionIDs) ? .off : .mixed)
-            menu.addItem(all)
-            for session in window.sessions {
-                let id = session.id
-                let item = ActionMenuItem("    " + WorkspaceMenuRules.displayTitle(session.displayName) + " · " + session.endpointLabel) { [weak self] in
-                    guard let self else { return }
-                    if self.selectedSessionIDs.contains(id) { self.selectedSessionIDs.remove(id) }
-                    else { self.selectedSessionIDs.insert(id) }
-                    self.refresh()
-                }
-                item.state = selectedSessionIDs.contains(id) ? .on : .off; menu.addItem(item)
-            }
-            menu.addItem(.separator())
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: targetButton.bounds.height), in: targetButton)
+        showCommandTargets(selecting: true)
+    }
+    func showCommandTargets(selecting: Bool) {
+        if targetPicker == nil { targetPicker = CommandTargetPickerController(commandOwner: self) }
+        targetPicker?.present(selecting: selecting)
     }
 
     func reloadCatalog() {

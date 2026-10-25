@@ -1254,3 +1254,4 @@
 "connection_backup.missing_passwords" = "%1$@ password-authenticated connections had no saved password. Their connection details were exported; their passwords must be configured after import.";
 "connection_backup.export_finished" = "Encrypted backup exported";
 "connection_backup.working" = "Processing connection backup…";
+"connection_folders.invalid_colors" = "Folder colors must refer to existing folders and use valid RGB colors.";

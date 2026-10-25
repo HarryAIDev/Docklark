@@ -143,12 +143,15 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             batchButton = batch; tools.addArrangedSubview(batch)
             tools.addArrangedSubview(ToolActionButton(toolText("从模板新建…", "New from template…")) { [weak self] in self?.newFromTemplate() })
             tools.addArrangedSubview(ToolActionButton(toolText("显示列…", "Columns…")) { [weak self] in self?.showColumns() })
+            let folderColor = ToolActionButton(toolText("目录颜色…", "Folder color…")) { [weak self] in self?.showFolderColors() }
+            folderColor.identifier = .init("Docklark.Folder.Color"); tools.addArrangedSubview(folderColor)
         }
         let sidebar = NSScrollView(); sidebar.hasVerticalScroller = true; sidebar.documentView = outline
         let folderColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("folder")); folderColumn.width = 195
         outline.addTableColumn(folderColumn); outline.outlineTableColumn = folderColumn
         outline.headerView = nil; outline.dataSource = self; outline.delegate = self; outline.rowHeight = 28
         outline.style = .sourceList
+        if kind == .connections { outline.menu = NSMenu(); outline.menu?.delegate = self }
         outline.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogGroups")
         let root = NSView(); window.contentView = root
         for view in [search, buttons, tools, sidebar, scroll, status] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
@@ -301,13 +304,27 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? CatalogGroupNode)?.children.count ?? roots.count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? CatalogGroupNode)?.children ?? roots)[index] }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? CatalogGroupNode).map { !$0.children.isEmpty } ?? false }
-    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { label((item as? CatalogGroupNode)?.title ?? "") }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = item as? CatalogGroupNode else { return nil }
+        guard kind == .connections, let path = node.path else { return label(node.title) }
+        return FolderColorStyle.label(node.title, color: store.value.connectionFolderColor(for: path))
+    }
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !rebuilding, let node = outline.item(atRow: outline.selectedRow) as? CatalogGroupNode else { return }
         folder = node.path; favoritesOnly = node.favorites; reload()
     }
     func controlTextDidChange(_ obj: Notification) { reload() }
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === outline.menu {
+            if outline.clickedRow >= 0 { outline.selectRowIndexes(IndexSet(integer: outline.clickedRow), byExtendingSelection: false) }
+            menu.removeAllItems(); menu.autoenablesItems = false
+            guard let folder else { return }
+            let color = NSMenuItem(title: toolText("目录颜色", "Folder color"), action: nil, keyEquivalent: "")
+            color.submenu = makeFolderColorMenu(for: folder); menu.addItem(color)
+            menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() })
+            menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.delete_folder")) { [weak self] in self?.removeFolder() })
+            return
+        }
         if table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) { table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false) }
         menu.removeAllItems(); menu.autoenablesItems = false
         if kind == .commands {
@@ -478,6 +495,17 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     private func askText(_ title: String, value: String) -> String? {
         requestConnectionFolder(title, value: value)
+    }
+    func makeFolderColorMenu(for path: String) -> NSMenu {
+        let catalog = store.value
+        let inherited = ConnectionFolder.parent(of: path).flatMap { catalog.connectionFolderColor(for: $0) }
+        return FolderColorStyle.menu(value: catalog.connectionFolderColors[path], inherited: inherited) { [weak self] color in
+            self?.mutate { try $0.setConnectionFolderColor(color, for: path) }
+        }
+    }
+    private func showFolderColors() {
+        guard let folder else { message(L10n.text("catalog_manager_controller.select_a_folder_in_the_sidebar_first")); return }
+        makeFolderColorMenu(for: folder).popUp(positioning: nil, at: .zero, in: outline)
     }
     private func addFolder() {
         guard let path = askText(L10n.text("catalog_manager_controller.new_group_folder_2"), value: folder.map { $0 + L10n.text("catalog_manager_controller.new_group") } ?? L10n.text("catalog_manager_controller.new_group_2")) else { return }

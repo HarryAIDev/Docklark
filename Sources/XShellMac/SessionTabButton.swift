@@ -6,7 +6,8 @@ final class WorkspaceTabAppearance {
     static let defaultRGB: UInt32 = 0xD9D9D9
     var colorOverride: UInt32?
     var connectionColor: UInt32?
-    var color: UInt32? { colorOverride ?? connectionColor }
+    var folderColor: UInt32?
+    var color: UInt32? { colorOverride ?? connectionColor ?? folderColor }
 }
 
 @MainActor
@@ -22,8 +23,11 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     private(set) var fillColor = NSColor.clear
     private let fullTitle: String
     private let baseToolTip: String
+    private var titleWidth: CGFloat = 0
+    private var tabWidthConstraint: NSLayoutConstraint!
     private(set) var hasUnreadOutput = false
     private var hasBell = false
+    private(set) var commandTarget = CommandTargetHighlight()
     private let bellImage = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: L10n.text("terminal_improvements.bell"))?
         .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
     private let unreadImage = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: L10n.text("activity.unread"))?
@@ -52,7 +56,9 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         fullTitle = [showsStatus ? status.symbol : nil,
                      preferences.shows(.numbers) ? String(index + 1) : nil,
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")
-        baseToolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", displayName, tab.session?.endpointLabel ?? pendingEndpoint ?? L10n.text("common.quick_connect"))
+        let profile = tab.session.map { session in pane.workspace?.store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile }
+        baseToolTip = L10n.text("session_tab_button.n_ndrag_to_reorder_split_or_move_to_a", displayName, tab.session?.endpointLabel ?? pendingEndpoint ?? L10n.text("common.quick_connect")) +
+            (profile.map { "\n" + L10n.text("common.folder") + "：" + ConnectionFolder.displayPath($0.group) } ?? "")
         closeButton = ActionButton("×") { [weak workspace = pane.workspace, id = tab.id] in workspace?.closeTab(id) }
         super.init(frame: .zero)
         hoverFeedback.onStyleChanged = { [weak self] active in
@@ -70,8 +76,10 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         closeButton.toolTip = L10n.text("session_tab_button.close_this_tab"); closeButton.setAccessibilityLabel(L10n.text("session_tab_button.close", displayName))
         closeButton.translatesAutoresizingMaskIntoConstraints = false; addSubview(closeButton)
         let measured = (fullTitle as NSString).size(withAttributes: [.font: font]).width
+        titleWidth = ceil(measured) + 44
+        tabWidthConstraint = widthAnchor.constraint(equalToConstant: min(260, max(108, titleWidth)))
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: min(260, max(108, ceil(measured) + 44))),
+            tabWidthConstraint,
             heightAnchor.constraint(equalToConstant: 28),
             selectButton.leadingAnchor.constraint(equalTo: leadingAnchor), selectButton.topAnchor.constraint(equalTo: topAnchor),
             selectButton.bottomAnchor.constraint(equalTo: bottomAnchor), selectButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor),
@@ -123,7 +131,20 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
             fillColor.setFill(); shape.fill()
             if hasKeyboardFocus { NSColor.keyboardFocusIndicatorColor.setStroke(); shape.lineWidth = 2; shape.stroke() }
         }
-        attributedTitle.draw(in: NSRect(x: 9, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39 - (hasUnreadOutput ? 18 : 0)), height: 16))
+        if commandTarget.isTarget {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
+            NSColor.windowBackgroundColor.setStroke(); shape.lineWidth = 4; shape.stroke()
+            (commandTarget.isBlocked ? NSColor.systemOrange : NSColor.controlAccentColor).setStroke()
+            shape.lineWidth = commandTarget.isPrimary ? 2 : 1
+            if !commandTarget.isPrimary { shape.setLineDash([3, 3], count: 2, phase: 0) }
+            shape.stroke()
+            let symbol = commandTarget.isPrimary ? "paperplane.fill" : "paperplane"
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: commandTarget.description)?
+                .withSymbolConfiguration(.init(paletteColors: [SearchColorSettings.color(RGBColor.contrastingForeground(fillColor.rgbValue ?? 0))]))
+            image?.draw(in: NSRect(x: 8, y: (bounds.height - 12) / 2, width: 12, height: 12))
+        }
+        let targetInset: CGFloat = commandTarget.isTarget ? 17 : 0
+        attributedTitle.draw(in: NSRect(x: 9 + targetInset, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39 - targetInset - (hasUnreadOutput ? 18 : 0)), height: 16))
         if hasUnreadOutput {
             (hasBell ? bellImage : unreadImage)?.draw(in: NSRect(x: bounds.width - 43, y: (bounds.height - 14) / 2, width: 14, height: 14))
         }
@@ -134,11 +155,21 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         guard hasUnreadOutput != unread || hasBell != bell else { return }
         hasBell = bell
         hasUnreadOutput = unread
-        let description = unread ? L10n.text(bell ? "terminal_improvements.bell" : "activity.unread") : ""
-        toolTip = baseToolTip + (unread ? "\n" + description : "")
-        selectButton.setAccessibilityHelp(toolTip)
-        selectButton.setAccessibilityLabel(fullTitle + (unread ? " · " + description : ""))
+        updateTargetAccessibility()
         invalidateAppearance()
+    }
+    func updateCommandTarget(_ value: CommandTargetHighlight) {
+        guard value != commandTarget else { return }
+        commandTarget = value
+        tabWidthConstraint.constant = min(260, max(108, titleWidth + (value.isTarget ? 17 : 0)))
+        updateTargetAccessibility(); invalidateAppearance()
+    }
+    private func updateTargetAccessibility() {
+        let unread = hasUnreadOutput ? L10n.text(hasBell ? "terminal_improvements.bell" : "activity.unread") : ""
+        let details = [unread, commandTarget.description].filter { !$0.isEmpty }.joined(separator: "\n")
+        toolTip = baseToolTip + (details.isEmpty ? "" : "\n" + details)
+        selectButton.setAccessibilityHelp(toolTip)
+        selectButton.setAccessibilityLabel(fullTitle + (details.isEmpty ? "" : " · " + details))
     }
     fileprivate var hasKeyboardFocus: Bool { window?.firstResponder === selectButton }
     fileprivate func invalidateAppearance() {

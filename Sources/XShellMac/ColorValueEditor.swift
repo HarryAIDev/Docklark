@@ -58,6 +58,8 @@ final class TabColorPicker: NSStackView {
     var isValid: Bool { useDefault.state == .on || color.isValid }
     init(value: UInt32?) {
         super.init(frame: .zero)
+        useDefault.title = toolText("继承目录颜色", "Inherit folder color")
+        useDefault.toolTip = toolText("目录未设置颜色时使用默认浅灰色。", "Use light gray when the folder has no color.")
         orientation = .horizontal; spacing = 12
         addArrangedSubview(useDefault); addArrangedSubview(color)
         useDefault.target = self; useDefault.action = #selector(toggleDefault)

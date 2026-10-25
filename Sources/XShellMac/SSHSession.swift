@@ -80,6 +80,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var approveClipboardRead: (() -> Bool)?
     var broadcastSources: [UUID: () -> Void] = [:] { didSet { updateBroadcastIndicator() } }
+    var broadcastSourceNames: [UUID: String] = [:]
     private let broadcastButton = NSButton(title: "", target: nil, action: nil)
     private var askPassContext: SSHAskPassContext?
     private let passwords: any PasswordVault
@@ -933,8 +934,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func updateBroadcastIndicator() {
         broadcastButton.isHidden = broadcastSources.isEmpty
-        broadcastButton.title = L10n.text("terminal_improvements.broadcast_target")
-        broadcastButton.toolTip = L10n.text("terminal_improvements.broadcast_help")
+        let names = broadcastSources.keys.compactMap { broadcastSourceNames[$0] }.sorted()
+        let sources = names.joined(separator: "、")
+        let caption = names.count > 1 ? toolText("\(names.count) 个命令栏", "\(names.count) composers") : sources
+        broadcastButton.title = L10n.text("terminal_improvements.broadcast_target") + (names.isEmpty ? "" : " · " + caption)
+        broadcastButton.toolTip = L10n.text("terminal_improvements.broadcast_help") + (names.isEmpty ? "" : "\n" + toolText("来源：", "Sources: ") + sources)
+        broadcastButton.setAccessibilityLabel(broadcastButton.toolTip)
     }
     @objc private func stopBroadcast() { Array(broadcastSources.values).forEach { $0() } }
 

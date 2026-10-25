@@ -153,6 +153,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         let currentProfile = store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
         session.terminal.configureColors(id: currentProfile.terminalPaletteID, legacy: currentProfile.terminalColorScheme)
         session.tabAppearance.connectionColor = currentProfile.tabColorRGB
+        session.tabAppearance.folderColor = store.value.connectionFolderColor(for: currentProfile.group)
         session.terminal.onReconnect = { [weak self, weak session] in if let id = session?.id { self?.reconnect(id) } }
         session.terminal.onDisconnect = { [weak self, weak session] in if let id = session?.id { self?.disconnect(id) } }
         session.terminal.onFind = { [weak self, weak session] in
@@ -252,6 +253,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             if let profile = store.value.connections.first(where: { $0.id == session.profile.id }) {
                 session.terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
                 session.tabAppearance.connectionColor = profile.tabColorRGB
+                session.tabAppearance.folderColor = store.value.connectionFolderColor(for: profile.group)
                 session.workbench?.connectionSettings = profile.workbench; session.workbench?.settingsChanged()
             }
         }
@@ -317,6 +319,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if changed { searchController?.workspaceChanged() }
     }
     private func refreshAll() {
+        for entry in storage.values {
+            let profile = entry.session.map { session in store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile }
+                ?? entry.home?.restoredProfileID.flatMap { id in store.value.connections.first { $0.id == id } }
+            entry.appearance.connectionColor = profile?.tabColorRGB
+            entry.appearance.folderColor = profile.flatMap { store.value.connectionFolderColor(for: $0.group) }
+        }
         toolPanels?.refreshSession()
         panes.values.forEach { $0.refresh() }
         applyBackgroundSettings()
@@ -460,7 +468,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         else { focusSelected() }
     }
     func stopSession() { sessions.forEach { $0.close() } }
-    func windowDidBecomeKey(_ notification: Notification) { onFocused?(); markVisibleSessionsRead() }
+    func windowDidBecomeKey(_ notification: Notification) { onFocused?(); CommandTargetHighlights.activate(commandController); markVisibleSessionsRead() }
     func windowDidDeminiaturize(_ notification: Notification) { markVisibleSessionsRead() }
     func windowDidChangeOcclusionState(_ notification: Notification) { markVisibleSessionsRead() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -488,7 +496,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         updateMinimumSize(); refreshAll()
         if hidesFocusedComposer { focusSelected() }
     }
-    private func updateMinimumSize() {
+    func updateMinimumSize() {
         guard !updatingMinimumSize else { return }
         updatingMinimumSize = true; defer { updatingMinimumSize = false }
         panes.values.forEach { $0.updateTerminalMinimum() }

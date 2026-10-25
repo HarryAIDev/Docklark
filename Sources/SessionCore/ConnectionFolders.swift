@@ -32,6 +32,22 @@ public enum ConnectionFolder {
 }
 
 extension Catalog {
+    public func connectionFolderColor(for path: String) -> UInt32? {
+        ConnectionFolder.ancestors(of: path).reversed().compactMap { connectionFolderColors[$0] }.first
+    }
+    public func tabColor(for profile: ConnectionProfile) -> UInt32? {
+        profile.tabColorRGB ?? connectionFolderColor(for: profile.group)
+    }
+    public mutating func setConnectionFolderColor(_ color: UInt32?, for path: String) throws {
+        try ConnectionFolder.validate(path)
+        guard allConnectionFolders.contains(path), color.map({ $0 <= 0xFFFFFF }) ?? true else {
+            throw ConfigurationError(L10n.text("connection_folders.invalid_colors"))
+        }
+        connectionFolderColors[path] = color
+        if color != nil {
+            connectionFolders = Array(Set(connectionFolders + ConnectionFolder.ancestors(of: path))).sorted()
+        }
+    }
     public var allConnectionFolders: [String] {
         Set((["默认"] + connectionFolders + connections.map(\.group)).flatMap(ConnectionFolder.ancestors))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -55,6 +71,9 @@ extension Catalog {
             throw ConfigurationError(L10n.text("connection_folders.the_destination_folder_already_exists_folders_will_not_be"))
         }
         var next = self
+        next.connectionFolderColors = Dictionary(uniqueKeysWithValues: connectionFolderColors.map { key, color in
+            (ConnectionFolder.contains(key, in: path) ? destination + key.dropFirst(path.count) : key, color)
+        })
         next.connectionFolders = Array(Set(connectionFolders.filter { !ConnectionFolder.contains($0, in: path) } +
             targets.flatMap(ConnectionFolder.ancestors))).sorted()
         for index in next.connections.indices where ConnectionFolder.contains(next.connections[index].group, in: path) {
@@ -68,6 +87,7 @@ extension Catalog {
         guard path != "默认", allConnectionFolders.contains(path) else { throw ConfigurationError(L10n.text("connection_folders.the_default_folder_cannot_be_deleted_or_the_original")) }
         var next = self
         next.connectionFolders.removeAll { ConnectionFolder.contains($0, in: path) }
+        next.connectionFolderColors = connectionFolderColors.filter { !ConnectionFolder.contains($0.key, in: path) }
         let destination = ConnectionFolder.parent(of: path) ?? "默认"
         for index in next.connections.indices where ConnectionFolder.contains(next.connections[index].group, in: path) {
             next.connections[index].group = destination; next.connections[index].modifiedAt = Date()
@@ -93,11 +113,24 @@ public struct ConnectionArchive: Codable, Sendable {
     public var folders: [String]
     public var connections: [ConnectionProfile]
     public var palettes: [TerminalPalette]
+    public var folderColors: [String: UInt32]
+    private enum CodingKeys: String, CodingKey { case format, version, folders, connections, palettes, folderColors }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        format = try values.decode(String.self, forKey: .format)
+        version = try values.decode(Int.self, forKey: .version)
+        folders = try values.decode([String].self, forKey: .folders)
+        connections = try values.decode([ConnectionProfile].self, forKey: .connections)
+        palettes = try values.decode([TerminalPalette].self, forKey: .palettes)
+        folderColors = try values.decodeIfPresent([String: UInt32].self, forKey: .folderColors) ?? [:]
+    }
     public init(catalog: Catalog, ids: Set<UUID>? = nil) {
         connections = catalog.connections.filter { ids == nil || ids!.contains($0.id) }.map {
             var copy = $0; copy.identityFile = ""; copy.authentication = .interactive; return copy
         }
         folders = ids == nil ? catalog.connectionFolders : []
+        let relevant = Set(connections.flatMap { ConnectionFolder.ancestors(of: $0.group) })
+        folderColors = catalog.connectionFolderColors.filter { ids == nil || relevant.contains($0.key) }
         palettes = catalog.terminalPalettes
     }
     public func encoded() throws -> Data {
@@ -116,7 +149,7 @@ public struct ConnectionArchive: Codable, Sendable {
             throw ConfigurationError(L10n.text("connection_folders.unsupported_docklark_connection_archive_xshell_proprietary_files_cannot_be"))
         }
         var check = Catalog(); check.connections = connections
-        check.connectionFolders = folders; check.terminalPalettes = palettes
+        check.connectionFolders = folders; check.terminalPalettes = palettes; check.connectionFolderColors = folderColors
         try check.validate()
     }
     public func appending(to catalog: Catalog) throws -> Catalog {
@@ -128,6 +161,9 @@ public struct ConnectionArchive: Codable, Sendable {
         var ids: [UUID: UUID] = [:]
         var usedIDs = Set(catalog.connections.map(\.id)).union(connections.map(\.id))
         next.connectionFolders = Array(Set(catalog.connectionFolders + folders)).sorted()
+        for (path, color) in folderColors where next.connectionFolderColors[path] == nil {
+            next.connectionFolderColors[path] = color
+        }
         var remapped: [String: String] = [:]
         for palette in palettes {
             if let existing = next.terminalPalettes.first(where: { $0.id == palette.id }) {

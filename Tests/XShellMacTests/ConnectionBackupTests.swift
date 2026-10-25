@@ -40,6 +40,15 @@ final class ConnectionBackupCryptoTests: XCTestCase {
             XCTAssertThrowsError(try EncryptedConnectionArchive.open(changed, passphrase: "fixture passphrase"))
         }
     }
+    func testEncryptedArchiveRetainsFolderColorsAndInheritance() throws {
+        var catalog = Catalog()
+        catalog.connections = [ConnectionProfile(name: "prod", host: "prod.example.test", username: "demo", group: "生产/云")]
+        try catalog.setConnectionFolderColor(0xE57373, for: "生产")
+        let data = try EncryptedConnectionArchive.seal(.init(archive: ConnectionArchive(catalog: catalog)), passphrase: "test-only")
+        let restored = try EncryptedConnectionArchive.open(data, passphrase: "test-only").archive.appending(to: Catalog())
+        XCTAssertEqual(restored.connectionFolderColors, catalog.connectionFolderColors)
+        XCTAssertEqual(restored.tabColor(for: restored.connections[0]), 0xE57373)
+    }
     func testUnsupportedHeadersTruncationAndSizeLimitsAreRejected() throws {
         let data = try EncryptedConnectionArchive.seal(contents(), passphrase: "fixture")
         for offset in [0, EncryptedConnectionArchive.magic.count, EncryptedConnectionArchive.magic.count + 1,

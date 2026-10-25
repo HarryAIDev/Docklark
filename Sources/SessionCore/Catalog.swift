@@ -148,10 +148,12 @@ public struct Catalog: Codable, Equatable, Sendable {
     public var terminalPalettes: [TerminalPalette] = []
     /// Explicit paths retain empty folders; legacy connection groups are also shown.
     public var connectionFolders: [String] = []
+    /// Explicit folder colors; descendants inherit the nearest configured ancestor.
+    public var connectionFolderColors: [String: UInt32] = [:]
     /// Independent names retain empty quick-command groups without changing command identities.
     public var commandGroups: [String] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, favoriteOrder, terminalPalettes, connectionFolders, commandGroups }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, connections, commands, favoriteOrder, terminalPalettes, connectionFolders, connectionFolderColors, commandGroups }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -159,6 +161,7 @@ public struct Catalog: Codable, Equatable, Sendable {
         commands = try values.decode([QuickCommand].self, forKey: .commands)
         favoriteOrder = try values.decodeIfPresent([UUID].self, forKey: .favoriteOrder) ?? []
         connectionFolders = try values.decodeIfPresent([String].self, forKey: .connectionFolders) ?? []
+        connectionFolderColors = try values.decodeIfPresent([String: UInt32].self, forKey: .connectionFolderColors) ?? [:]
         commandGroups = try values.decodeIfPresent([String].self, forKey: .commandGroups) ?? []
         terminalPalettes = try values.decodeIfPresent([TerminalPalette].self, forKey: .terminalPalettes) ?? []
     }
@@ -172,6 +175,12 @@ public struct Catalog: Codable, Equatable, Sendable {
             throw ConfigurationError(L10n.text("catalog.the_configuration_contains_too_many_folders_or_duplicate_folders"))
         }
         try connectionFolders.forEach { try ConnectionFolder.validate($0) }
+        let folders = Set(allConnectionFolders)
+        guard connectionFolderColors.count <= 10000,
+              connectionFolderColors.allSatisfy({ folders.contains($0.key) && $0.value <= 0xFFFFFF }) else {
+            throw ConfigurationError(L10n.text("connection_folders.invalid_colors"))
+        }
+        try connectionFolderColors.keys.forEach { try ConnectionFolder.validate($0) }
         // Allow 10,000 legacy command groups plus the fixed default group.
         guard commandGroups.count <= 10001, Set(commandGroups).count == commandGroups.count else {
             throw ConfigurationError(L10n.text("command_groups.invalid_list"))

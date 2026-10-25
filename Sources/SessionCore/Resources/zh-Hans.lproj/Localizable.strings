@@ -1254,3 +1254,4 @@
 "connection_backup.missing_passwords" = "%1$@ 条密码认证连接未找到已保存密码，已仅导出连接信息；导入后需要重新设置密码。";
 "connection_backup.export_finished" = "加密备份已导出";
 "connection_backup.working" = "正在处理连接备份，请稍候…";
+"connection_folders.invalid_colors" = "目录颜色必须引用已有目录并使用有效的 RGB 颜色。";
