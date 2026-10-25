@@ -46,6 +46,8 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private var removeGroupButton: NSButton?
     private var moveGroupButton: NSButton?
     private var keyManager: SSHKeyManagerController?
+    private var archiveTask: Task<Void, Never>?
+    private var archiveButtons: [NSButton] = []
     var requestCommandGroupName: @MainActor (String?) -> String? = CommandGroupDialogs.name
     var chooseCommandGroup: ([String], String, String, String) -> String? = { CommandGroupDialogs.destination($0, title: $1, detail: $2, accept: $3) }
     var confirmEmptyCommandGroupDeletion: (String) -> Bool = {
@@ -102,12 +104,14 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         primaryViews.append(connectButton)
         let buttons = NSStackView(views: primaryViews)
         buttons.spacing = 5
+        let importButton = ToolActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() }
+        let exportButton = ToolActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() }
+        archiveButtons = [importButton, exportButton]
         let tools = NSStackView(views: kind == .connections ? [
             ToolActionButton(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() },
             ToolActionButton(L10n.text("catalog_manager_controller.delete_folder")) { [weak self] in self?.removeFolder() },
             ToolActionButton(L10n.text("catalog_manager_controller.move_to_folder")) { [weak self] in self?.moveToFolder() },
-            ToolActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() },
-            ToolActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() },
+            importButton, exportButton,
             ToolActionButton(L10n.text("catalog_manager_controller.key_manager")) { [weak self] in self?.manageKeys() },
             ToolActionButton(L10n.text("catalog_manager_controller.clear_sorting")) { [weak self] in self?.table.sortDescriptors = [] }
         ] : [])
@@ -153,7 +157,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     override func showWindow(_ sender: Any?) { isClosed = false; super.showWindow(sender) }
-    func windowWillClose(_ notification: Notification) { isClosed = true }
+    func windowWillClose(_ notification: Notification) { isClosed = true; archiveTask?.cancel() }
     func windowDidResize(_ notification: Notification) { fitCommandColumns() }
     private func fitCommandColumns() {
         guard kind == .commands, let scroll = table.enclosingScrollView else { return }
@@ -428,25 +432,86 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         connectionActions.move(selectedIDs, defaultFolder: folder ?? "默认")
     }
     private func importConnections() {
+        guard archiveTask == nil else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
-        panel.message = L10n.text("catalog_manager_controller.import_a_docklark_json_archive_adds_connections_without_overwriting")
+        panel.message = L10n.text("connection_backup.import_description")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try SSHKeyLibrary.readRegularFile(url, maximumBytes: 8 * 1024 * 1024)
-            let archive = try ConnectionArchive.decode(data)
-            guard confirm(L10n.plural("catalog_manager_controller.import_connections", count: archive.connections.count), L10n.text("catalog_manager_controller.connections_will_not_be_opened_or_overwritten_authentication_is"), accept: L10n.text("common.import")) else { return }
-            mutate { $0 = try archive.appending(to: $0) }
-        } catch { message(L10n.text("catalog_manager_controller.import_failed_original_configuration_unchanged"), error.localizedDescription) }
+        runArchiveOperation(failureTitle: L10n.text("catalog_manager_controller.import_failed_original_configuration_unchanged")) { [self] in
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SSHKeyLibrary.readRegularFile(url, maximumBytes: EncryptedConnectionArchive.maximumBytes)
+            }.value
+            try checkArchiveOperation()
+            let contents: ConnectionBackupContents
+            if EncryptedConnectionArchive.isEncrypted(data) {
+                var retrying = false
+                var decoded: ConnectionBackupContents?
+                while decoded == nil {
+                    try checkArchiveOperation()
+                    guard let passphrase = ConnectionImportDialogs.passphrase(retrying: retrying) else { return }
+                    do {
+                        decoded = try await Task.detached(priority: .userInitiated) {
+                            try EncryptedConnectionArchive.open(data, passphrase: passphrase)
+                        }.value
+                    } catch ConnectionBackupError.cannotDecrypt { retrying = true }
+                    catch ConnectionBackupError.emptyPassphrase { retrying = true }
+                }
+                contents = decoded!
+            } else { contents = ConnectionBackupContents(archive: try ConnectionArchive.decode(data)) }
+            try checkArchiveOperation()
+            let detail = contents.passwords.isEmpty
+                ? L10n.text("catalog_manager_controller.connections_will_not_be_opened_or_overwritten_authentication_is")
+                : L10n.text("connection_backup.import_confirmation", String(contents.passwords.count))
+            guard confirm(L10n.plural("catalog_manager_controller.import_connections", count: contents.archive.connections.count), detail,
+                          accept: L10n.text("common.import")) else { return }
+            _ = await store.importConnections(contents, ifCurrent: { [weak self] in self?.isPresented == true && self?.isClosed == false })
+        }
     }
     private func exportConnections() {
+        guard archiveTask == nil else { return }
         let ids = selectedIDs
         let panel = NSSavePanel(); panel.nameFieldStringValue = "Docklark-connections.json"
-        panel.message = ids.isEmpty ? L10n.text("catalog_manager_controller.export_all_connections_passwords_and_private_key_paths_are") : L10n.plural("catalog_manager_controller.export_selected_connections_passwords_and_private_key_paths_are", count: ids.count)
+        let options = ConnectionExportOptions(panel: panel, selectedCount: ids.count)
+        defer { options.clearSecrets(); panel.delegate = nil }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try ConnectionArchive(catalog: store.value, ids: ids.isEmpty ? nil : ids).encoded()
+        let includePasswords = options.isEncrypted
+        let passphrase = options.passphrase.stringValue
+        runArchiveOperation(failureTitle: L10n.text("common.export_failed")) { [self] in
+            let snapshot = try await store.connectionExportSnapshot(ids: ids.isEmpty ? nil : ids, includePasswords: includePasswords)
+            try checkArchiveOperation()
+            let data = try await Task.detached(priority: .userInitiated) {
+                if includePasswords { return try EncryptedConnectionArchive.seal(snapshot.contents, passphrase: passphrase) }
+                return try snapshot.contents.archive.encoded()
+            }.value
+            try checkArchiveOperation()
             try SSHKeyLibrary.exportData(data, to: url)
-        } catch { message(L10n.text("common.export_failed"), error.localizedDescription) }
+            if includePasswords {
+                var detail = L10n.text("connection_backup.export_result", String(snapshot.contents.archive.connections.count), String(snapshot.contents.passwords.count))
+                if snapshot.missingPasswordCount > 0 {
+                    detail += "\n" + L10n.text("connection_backup.missing_passwords", String(snapshot.missingPasswordCount))
+                }
+                message(L10n.text("connection_backup.export_finished"), detail)
+            }
+        }
+    }
+    private func checkArchiveOperation() throws {
+        try Task.checkCancellation()
+        guard !isClosed, isPresented else { throw CancellationError() }
+    }
+    private func runArchiveOperation(failureTitle: String, _ work: @escaping @MainActor () async throws -> Void) {
+        guard archiveTask == nil else { return }
+        archiveButtons.forEach { $0.isEnabled = false }
+        status.stringValue = L10n.text("connection_backup.working")
+        archiveTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                archiveTask = nil
+                archiveButtons.forEach { $0.isEnabled = true }
+                reload()
+            }
+            do { try await work() }
+            catch is CancellationError {}
+            catch { if !isClosed, isPresented { message(failureTitle, error.localizedDescription) } }
+        }
     }
     private func manageKeys() {
         if keyManager == nil { keyManager = SSHKeyManagerController(referencedPaths: store.value.connections.map(\.identityFile)) }

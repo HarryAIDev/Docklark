@@ -55,4 +55,4 @@ docs: 将仓库指南改为中文并规范修改摘要
 
 ## 安全与兼容性
 
-密码仅存储在 macOS 钥匙串中，不写入 JSON、命令行参数、环境变量或日志。保留 SSH 主机指纹确认、现有 Bundle ID，以及 `~/Library/Application Support/XShellMac/catalog.json` 的兼容性。禁止提交凭据或生成的构建产物。
+运行时密码仅存储在 macOS 钥匙串中，不写入 JSON、命令行参数、环境变量或日志。用户主动勾选导出密码时允许生成口令保护的加密备份；明文载荷只在内存中处理，不生成明文备份或缓存，不保存备份口令。保留 SSH 主机指纹确认、现有 Bundle ID，以及 `~/Library/Application Support/XShellMac/catalog.json` 的兼容性。禁止提交凭据或生成的构建产物。

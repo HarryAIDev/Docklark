@@ -20,14 +20,21 @@ struct PasswordMigrationProgress: Equatable, Sendable {
 }
 
 enum PasswordVaultError: Error, LocalizedError {
-    case invalidFormat, verificationFailed, migrationRequired
+    case invalidFormat, verificationFailed, migrationRequired, batchUnavailable, insertionConflict
     var errorDescription: String? {
         switch self {
         case .invalidFormat: L10n.text("password_vault.invalid_format")
         case .verificationFailed: L10n.text("password_vault.verification_failed")
         case .migrationRequired: L10n.text("password_vault.migration_required")
+        case .batchUnavailable: L10n.text("connection_backup.batch_unavailable")
+        case .insertionConflict: L10n.text("connection_backup.credential_conflict")
         }
     }
+}
+
+/// Compensation touches only this insertion, never restores a stale copy of the whole vault.
+struct PasswordVaultInsertion: Sendable {
+    let passwords: [String: String]
 }
 
 @MainActor
@@ -35,12 +42,17 @@ protocol PasswordVault {
     func password(account: String) async throws -> String?
     func save(_ password: String, account: String) async throws
     func remove(account: String) async throws
+    func insertPasswords(_ passwords: [String: String]) async throws -> PasswordVaultInsertion
+    func rollbackInsertion(_ insertion: PasswordVaultInsertion) async throws
     /// Attributes only: never requests legacy secret data.
     func legacyAccounts() async throws -> Set<String>
     func migrate(accounts: [String], progress: @escaping @MainActor (PasswordMigrationProgress) -> Void) async throws
 }
 
 extension PasswordVault {
+    // Preview/test vaults without a batch implementation must fail before writing anything.
+    func insertPasswords(_ passwords: [String: String]) async throws -> PasswordVaultInsertion { throw PasswordVaultError.batchUnavailable }
+    func rollbackInsertion(_ insertion: PasswordVaultInsertion) async throws { throw PasswordVaultError.batchUnavailable }
     func legacyAccounts() async throws -> Set<String> { [] }
     func migrate(accounts: [String], progress: @escaping @MainActor (PasswordMigrationProgress) -> Void) async throws {}
 }
@@ -197,6 +209,34 @@ private final class PasswordVaultWorker: @unchecked Sendable {
         try commit(next)
         try cleanup(account: account)
     }
+    func insertPasswords(_ passwords: [String: String]) throws -> PasswordVaultInsertion {
+        try load()
+        let legacy = try backend.legacyAccounts()
+        for (account, password) in passwords {
+            guard !account.isEmpty, payload!.passwords[account] == nil,
+                  !payload!.handledAccounts.contains(account), !legacy.contains(account) else {
+                throw PasswordVaultError.insertionConflict
+            }
+            try SSHPasswordPolicy.validate(password)
+        }
+        var next = payload!
+        next.passwords.merge(passwords) { _, new in new }
+        next.handledAccounts.formUnion(passwords.keys)
+        if !passwords.isEmpty { try commit(next) }
+        return PasswordVaultInsertion(passwords: passwords)
+    }
+    func rollbackInsertion(_ insertion: PasswordVaultInsertion) throws {
+        try load()
+        guard insertion.passwords.allSatisfy({ payload!.passwords[$0.key] == $0.value }) else {
+            throw PasswordVaultError.verificationFailed
+        }
+        var next = payload!
+        for account in insertion.passwords.keys {
+            next.passwords.removeValue(forKey: account)
+            next.handledAccounts.remove(account); next.pendingCleanup.remove(account)
+        }
+        if !insertion.passwords.isEmpty { try commit(next) }
+    }
     /// Read-back must precede deletion, including retries after a previous process crashed.
     func cleanup(account: String) throws {
         guard payload!.pendingCleanup.contains(account) else { return }
@@ -262,6 +302,15 @@ final class KeychainPasswords: PasswordVault {
     func remove(account: String) async throws {
         try await unlock(); try Task.checkCancellation()
         try await perform { try $0.remove(account: account) }
+    }
+    func insertPasswords(_ passwords: [String: String]) async throws -> PasswordVaultInsertion {
+        try await unlock(); try Task.checkCancellation()
+        return try await perform { try $0.insertPasswords(passwords) }
+    }
+    func rollbackInsertion(_ insertion: PasswordVaultInsertion) async throws {
+        // Compensation must run even when the importing task has been cancelled.
+        try await unlock()
+        try await perform { try $0.rollbackInsertion(insertion) }
     }
     func legacyAccounts() async throws -> Set<String> { try await perform { try $0.backend.legacyAccounts() } }
     func migrate(accounts: [String], progress: @escaping @MainActor (PasswordMigrationProgress) -> Void) async throws {

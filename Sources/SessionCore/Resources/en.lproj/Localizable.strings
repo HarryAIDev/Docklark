@@ -1224,3 +1224,33 @@
 "metric_trend.memory" = "Memory";
 "metric_trend.receive" = "Receive RX";
 "metric_trend.send" = "Send TX";
+
+// Encrypted connection backups
+"connection_backup.include_passwords" = "Export passwords (encrypted backup)";
+"connection_backup.passphrase" = "Backup passphrase";
+"connection_backup.confirm_passphrase" = "Confirm passphrase";
+"connection_backup.passphrase_note" = "You will need this passphrase to import the backup. It cannot be recovered if forgotten and will not be saved.";
+"connection_backup.export_all" = "Export all connections.";
+"connection_backup.export_selected" = "Export %1$@ selected connections.";
+"connection_backup.encrypted_description" = "Connection details and saved SSH login passwords will be encrypted together. Private keys are excluded.";
+"connection_backup.plain_description" = "Passwords, private keys, and local private key paths are excluded.";
+"connection_backup.empty_passphrase" = "Enter a backup passphrase.";
+"connection_backup.passphrase_mismatch" = "The backup passphrases do not match. Enter them again.";
+"connection_backup.invalid_format" = "The encrypted backup is invalid or uses an unsupported version or encryption parameters.";
+"connection_backup.invalid_contents" = "The backup contains invalid connections or password associations. Nothing was imported.";
+"connection_backup.cannot_decrypt" = "Unable to decrypt: the passphrase is incorrect or the file is damaged. Try again or cancel the import.";
+"connection_backup.too_large" = "Connection backups cannot exceed 8 MiB. Export fewer connections.";
+"connection_backup.crypto_failure" = "Backup encryption could not be completed. Try again. No unencrypted data was written.";
+"connection_backup.batch_unavailable" = "This password vault does not support batch import. No passwords were written.";
+"connection_backup.credential_conflict" = "A new connection conflicts with an existing credential. Retry the import. Existing passwords are unchanged.";
+"connection_backup.rollback_failed" = "Import failed; imported passwords could not be fully removed";
+"connection_backup.rollback_failed_detail" = "The connections were not saved, but newly imported passwords may remain in Keychain. Existing connections and passwords were not overwritten. Unlock Keychain and check access permissions before retrying.";
+"connection_backup.import_description" = "Import a Docklark JSON archive or encrypted backup. Connections are added without overwriting existing ones.";
+"connection_backup.unlock_title" = "Unlock connection backup";
+"connection_backup.unlock_detail" = "Enter the backup passphrase set during export. You can confirm the number of connections after decryption.";
+"connection_backup.unlock" = "Unlock";
+"connection_backup.import_confirmation" = "%1$@ saved passwords will be restored to Keychain and bound to the new connections. Other connections use interactive authentication. Existing connections are preserved and no connections are opened.";
+"connection_backup.export_result" = "Exported %1$@ connections, including %2$@ saved passwords.";
+"connection_backup.missing_passwords" = "%1$@ password-authenticated connections had no saved password. Their connection details were exported; their passwords must be configured after import.";
+"connection_backup.export_finished" = "Encrypted backup exported";
+"connection_backup.working" = "Processing connection backup…";

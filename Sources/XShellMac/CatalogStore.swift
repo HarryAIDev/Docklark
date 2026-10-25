@@ -109,6 +109,75 @@ final class CatalogStore {
         isSavingCredentials = true
         try await body()
     }
+    func connectionExportSnapshot(ids: Set<UUID>?, includePasswords: Bool) async throws -> ConnectionExportSnapshot {
+        if !includePasswords {
+            return ConnectionExportSnapshot(contents: .init(archive: ConnectionArchive(catalog: value, ids: ids)), missingPasswordCount: 0)
+        }
+        // Migration uses this same gate. Offer it before locking, never from inside the snapshot.
+        let candidates = value.connections.filter { (ids == nil || ids!.contains($0.id)) && $0.authenticationMethod == .password }
+        for profile in candidates {
+            try Task.checkCancellation()
+            if let preparePasswordAccess, !(await preparePasswordAccess(profile.credentialAccount)) { throw CancellationError() }
+        }
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        try Task.checkCancellation()
+        isSavingCredentials = true
+        let catalog = value
+        var contents = ConnectionBackupContents(archive: ConnectionArchive(catalog: catalog, ids: ids))
+        var missing = 0
+        for profile in catalog.connections where (ids == nil || ids!.contains(profile.id)) && profile.authenticationMethod == .password {
+            try Task.checkCancellation()
+            if let password = try await passwords.password(account: profile.credentialAccount) {
+                contents.passwords.append(.init(connectionID: profile.id, value: password))
+            } else { missing += 1 }
+        }
+        try Task.checkCancellation()
+        try contents.validate()
+        return ConnectionExportSnapshot(contents: contents, missingPasswordCount: missing)
+    }
+
+    @discardableResult
+    func importConnections(_ contents: ConnectionBackupContents, ifCurrent: () -> Bool = { true }) async -> Bool {
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
+        isSavingCredentials = true
+        do {
+            try contents.validate()
+            let imported = try contents.archive.appendingWithIDMapping(to: value)
+            var next = imported.catalog
+            let restored = Dictionary(uniqueKeysWithValues: contents.passwords.map { (imported.connectionIDs[$0.connectionID]!, $0.value) })
+            var credentials: [String: String] = [:]
+            for index in next.connections.indices {
+                if let password = restored[next.connections[index].id] {
+                    next.connections[index].authentication = .password
+                    credentials[next.connections[index].credentialAccount] = password
+                }
+            }
+            retainGroups(&next)
+            _ = try file.encoded(next) // Size/validation errors must precede all credential writes.
+            let insertion = credentials.isEmpty ? nil : try await passwords.insertPasswords(credentials)
+            do {
+                guard ifCurrent(), !Task.isCancelled else { throw CancellationError() }
+                try file.save(next)
+            } catch {
+                if let insertion {
+                    do { try await passwords.rollbackInsertion(insertion) }
+                    catch {
+                        reportError(L10n.text("connection_backup.rollback_failed"), L10n.text("connection_backup.rollback_failed_detail"))
+                        return false
+                    }
+                }
+                throw error
+            }
+            notifySaved(next); return true
+        } catch is CancellationError { return false }
+        catch {
+            reportError(L10n.text("catalog_manager_controller.import_failed_original_configuration_unchanged"), error.localizedDescription)
+            return false
+        }
+    }
     @discardableResult
     func upsert(_ edit: ConnectionEdit, ifCurrent: () -> Bool = { true }) async -> Bool {
         guard ifCurrent(), canWrite() else { return false }

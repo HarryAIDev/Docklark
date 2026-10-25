@@ -79,4 +79,4 @@ xcrun swift test --arch arm64 --enable-xctest --disable-swift-testing --no-paral
 
 界面截图：`01-history-search-en.png`、`02-save-diff-en.png`、`03-editor-dirty-en.png`、`04-editor-light-zh.png`、`05-history-light-zh.png`、`06-directory-follow-menu-zh.png`，位于前述本机忽略目录。测试使用临时文件及隔离回环 OpenSSH 服务；不把这些结果等同于业务服务器或堡垒机验收。
 
-代码未提交，未替换安装版，未正式打包 DMG。本轮没有修改密码类快捷项、ZMODEM 协议、代理跳板或配置存储格式；安装版、业务服务器与实体输入法选字操作尚未单独验收。
+上述开发阶段结束时，代码尚未提交，未替换安装版，未正式打包 DMG。本轮没有修改密码类快捷项、ZMODEM 协议、代理跳板或配置存储格式。后续用户安装后的真实 SSH 验收、发现的问题和修复见[安装版验收记录](installed-ssh-acceptance-2026-10-24.md)；实体输入法选字操作尚未单独验收。

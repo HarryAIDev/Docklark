@@ -1224,3 +1224,33 @@
 "metric_trend.memory" = "内存";
 "metric_trend.receive" = "接收 RX";
 "metric_trend.send" = "发送 TX";
+
+// Encrypted connection backups
+"connection_backup.include_passwords" = "导出密码（加密备份）";
+"connection_backup.passphrase" = "备份口令";
+"connection_backup.confirm_passphrase" = "确认口令";
+"connection_backup.passphrase_note" = "导入时需要此口令，忘记后无法恢复。备份口令不会保存。";
+"connection_backup.export_all" = "导出全部连接。";
+"connection_backup.export_selected" = "导出所选 %1$@ 条连接。";
+"connection_backup.encrypted_description" = "连接信息与已保存的 SSH 登录密码将一起加密；不包含私钥。";
+"connection_backup.plain_description" = "不包含密码、私钥内容和本机私钥路径。";
+"connection_backup.empty_passphrase" = "请输入备份口令。";
+"connection_backup.passphrase_mismatch" = "两次输入的备份口令不一致，请重新输入。";
+"connection_backup.invalid_format" = "加密备份格式无效，或使用了不支持的版本或加密参数。";
+"connection_backup.invalid_contents" = "备份中的连接或密码关联无效，未导入任何内容。";
+"connection_backup.cannot_decrypt" = "无法解密：备份口令不正确或文件已损坏。请重新输入口令，或取消导入。";
+"connection_backup.too_large" = "连接备份不能超过 8 MiB，请减少导出的连接数量。";
+"connection_backup.crypto_failure" = "无法完成备份加密，请重试。未写入未加密的数据。";
+"connection_backup.batch_unavailable" = "当前密码库不支持批量导入，未写入任何密码。";
+"connection_backup.credential_conflict" = "新连接的密码标识与已有凭据冲突，请重新导入。已有密码未更改。";
+"connection_backup.rollback_failed" = "导入失败，新增密码清理未完成";
+"connection_backup.rollback_failed_detail" = "本次连接未保存，但部分新增密码可能留在钥匙串中；已有连接和密码未被覆盖。请解锁钥匙串并检查其访问权限后重试。";
+"connection_backup.import_description" = "导入 Docklark JSON 或加密备份；只新增连接，不覆盖已有连接。";
+"connection_backup.unlock_title" = "解密连接备份";
+"connection_backup.unlock_detail" = "请输入导出时设置的备份口令。解密后可确认要导入的连接数量。";
+"connection_backup.unlock" = "解密";
+"connection_backup.import_confirmation" = "将恢复 %1$@ 条已保存密码到本机钥匙串，并绑定到新增连接。其余连接使用交互认证；不会覆盖已有连接，也不会自动连接。";
+"connection_backup.export_result" = "已导出 %1$@ 条连接，其中 %2$@ 条包含已保存密码。";
+"connection_backup.missing_passwords" = "%1$@ 条密码认证连接未找到已保存密码，已仅导出连接信息；导入后需要重新设置密码。";
+"connection_backup.export_finished" = "加密备份已导出";
+"connection_backup.working" = "正在处理连接备份，请稍候…";

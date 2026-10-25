@@ -121,4 +121,16 @@ final class ConnectionManagementTests: XCTestCase {
         XCTAssertEqual(result.terminalPalettes.count, 2); XCTAssertNotEqual(result.connections[1].terminalPaletteID, palette.id)
         XCTAssertEqual(result.connections[0].terminalPaletteID, palette.id)
     }
+    func testImportIDMappingMatchesNewConnectionsAndKeepsExistingIDs() throws {
+        var catalog = Catalog(); catalog.connections = [profile(), profile()]
+        let archive = ConnectionArchive(catalog: catalog)
+        let imported = try archive.appendingWithIDMapping(to: catalog)
+        XCTAssertEqual(imported.catalog.connections.prefix(2), catalog.connections[...])
+        for (source, copy) in zip(catalog.connections, imported.catalog.connections.dropFirst(2)) {
+            XCTAssertEqual(imported.connectionIDs[source.id], copy.id)
+            XCTAssertNotEqual(source.id, copy.id)
+        }
+        var duplicate = archive; duplicate.connections.append(archive.connections[0])
+        XCTAssertThrowsError(try duplicate.appendingWithIDMapping(to: catalog))
+    }
 }

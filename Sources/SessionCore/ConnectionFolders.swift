@@ -109,15 +109,24 @@ public struct ConnectionArchive: Codable, Sendable {
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= 8 * 1024 * 1024 else { throw ConfigurationError(L10n.text("connection_folders.import_files_cannot_exceed_8_mib")) }
         let value = try JSONDecoder().decode(Self.self, from: data)
-        guard value.format == "Docklark.connections", value.version == 1 else {
+        try value.validate(); return value
+    }
+    public func validate() throws {
+        guard format == "Docklark.connections", version == 1 else {
             throw ConfigurationError(L10n.text("connection_folders.unsupported_docklark_connection_archive_xshell_proprietary_files_cannot_be"))
         }
-        var check = Catalog(); check.connections = value.connections
-        check.connectionFolders = value.folders; check.terminalPalettes = value.palettes
-        try check.validate(); return value
+        var check = Catalog(); check.connections = connections
+        check.connectionFolders = folders; check.terminalPalettes = palettes
+        try check.validate()
     }
     public func appending(to catalog: Catalog) throws -> Catalog {
+        try appendingWithIDMapping(to: catalog).catalog
+    }
+    public func appendingWithIDMapping(to catalog: Catalog) throws -> ConnectionImportResult {
+        try validate()
         var next = catalog
+        var ids: [UUID: UUID] = [:]
+        var usedIDs = Set(catalog.connections.map(\.id)).union(connections.map(\.id))
         next.connectionFolders = Array(Set(catalog.connectionFolders + folders)).sorted()
         var remapped: [String: String] = [:]
         for palette in palettes {
@@ -129,12 +138,19 @@ public struct ConnectionArchive: Codable, Sendable {
             } else { next.terminalPalettes.append(palette) }
         }
         for profile in connections {
-            var copy = profile; copy.id = UUID(); copy.modifiedAt = Date()
+            var copy = profile
+            repeat { copy.id = UUID() } while usedIDs.contains(copy.id)
+            usedIDs.insert(copy.id); ids[profile.id] = copy.id; copy.modifiedAt = Date()
             // Do not trust authentication metadata or local paths in an imported file.
             copy.identityFile = ""; copy.authentication = .interactive
             if let id = copy.terminalPaletteID, let newID = remapped[id] { copy.terminalPaletteID = newID }
             next.connections.append(copy)
         }
-        try next.validate(); return next
+        try next.validate(); return ConnectionImportResult(catalog: next, connectionIDs: ids)
     }
+}
+
+public struct ConnectionImportResult: Sendable {
+    public var catalog: Catalog
+    public let connectionIDs: [UUID: UUID]
 }

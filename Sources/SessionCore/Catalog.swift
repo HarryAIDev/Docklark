@@ -190,7 +190,7 @@ public final class CatalogFile {
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
         try catalog.validate(); return catalog
     }
-    public func save(_ catalog: Catalog) throws {
+    public func encoded(_ catalog: Catalog) throws -> Data {
         try catalog.validate()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(catalog)
@@ -199,11 +199,29 @@ public final class CatalogFile {
         guard data.count <= Self.maximumFileBytes else {
             throw ConfigurationError(L10n.text("catalog.saving_would_exceed_the_8_mib_configuration_limit_reduce"))
         }
+        return data
+    }
+    public func save(_ catalog: Catalog) throws {
+        let data = try encoded(catalog)
         let parent = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        try data.write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Finish permissions, writing and flushing BEFORE the atomic commit. A post-commit
+        // chmod error would otherwise make callers roll back passwords for an already-saved catalog.
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard directory >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(directory) }
+        let temporary = ".catalog-" + UUID().uuidString
+        let fd = xs_create_at(directory, temporary)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = xs_unlink_at(directory, temporary) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? output.close() }
+        guard fchmod(fd, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        try output.write(contentsOf: data); try output.synchronize(); try output.close()
+        guard renameat(directory, temporary, directory, url.lastPathComponent) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }
 
