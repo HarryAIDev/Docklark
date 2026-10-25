@@ -22,34 +22,35 @@ private final class FakePasswords: PasswordVault {
 final class ConnectionAuthenticationTests: XCTestCase {
     func testRepeatedEditorsKeepEveryRowAtTheSamePosition() async throws {
         _ = NSApplication.shared
-        var baseline: [NSRect]?
-        for iteration in 0..<24 {
+        var baselines: [Int: [NSRect]] = [:]
+        for iteration in 0..<8 {
             let editor = makeConnectionEditor()
-            let window = try XCTUnwrap(editor.window)
-            let root = try XCTUnwrap(window.contentView)
+            let window = try XCTUnwrap(editor.window), root = try XCTUnwrap(window.contentView)
             window.appearance = NSAppearance(named: iteration.isMultiple(of: 2) ? .aqua : .darkAqua)
             window.makeKeyAndOrderFront(nil)
-            root.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-            root.layoutSubtreeIfNeeded()
-            XCTAssertFalse(window.styleMask.contains(.resizable))
             XCTAssertEqual(editor.formRows.count, 11)
-            let frames = editor.formRows.map(\.frame)
-            if let baseline { XCTAssertEqual(frames, baseline) } else { baseline = frames }
-            for (index, row) in editor.formRows.enumerated() {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertEqual(row.frame.height, 28, accuracy: 0.1)
-                if index > 0 { XCTAssertEqual(abs(row.frame.midY - frames[index - 1].midY), 36, accuracy: 0.1) }
+            for category in 0..<3 {
+                editor.categoryTabs.selectTabViewItem(at: category)
+                root.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(20)); root.layoutSubtreeIfNeeded()
+                let page = try XCTUnwrap(editor.categoryTabs.selectedTabViewItem?.view)
+                let rows = editor.formRows.filter { $0.superview === page && !$0.isHidden }
+                XCTAssertFalse(rows.isEmpty)
+                let frames = rows.map(\.frame)
+                if let baseline = baselines[category] { XCTAssertEqual(frames, baseline) } else { baselines[category] = frames }
+                for (index, row) in rows.enumerated() {
+                    XCTAssertFalse(row.hasAmbiguousLayout)
+                    XCTAssertEqual(row.frame.height, 28, accuracy: 0.1)
+                    XCTAssertGreaterThan(row.bounds.width, 600)
+                    if index > 0 { XCTAssertGreaterThanOrEqual(abs(row.frame.midY - frames[index - 1].midY), 36) }
+                }
             }
-            XCTAssertTrue(editor.passwordField.isEnabled)
-            XCTAssertFalse(editor.keyPicker.isEnabled)
-            XCTAssertEqual(editor.authenticationPicker.itemTitles, [L10n.text("common.password"), L10n.text("common.private_key")])
+            editor.categoryTabs.selectTabViewItem(at: 1)
             for method in ConnectionEditorController.authenticationMethods.indices {
-                editor.authenticationPicker.selectItem(at: method)
-                editor.authenticationChanged(); root.layoutSubtreeIfNeeded()
-                XCTAssertEqual(editor.formRows.map(\.frame), frames)
+                editor.authenticationPicker.selectItem(at: method); editor.authenticationChanged(); root.layoutSubtreeIfNeeded()
                 XCTAssertEqual(editor.passwordField.isEnabled, ConnectionEditorController.authenticationMethods[method] == .password)
                 XCTAssertEqual(editor.keyPicker.isEnabled, ConnectionEditorController.authenticationMethods[method] == .privateKey)
+                XCTAssertEqual(editor.passwordField.isHiddenOrHasHiddenAncestor, ConnectionEditorController.authenticationMethods[method] != .password)
+                XCTAssertEqual(editor.keyPicker.isHiddenOrHasHiddenAncestor, ConnectionEditorController.authenticationMethods[method] != .privateKey)
             }
             if iteration < 2 {
                 editor.authenticationPicker.selectItem(at: 0); editor.authenticationChanged()

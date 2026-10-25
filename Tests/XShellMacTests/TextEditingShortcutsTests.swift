@@ -109,7 +109,7 @@ final class TextEditingShortcutsTests: XCTestCase {
     func testConnectionNotesAndQuickCommandEditingCanUndoPaste() throws {
         preserveClipboard()
         let connection = makeConnectionEditor()
-        connection.categoryTabs.selectTabViewItem(at: 1)
+        connection.categoryTabs.selectTabViewItem(at: 3)
         let connectionWindow = try XCTUnwrap(connection.window)
         connectionWindow.makeKeyAndOrderFront(nil)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }

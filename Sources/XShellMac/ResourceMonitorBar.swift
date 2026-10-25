@@ -10,6 +10,12 @@ final class ResourceMonitorBar: NSView {
     let terminalInfoField = label("", small: true)
     private var sessionStatus = SessionStatusPresentation()
     let detailsButton = WorkspaceHoverButton(title: L10n.text("resource_monitor_bar.details"), target: nil, action: nil)
+    let transcriptButton = ActionButton(toolText("日志", "Log")) {}
+    func updateTranscript(active: Bool, paused: Bool, visible: Bool, action: @escaping () -> Void) {
+        transcriptButton.isHidden = !visible
+        transcriptButton.title = active ? (paused ? toolText("Ⅱ 记录暂停", "Ⅱ Paused") : toolText("● 正在记录", "● Recording")) : toolText("日志", "Log")
+        transcriptButton.handler = action
+    }
     let detailsPopover = NSPopover()
     let detailsField = NSTextField(wrappingLabelWithString: "")
     private var connectionStatus = L10n.text("common.not_connected")
@@ -63,6 +69,9 @@ final class ResourceMonitorBar: NSView {
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
+        transcriptButton.hoverFeedback.enabled = true; transcriptButton.controlSize = .small; transcriptButton.font = .systemFont(ofSize: 11)
+        transcriptButton.isHidden = true; transcriptButton.identifier = .init("Docklark.Transcript.Status")
+        transcriptButton.setAccessibilityLabel(toolText("会话日志记录状态与操作", "Transcript status and controls"))
         connectionField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         connectionField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         connectionMaximum = connectionField.widthAnchor.constraint(lessThanOrEqualToConstant: 320)
@@ -80,7 +89,7 @@ final class ResourceMonitorBar: NSView {
         metrics.setClippingResistancePriority(.defaultLow, for: .horizontal)
         metrics.distribution = .fill; metrics.detachesHiddenViews = true
         terminalInfoField.isHidden = true
-        for field in [stateField, connectionField, connectionStateField, terminalInfoField, cpuField, memoryField, networkField, swapField, loadField, uptimeField, spacer] { metrics.addArrangedSubview(field) }
+        for field in [stateField, connectionField, connectionStateField, terminalInfoField, cpuField, memoryField, networkField, swapField, loadField, uptimeField, transcriptButton, spacer] { metrics.addArrangedSubview(field) }
         for child in [metrics, detailsButton, settingsButton] { child.translatesAutoresizingMaskIntoConstraints = false; addSubview(child) }
         NSLayoutConstraint.activate([
             metrics.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -108,6 +117,11 @@ final class ResourceMonitorBar: NSView {
     }
     private func updateVisibleMetrics() {
         guard bounds.width > 0 else { return }
+        if connectionState == .idle || connectionState == .disconnected || connectionState == .closed {
+            for field in [connectionStateField, cpuField, memoryField, networkField, swapField, loadField, uptimeField, terminalInfoField] { field.isHidden = true }
+            settingsButton.isHidden = true; detailsButton.isHidden = true; return
+        }
+        settingsButton.isHidden = false; detailsButton.isHidden = false
         terminalInfoField.isHidden = terminalInfoField.stringValue.isEmpty
         let optional = [uptimeField, loadField, swapField] + (terminalInfoField.stringValue.isEmpty ? [] : [terminalInfoField]) + [connectionStateField, networkField, memoryField, cpuField]
         if scrollsAllMetrics {
@@ -152,6 +166,7 @@ final class ResourceMonitorBar: NSView {
         stateField.textColor = state == .connected ? .systemGreen : (state == .connecting ? .systemOrange : .secondaryLabelColor)
         connectionField.toolTip = "\(endpoint ?? L10n.text("common.not_connected"))\n\(status)" + (dimensions.map { L10n.text("resource_monitor_bar.nterminal_size", "\($0)") } ?? "")
         updateDetails()
+        needsLayout = true
     }
     func updateSessionStatus(_ value: SessionStatusPresentation) {
         guard value != sessionStatus else { return }

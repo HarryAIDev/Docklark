@@ -6,6 +6,9 @@ final class WorkspaceToolPanels: NSViewController {
     private weak var workspace: SessionWindowController?
     private let vertical = NSSplitViewController()
     private let horizontal = NSSplitViewController()
+    private let navigation = NSSplitViewController()
+    private var connectionSidebar: NSSplitViewItem?
+    private var wantsSidebar = false
     private var inspectorItem: NSSplitViewItem?
     private var filesItem: NSSplitViewItem?
     private var inspector: ResourceInspectorController?
@@ -27,6 +30,11 @@ final class WorkspaceToolPanels: NSViewController {
     private(set) var preset: WorkspacePresentationPreset
     var inspectorVisible: Bool { inspectorItem != nil || inspectorWindow?.window?.isVisible == true }
     var filesVisible: Bool { filesItem != nil }
+    var savedPanelVisibility: (sidebar: Bool, resources: Bool, files: Bool) { (wantsSidebar, wantsInspector, wantsFiles) }
+    func restorePanelVisibility(sidebar: Bool?, resources: Bool?, files: Bool?) {
+        if let sidebar, wantsSidebar != sidebar { toggleConnectionSidebar() }
+        if let resources { wantsInspector = resources }; if let files { wantsFiles = files }; reconcile()
+    }
     #if DEBUG
     private var offlineBrowser: SFTPBrowserWindowController?
     func installOfflineBrowser(_ browser: SFTPBrowserWindowController) {
@@ -69,7 +77,18 @@ final class WorkspaceToolPanels: NSViewController {
             if controller.splitView !== controller.view { pin(controller.splitView, to: controller.view) }
             NotificationCenter.default.addObserver(self, selector: #selector(layoutDividers), name: NSSplitView.didResizeSubviewsNotification, object: controller.splitView)
         }
-        addChild(horizontal); view = NSView(); pin(horizontal.view, to: view)
+        navigation.splitView.isVertical = true; navigation.splitView.dividerStyle = .thin
+        navigation.addSplitViewItem(NSSplitViewItem(viewController: horizontal))
+        addChild(navigation); view = NSView(); pin(navigation.view, to: view)
+    }
+    func toggleConnectionSidebar() {
+        wantsSidebar.toggle()
+        if wantsSidebar, connectionSidebar == nil, let workspace {
+            let item = NSSplitViewItem(sidebarWithViewController: WorkspaceConnectionSidebar(workspace: workspace))
+            item.minimumThickness = 220; item.maximumThickness = 320; item.canCollapse = true
+            connectionSidebar = item; navigation.insertSplitViewItem(item, at: 0)
+        }
+        connectionSidebar?.isCollapsed = !wantsSidebar
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:terminal:)") }
     private var terminalMinimum: NSSize {
@@ -84,7 +103,8 @@ final class WorkspaceToolPanels: NSViewController {
         return max(terminalMinimum.height, ceil(frame.height + chrome))
     }
     private var centerMinimumWidth: CGFloat { max(terminalMinimum.width, wantsFiles ? 600 : 150) }
-    private var canEmbedFiles: Bool { view.bounds.width >= max(600, terminalMinimum.width) && view.bounds.height >= preferredTerminalHeight + 221 }
+    private var contentAvailableWidth: CGFloat { view.bounds.width - (connectionSidebar?.isCollapsed == false ? max(220, connectionSidebar?.viewController.view.bounds.width ?? 0) : 0) }
+    private var canEmbedFiles: Bool { contentAvailableWidth >= max(600, terminalMinimum.width) && view.bounds.height >= preferredTerminalHeight + 221 }
     func applyPreset(_ value: WorkspacePresentationPreset) {
         preset = value; preferences.preset = value
         wantsInspector = value == .operations; wantsFiles = value == .operations
@@ -168,7 +188,8 @@ final class WorkspaceToolPanels: NSViewController {
     private func reconcile() {
         guard !adjusting, view.bounds.width > 0, view.bounds.height > 0 else { return }
         adjusting = true; defer { adjusting = false }
-        if wantsInspector && view.bounds.width >= max(640, centerMinimumWidth + 281) { showInspector() }
+        connectionSidebar?.isCollapsed = !wantsSidebar || view.bounds.width < terminalMinimum.width + 241
+        if wantsInspector && contentAvailableWidth >= max(640, centerMinimumWidth + 281) { showInspector() }
         else { hideInspector() }
         if wantsFiles, canEmbedFiles, let session = workspace?.selected, canShowFiles(session) {
             showFiles(session)
@@ -178,7 +199,7 @@ final class WorkspaceToolPanels: NSViewController {
         // The preferred 18-row terminal and 600-point file view are enforced by reconciliation/dividers.
         horizontal.splitViewItems.first?.minimumThickness = terminalMinimum.width
         vertical.splitViewItems.first?.minimumThickness = terminalMinimum.height
-        if let inspectorSize { inspectorSize.constant = max(280, min(preferredInspectorWidth, view.bounds.width - centerMinimumWidth - 1)) }
+        if let inspectorSize { inspectorSize.constant = max(280, min(preferredInspectorWidth, contentAvailableWidth - centerMinimumWidth - 1)) }
         if let filesSize { filesSize.constant = max(220, min(preferredFilesHeight, view.bounds.height - preferredTerminalHeight - 1)) }
         // Let the normal terminal/composer layout settle when no auxiliary panel is mounted.
         // Forcing that whole tree here can solve transient constraints during a draft resize.

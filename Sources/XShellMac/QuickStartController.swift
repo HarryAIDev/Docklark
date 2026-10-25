@@ -22,6 +22,8 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     let id = UUID()
     let tabAppearance = WorkspaceTabAppearance()
     var isLocked = false
+    var restoredProfileID: UUID?
+    var restoredName: String?
     weak var workspace: SessionWindowController?
     let addressField = NSComboBox(frame: .zero)
     private let scroll = NSScrollView()
@@ -31,6 +33,9 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     private let emptyLabel = label(L10n.text("quick_start_controller.add_a_connection_in_connection_manager_or_enter_an"))
     private var manageButton: ActionButton!
     private var tiles: [ActionButton] = []
+    private var sectionLabels: [NSTextField] = []
+    private var rowProfiles: [ConnectionProfile] = []
+    private var createButton: ActionButton!
     private var suggestions: [ConnectionProfile] = []
     private var rebuildingSuggestions = false
     var requestUsername: ((QuickConnectTarget) -> String?)?
@@ -40,7 +45,7 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         self.workspace = workspace
         super.init(nibName: nil, bundle: nil)
         view = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
-        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = false
         scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.documentView = document; pin(scroll, to: view)
@@ -58,6 +63,9 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         manageButton.toolTip = L10n.text("common.connection_manager")
         manageButton.setAccessibilityLabel(manageButton.toolTip)
         installHover(on: manageButton)
+        createButton = ActionButton(toolText("新建连接", "New connection")) { [weak self] in self?.workspace?.createConnection() }
+        createButton.identifier = .init("Docklark.Home.NewConnection")
+        document.addSubview(createButton)
         for child in [titleLabel, subtitle, addressField, manageButton!, emptyLabel] { document.addSubview(child) }
         NotificationCenter.default.addObserver(self, selector: #selector(recentChanged(_:)), name: RecentConnectionsStore.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled(_:)), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
@@ -99,13 +107,27 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
     func reload() {
         guard let workspace else { return }
         clearButtonHover(); HoverTooltipController.shared.dismiss(in: document)
-        tiles.forEach { $0.removeFromSuperview() }
-        let source = BrandArtwork.image(dark: view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, pixels: 128)
-            ?? NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: nil)
-        tiles = workspace.recents.value.profiles(in: workspace.store.value).map { profile in
+        tiles.forEach { $0.removeFromSuperview() }; sectionLabels.forEach { $0.removeFromSuperview() }; sectionLabels = []
+        let pending = restoredProfileID.flatMap { id in workspace.store.value.connections.first { $0.id == id } }
+        titleLabel.stringValue = restoredName?.isEmpty == false ? toolText("待连接 · ", "Ready to connect · ") + restoredName! : L10n.text("quick_start.title")
+        subtitle.stringValue = restoredProfileID != nil && pending == nil ? toolText("连接资料不可用，请选择或新建连接", "Connection reference is unavailable; choose or create a connection") : toolText("选择连接或输入 SSH 地址", "Choose a connection or enter an SSH address")
+        rowProfiles = pending.map { [$0] } ?? workspace.recents.value.profiles(in: workspace.store.value)
+        var lastSection = ""
+        tiles = rowProfiles.map { profile in
+            let section = pending != nil ? toolText("恢复的连接", "Restored connection") : workspace.recents.value.isRecent(profile, catalog: workspace.store.value) ? toolText("最近使用", "Recent") : toolText("收藏", "Favorites")
+            let heading = label(section == lastSection ? "" : section, small: true)
+            lastSection = section; sectionLabels.append(heading); document.addSubview(heading)
             let button = ActionButton(profile.name) { [weak self] in self?.connect(profile) }
-            button.isBordered = false; button.imagePosition = .imageAbove; button.imageScaling = .scaleProportionallyDown
-            button.image = source?.copy() as? NSImage; button.image?.size = NSSize(width: 48, height: 48)
+            button.identifier = .init("Docklark.Home.Connection." + profile.id.uuidString)
+            button.isBordered = false; button.imagePosition = .imageLeading; button.imageScaling = .scaleProportionallyDown
+            button.image = NSImage(systemSymbolName: profile.favorite ? "star.fill" : "terminal", accessibilityDescription: nil)
+            button.image?.size = NSSize(width: 20, height: 20)
+            button.alignment = .left
+            let content = NSMutableAttributedString(string: profile.name, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor])
+            content.append(NSAttributedString(string: "\n\(profile.username)@\(profile.host):\(profile.port)", attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor]))
+            let used = workspace.recents.value.usedAt(profile, catalog: workspace.store.value)?.formatted(date: .abbreviated, time: .shortened) ?? ""
+            content.append(NSAttributedString(string: "\n" + ConnectionFolder.displayPath(profile.group) + (used.isEmpty ? "" : "  ·  " + used), attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+            button.attributedTitle = content
             button.cell?.wraps = true; button.cell?.lineBreakMode = .byTruncatingMiddle
             button.font = .systemFont(ofSize: 12); button.toolTip = "\(profile.name)\n\(profile.username)@\(profile.host):\(profile.port)"
             button.setAccessibilityLabel(button.toolTip)
@@ -115,24 +137,36 @@ final class QuickStartController: NSViewController, NSComboBoxDelegate {
         emptyLabel.isHidden = !tiles.isEmpty; updateSuggestions(); layoutContents()
     }
     private func layoutContents() {
-        let width = max(272, scroll.contentSize.width)
+        let viewportWidth = scroll.contentView.bounds.width
+        let horizontal = viewportWidth < 400
+        if scroll.hasHorizontalScroller != horizontal { scroll.hasHorizontalScroller = horizontal }
+        let width = max(400, viewportWidth)
         guard width > 0 else { return }
-        let contentWidth = min(650, max(240, width - 56))
+        let contentWidth = min(800, max(240, width - 56))
         let left = max(16, (width - contentWidth) / 2)
-        let columns = max(1, min(5, Int(contentWidth / 120)))
-        let rows = (tiles.count + columns - 1) / columns
         let top: CGFloat = min(76, max(28, scroll.contentSize.height * 0.1))
-        let height = max(scroll.contentSize.height, top + 114 + CGFloat(max(1, rows)) * 116 + 24)
-        if document.frame.size != NSSize(width: width, height: height) { document.frame.size = NSSize(width: width, height: height) }
-        titleLabel.frame = NSRect(x: left, y: top, width: 230, height: 30)
-        subtitle.frame = NSRect(x: left + 240, y: top + 9, width: max(0, contentWidth - 240), height: 20)
-        addressField.frame = NSRect(x: left, y: top + 42, width: contentWidth - 48, height: 32)
-        manageButton.frame = NSRect(x: left + contentWidth - 40, y: top + 43, width: 34, height: 28)
+        let columns = contentWidth >= 700 ? 2 : 1
+        let tileWidth = (contentWidth - CGFloat(columns - 1) * 12) / CGFloat(columns)
+        titleLabel.frame = NSRect(x: left, y: top, width: contentWidth, height: 30)
+        subtitle.frame = NSRect(x: left, y: top + 34, width: contentWidth, height: 20)
+        let createWidth: CGFloat = L10n.language == .english ? 132 : 100
+        addressField.frame = NSRect(x: left, y: top + 64, width: contentWidth - createWidth - 50, height: 32)
+        manageButton.frame = NSRect(x: left + contentWidth - createWidth - 42, y: top + 65, width: 34, height: 28)
+        createButton.frame = NSRect(x: left + contentWidth - createWidth, y: top + 65, width: createWidth, height: 28)
+        var rowY = top + 112, column = 0
         for (index, tile) in tiles.enumerated() {
-            let cellWidth = contentWidth / CGFloat(columns)
-            tile.frame = NSRect(x: left + CGFloat(index % columns) * cellWidth, y: top + 108 + CGFloat(index / columns) * 116,
-                                width: cellWidth - 6, height: 100)
+            let heading = sectionLabels[index]
+            if !heading.stringValue.isEmpty {
+                if column > 0 { rowY += 68; column = 0 }
+                heading.frame = NSRect(x: left, y: rowY, width: contentWidth, height: 24); rowY += 28
+            } else { heading.frame = .zero }
+            tile.frame = NSRect(x: left + CGFloat(column) * (tileWidth + 12), y: rowY, width: tileWidth, height: 64)
+            column += 1
+            if column == columns { rowY += 68; column = 0 }
         }
+        if column > 0 { rowY += 68 }
+        let height = max(scroll.contentSize.height, rowY + 24)
+        if document.frame.size != NSSize(width: width, height: height) { document.frame.size = NSSize(width: width, height: height) }
         emptyLabel.frame = NSRect(x: left, y: top + 126, width: contentWidth, height: 24)
         reconcileButtonHover()
     }

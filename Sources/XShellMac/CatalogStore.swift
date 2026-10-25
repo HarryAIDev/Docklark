@@ -57,10 +57,21 @@ final class CatalogStore {
     }
     func requiresPasswordCleanup(_ next: Catalog) -> Bool { !obsoletePasswords(in: next).isEmpty }
     private func notifySaved(_ next: Catalog) {
+        let removed = Set(value.commands.compactMap(\.secretReference)).subtracting(next.commands.compactMap(\.secretReference))
         value = next
         NotificationCenter.default.post(name: Self.changed, object: self)
         onChange?()
+        for id in removed {
+            Task { [weak self] in
+                guard let self else { return }
+                try? await performPasswordMaintenance {
+                    guard !value.commands.contains(where: { $0.secretReference == id }) else { return }
+                    try await passwords.remove(account: SensitiveSnippet.account(id))
+                }
+            }
+        }
     }
+    func publishSensitiveSnippet(_ next: Catalog) { notifySaved(next) }
     private func didSave(_ next: Catalog) async {
         let obsolete = obsoletePasswords(in: next)
         value = next

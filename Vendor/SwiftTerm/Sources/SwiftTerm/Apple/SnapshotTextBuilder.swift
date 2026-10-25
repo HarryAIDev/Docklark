@@ -331,6 +331,7 @@ final class SnapshotTextBuilder {
         let selectionColumns = context.selection.columns(forRow: absoluteRow)
         let searchState = context.selection.style.searchHighlights
         let searchSpans = searchState.rows[absoluteRow] ?? []
+        let ruleLayers = context.selection.style.persistentHighlights
         func nativeSearchColor(_ rgb: UInt32) -> TTColor {
             TTColor.make(red: CGFloat((rgb >> 16) & 255) / 255,
                          green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
@@ -356,6 +357,7 @@ final class SnapshotTextBuilder {
         var lastHasUrl = false
         var lastIsSelected = false
         var lastSearchKind = 0
+        var lastRuleIndex: Int?
         var lastBlinkHidden = false
         var lastGlyphFallbackFont: TTFont?
         var lastGlyphFallbackPolicy: TerminalGlyphPlacementPolicy?
@@ -433,6 +435,9 @@ final class SnapshotTextBuilder {
 
             let isSelected = isColumnSelected(selectionColumns, column: col, width: width)
             let searchKind: Int = searchSpans.first(where: { $0.columns.overlaps(col..<(col + width)) }).map { $0.current ? 2 : 1 } ?? 0
+            let ruleIndex = ruleLayers.firstIndex { layer in
+                (layer.highlights.rows[absoluteRow] ?? []).contains { $0.columns.overlaps(col..<(col + width)) }
+            }
             let blinkHidden = !context.textBlinkVisible && attr.style.contains(.blink)
 
             let text: String
@@ -463,7 +468,7 @@ final class SnapshotTextBuilder {
             // Flush batch when attributes change; the batch dictionary is only
             // rebuilt at these boundaries, so unchanged cells append without
             // copying it.
-            if styleKey != lastStyleKey || hasUrl != lastHasUrl || isSelected != lastIsSelected || searchKind != lastSearchKind
+            if styleKey != lastStyleKey || hasUrl != lastHasUrl || isSelected != lastIsSelected || searchKind != lastSearchKind || ruleIndex != lastRuleIndex
                 || blinkHidden != lastBlinkHidden
                 || glyphFallback?.font !== lastGlyphFallbackFont
                 || glyphFallback?.policy != lastGlyphFallbackPolicy
@@ -473,11 +478,17 @@ final class SnapshotTextBuilder {
                 lastHasUrl = hasUrl
                 lastIsSelected = isSelected
                 lastSearchKind = searchKind
+                lastRuleIndex = ruleIndex
                 lastBlinkHidden = blinkHidden
                 lastGlyphFallbackFont = glyphFallback?.font
                 lastGlyphFallbackPolicy = glyphFallback?.policy
-                if isSelected || searchKind != 0 || blinkHidden || glyphFallback != nil {
+                if isSelected || searchKind != 0 || ruleIndex != nil || blinkHidden || glyphFallback != nil {
                     var batchAttributes = attributes.values
+                    if let ruleIndex {
+                        let layer = ruleLayers[ruleIndex]
+                        batchAttributes[.foregroundColor] = nativeSearchColor(layer.highlights.palette.matchForeground)
+                        if !layer.foregroundOnly { batchAttributes[.selectionBackgroundColor] = nativeSearchColor(layer.highlights.palette.matchBackground) }
+                    }
                     if searchKind != 0 {
                         let palette = searchState.palette
                         batchAttributes[.selectionBackgroundColor] = nativeSearchColor(searchKind == 2 ? palette.currentBackground : palette.matchBackground)

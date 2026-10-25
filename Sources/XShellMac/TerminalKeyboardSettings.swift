@@ -5,6 +5,8 @@ struct TerminalKeyMapping: Codable, Equatable {
     let keyCode: UInt16
     let modifiers: [String]
     let text: String
+    var command: String? = nil
+    var keyLabel: String? = nil
     var flags: NSEvent.ModifierFlags {
         modifiers.reduce([]) { flags, name in
             flags.union(["control": .control, "option": .option, "shift": .shift, "command": .command][name] ?? [])
@@ -48,6 +50,11 @@ extension DocklarkTerminalView {
         if let json = keyboardDefaults.string(forKey: "Docklark.Keyboard.Mappings"),
            let mappings = try? TerminalKeyMapping.parse(json),
            let mapping = mappings.first(where: { $0.keyCode == event.keyCode && $0.flags == flags }) {
+            if let raw = mapping.command, let command = WorkspaceMenuCommand(rawValue: raw),
+               let workspace = window?.windowController as? SessionWindowController, let menus = workspace.commandMenus {
+                let scope = WorkspaceMenuScope(system: false, owner: workspace), item = menus.toolbarItem(command, scope: WorkspaceMenuScope(system: false, owner: workspace))
+                if menus.toolbarEnabled(item, scope: scope) { menus.performToolbar(item, scope: scope) }; return true
+            }
             guard canPaste() else { return true }
             mappedKeyPresses.insert(event.keyCode); send(txt: mapping.text); return true
         }
@@ -57,17 +64,7 @@ extension DocklarkTerminalView {
         return false
     }
     private func editKeyMappings() {
-        let input = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 180))
-        input.isRichText = false; input.allowsUndo = true; input.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        input.string = keyboardDefaults.string(forKey: "Docklark.Keyboard.Mappings") ?? "[]"
-        let scroll = NSScrollView(frame: input.frame); scroll.documentView = input; scroll.hasVerticalScroller = true
-        let alert = NSAlert(); alert.messageText = L10n.text("terminal_improvements.key_mappings")
-        alert.informativeText = L10n.text("terminal_improvements.mapping_help")
-        alert.accessoryView = scroll; alert.addButton(withTitle: L10n.text("common.save")); alert.addButton(withTitle: L10n.text("common.cancel"))
-        alert.window.initialFirstResponder = input
-        while alert.runModal() == .alertFirstButtonReturn {
-            do { _ = try TerminalKeyMapping.parse(input.string); keyboardDefaults.set(input.string, forKey: "Docklark.Keyboard.Mappings"); return }
-            catch { message(L10n.text("terminal_improvements.invalid_mapping"), error.localizedDescription) }
-        }
+        showKeyMappingEditor()
     }
+    func showKeyMappingEditor() { KeyMappingEditor.edit(defaults: keyboardDefaults) }
 }

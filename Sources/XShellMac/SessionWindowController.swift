@@ -34,6 +34,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     private var layoutController: NSViewController?
     let commandToolbarHost = WorkspaceContextView()
     private(set) var commandToolbar: WorkspaceToolbarView?
+    weak var commandMenus: WorkspaceMenuController?
+    private var quickSwitcher: WorkspaceQuickSwitcher?
+    func showQuickSwitcher() { quickSwitcher = WorkspaceQuickSwitcher(workspace: self); quickSwitcher?.present() }
     var onNewWindow: (() -> Void)?
     var onCreateDetachedWindow: (() -> SessionWindowController?)?
     var onManageConnections: (() -> Void)?
@@ -41,6 +44,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
     var onClosed: (() -> Void)?
     var onFocused: (() -> Void)?
     var onSessionChanged: (() -> Void)?
+    var restoreNamedWorkspace: ((WorkspaceSnapshot) -> Void)?
     var sessions: [SSHSession] { layout.tabs.compactMap { storage[$0]?.session } }
     var selectedTabID: UUID? { layout.pane(layout.activePane)?.selected }
     var selected: SSHSession? { selectedTabID.flatMap { storage[$0]?.session } }
@@ -141,6 +145,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         refreshAll(); select(next.id); next.start()
     }
     private func bind(_ session: SSHSession) {
+        session.routeCatalogProvider = { [weak store] in store?.value ?? Catalog() }
+        if session.workbench == nil { session.workbench = WorkbenchSessionController(session: session, store: WorkbenchStore.forCatalog(store)) }
+        session.workbench?.onChanged = { [weak session] in session?.onChanged?() }
         SessionMonitoringService.shared.register(session)
         session.ownerWindow = window
         let currentProfile = store.value.connections.first(where: { $0.id == session.profile.id }) ?? session.profile
@@ -207,6 +214,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         ])
     }
     func installCommandToolbar(menus: WorkspaceMenuController) {
+        commandMenus = menus
         guard commandToolbar == nil else { return }
         let toolbar = WorkspaceToolbarView(menus: menus, workspace: self)
         commandToolbar = toolbar; pin(toolbar, to: commandToolbarHost)
@@ -244,6 +252,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             if let profile = store.value.connections.first(where: { $0.id == session.profile.id }) {
                 session.terminal.configureColors(id: profile.terminalPaletteID, legacy: profile.terminalColorScheme)
                 session.tabAppearance.connectionColor = profile.tabColorRGB
+                session.workbench?.connectionSettings = profile.workbench; session.workbench?.settingsChanged()
             }
         }
         storage.values.compactMap(\.home).forEach { $0.reload() }
@@ -582,5 +591,54 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             return result == .orderedSame ? a.offset < b.offset : result == .orderedAscending
         }.map(\.element)
         guard layout.reorder(ordered, in: paneID) else { return }; refreshAll()
+    }
+    func snapshot() -> WorkspaceWindowSnapshot {
+        let entries = layout.tabs.compactMap { id -> WorkspaceTabSnapshot? in
+            guard let entry = storage[id] else { return nil }
+            let profileID = entry.session?.profile.id ?? entry.home?.restoredProfileID
+            return WorkspaceTabSnapshot(id: id, profileID: profileID,
+                name: entry.session?.displayName ?? entry.home?.restoredName ?? "", color: entry.appearance.colorOverride, locked: entry.isLocked)
+        }
+        let frame = window?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 820)
+        var snapshot = WorkspaceWindowSnapshot(root: layout.root, activePane: layout.activePane, tabs: entries,
+            frame: [frame.minX, frame.minY, frame.width, frame.height], inspectorWidth: panelPreferences.inspectorWidth,
+            filesHeight: panelPreferences.filesHeight, presentation: panelPreferences.preset.rawValue)
+        snapshot.sidebarVisible = toolPanels.savedPanelVisibility.sidebar; snapshot.resourcesVisible = toolPanels.savedPanelVisibility.resources; snapshot.filesVisible = toolPanels.savedPanelVisibility.files
+        return snapshot
+    }
+    func restore(_ snapshot: WorkspaceWindowSnapshot) throws {
+        try snapshot.validate()
+        guard !hasRunningSession else { throw ConfigurationError("请在新窗口恢复工作区 / Restore into a new window") }
+        storage = [:]; panes = [:]
+        var mapping: [UUID: UUID] = [:]
+        for entry in snapshot.tabs {
+            let home = QuickStartController(workspace: self)
+            home.restoredProfileID = entry.profileID; home.restoredName = entry.name
+            home.tabAppearance.colorOverride = entry.color; home.isLocked = entry.locked; home.reload()
+            storage[home.id] = .home(home); mapping[entry.id] = home.id
+        }
+        func restoreNode(_ node: WorkspaceNode) -> WorkspaceNode {
+            switch node {
+            case .pane(let pane): return .pane(WorkspacePane(id: pane.id, tabs: pane.tabs.compactMap { mapping[$0] }, selected: pane.selected.flatMap { mapping[$0] }))
+            case .split(let id, let horizontal, let ratio, let first, let second):
+                return .split(id: id, horizontal: horizontal, ratio: ratio, first: restoreNode(first), second: restoreNode(second))
+            }
+        }
+        layout = try WorkspaceLayout(restoring: restoreNode(snapshot.root), activePane: snapshot.activePane)
+        panelPreferences.inspectorWidth = snapshot.inspectorWidth; panelPreferences.filesHeight = snapshot.filesHeight
+        toolPanels.applyPreset(WorkspacePresentationPreset(rawValue: snapshot.presentation) ?? .terminal)
+        toolPanels.restorePanelVisibility(sidebar: snapshot.sidebarVisible, resources: snapshot.resourcesVisible, files: snapshot.filesVisible)
+        rebuildLayout()
+        if let screen = NSScreen.screens.max(by: { a, b in
+            let frame = NSRect(x: snapshot.frame[0], y: snapshot.frame[1], width: snapshot.frame[2], height: snapshot.frame[3])
+            return a.visibleFrame.intersection(frame).width < b.visibleFrame.intersection(frame).width
+        }) {
+            let visible = screen.visibleFrame
+            let width = min(visible.width, max(window?.minSize.width ?? 420, snapshot.frame[2]))
+            let height = min(visible.height, max(window?.minSize.height ?? 340, snapshot.frame[3]))
+            window?.setFrame(NSRect(x: min(max(visible.minX, snapshot.frame[0]), visible.maxX - width),
+                y: min(max(visible.minY, snapshot.frame[1]), visible.maxY - height), width: width, height: height), display: true)
+        }
+        focusSelected()
     }
 }

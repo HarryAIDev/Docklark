@@ -2,6 +2,21 @@
 #if !SWIFTTERM_EMBEDDED
 import Foundation
 
+public struct TerminalHighlightRule: Equatable, Sendable {
+    public let id: UUID
+    public let pattern: String
+    public let options: SearchOptions
+    public let foreground: UInt32
+    public let background: UInt32?
+    public init(id: UUID, pattern: String, options: SearchOptions, foreground: UInt32, background: UInt32?) {
+        self.id = id; self.pattern = pattern; self.options = options; self.foreground = foreground; self.background = background
+    }
+}
+struct PersistentHighlightLayer: Equatable, Sendable {
+    var highlights: SearchHighlights
+    var foregroundOnly: Bool
+}
+
 public struct TerminalSearchMatch: Equatable, Sendable {
     public let start: Position
     /// Exclusive end in terminal cell coordinates, including soft-wrapped rows.

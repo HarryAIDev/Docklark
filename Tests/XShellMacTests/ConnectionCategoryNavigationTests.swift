@@ -40,13 +40,16 @@ final class ConnectionCategoryNavigationTests: XCTestCase {
         defer { editor.window?.close() }
         let window = try XCTUnwrap(editor.window); window.makeKeyAndOrderFront(nil)
         let root = try XCTUnwrap(window.contentView); root.layoutSubtreeIfNeeded()
-        let page = try XCTUnwrap(editor.categoryTabs.selectedTabViewItem?.view)
         XCTAssertEqual(editor.formRows.count, 11)
-        for row in editor.formRows {
-            let rect = row.convert(row.bounds, to: page)
-            XCTAssertGreaterThanOrEqual(rect.minY, page.bounds.minY - 1)
-            XCTAssertLessThanOrEqual(rect.maxY, page.bounds.maxY + 1)
-            XCTAssertGreaterThan(rect.width, 600)
+        for index in 0..<3 {
+            editor.categoryTabs.selectTabViewItem(at: index); root.layoutSubtreeIfNeeded()
+            let page = try XCTUnwrap(editor.categoryTabs.selectedTabViewItem?.view)
+            for row in editor.formRows where row.superview === page && !row.isHidden {
+                let rect = row.convert(row.bounds, to: page)
+                XCTAssertGreaterThanOrEqual(rect.minY, page.bounds.minY - 1)
+                XCTAssertLessThanOrEqual(rect.maxY, page.bounds.maxY + 1)
+                XCTAssertGreaterThan(rect.width, 600)
+            }
         }
     }
 }

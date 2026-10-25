@@ -22,7 +22,7 @@ final class WorkspaceToolbarView: NSView {
         let bar = HorizontalBar(height: 34, overlayScrolling: true)
         bar.scrollsVerticallyToHorizontally = true; bar.coordinatesButtonHover = true
         bar.contextMenuProvider = { [weak workspace] in workspace?.viewPreferences.visibilityMenu() ?? NSMenu() }
-        compact = UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") as? Bool ?? workspace.store.value.connections.isEmpty
+        compact = UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") as? Bool ?? true
         if UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") == nil { UserDefaults.standard.set(compact, forKey: "Docklark.CompactToolbar") }
         var views: [NSView] = []
         func tool(_ title: String, symbol: String, id: String, label: String? = nil, action: @escaping () -> Void) -> WorkspaceToolbarButton {
@@ -32,13 +32,29 @@ final class WorkspaceToolbarView: NSView {
             size(button, width: label.map { max(64, ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width + 28) } ?? 28)
             return button
         }
-        let center = tool(toolText("工具中心", "Tool center"), symbol: "square.grid.2x2", id: "Docklark.Toolbar.tools") { [weak workspace] in
+        let center = tool(toolText("工具中心", "Tool center"), symbol: "square.grid.2x2", id: "Docklark.Toolbar.tools", label: toolText("工具", "Tools")) { [weak workspace] in
             guard let workspace else { return }; ToolCenterCoordinator.shared.show(store: workspace.store, workspace: workspace)
         }
         let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector", label: toolText("资源", "Resources")) { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
         let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel", label: toolText("文件", "Files")) { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
         inspectorButton = inspector; filesButton = files
         for button in [center, inspector, files] { views.append(button); completeViews.append((button, true)) }
+        let connections = tool(toolText("连接侧栏", "Connections sidebar"), symbol: "sidebar.left", id: "Docklark.Toolbar.connectionSidebar", label: toolText("连接", "Connect")) { [weak workspace] in workspace?.toolPanels.toggleConnectionSidebar() }
+        let switcher = tool(toolText("快速切换 · ⇧⌘P", "Quick switcher · ⇧⌘P"), symbol: "command", id: "Docklark.Toolbar.quickSwitch", label: toolText("切换", "Switch")) { [weak workspace] in workspace?.showQuickSwitcher() }
+        let settings = tool(toolText("工作台设置与自动化", "Workbench settings & automation"), symbol: "slider.horizontal.3", id: "Docklark.Toolbar.workbenchSettings") { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } }
+        for button in [connections, switcher, settings] { views.append(button); completeViews.append((button, true)) }
+        let workspaces = tool(toolText("工作区", "Workspaces"), symbol: "rectangle.3.group", id: "Docklark.Toolbar.savedWorkspaces", label: toolText("工作区", "Workspaces")) {}
+        workspaces.handler = { [weak workspace, weak workspaces] in if let workspaces { workspace?.showWorkspacesMenu(workspaces) } }
+        views.append(workspaces); completeViews.append((workspaces, true))
+        let split = tool(toolText("分屏", "Split"), symbol: "rectangle.split.2x1", id: "Docklark.Toolbar.split", label: toolText("分屏", "Split")) {}
+        split.handler = { [weak workspace, weak split, weak menus] in
+            guard let workspace, let split, let menus else { return }; let menu = NSMenu()
+            for command in [WorkspaceMenuCommand.splitRight, .splitBottom] {
+                let item = menus.toolbarItem(command, scope: WorkspaceMenuScope(system: false, owner: workspace)); item.isEnabled = menus.toolbarEnabled(item, scope: WorkspaceMenuScope(system: false, owner: workspace)); menu.addItem(item)
+            }
+            menu.popUp(positioning: nil, at: .zero, in: split)
+        }
+        views.append(split); completeViews.append((split, true))
         let layout = WorkspaceMenuButton(frame: .zero, pullsDown: true); layout.isBordered = false
         let layoutMenu = NSMenu(); layoutMenu.addItem(withTitle: toolText("布局", "Layout"), action: nil, keyEquivalent: "")
         layoutMenu.item(at: 0)?.image = NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: nil)
@@ -78,8 +94,9 @@ final class WorkspaceToolbarView: NSView {
                         guard let self else { return }
                         self.menus.performToolbar(item, scope: self.scope); self.refresh()
                     }
-                    size(button); commands.append((button, item)); views.append(button)
-                    completeViews.append((button, [.newTab, .connections, .reconnect, .find, .splitRight, .splitBottom].contains(command)))
+                    if command == .find { button.title = toolText("查找", "Find"); button.imagePosition = .imageLeading; size(button, width: 64) } else { size(button) }
+                    commands.append((button, item)); views.append(button)
+                    completeViews.append((button, command == .find))
                 case .submenu(let kind):
                     if kind == .terminalColors {
                         let button = tool(kind.title, symbol: definition.symbol, id: "Docklark.Toolbar.terminalColors") {}

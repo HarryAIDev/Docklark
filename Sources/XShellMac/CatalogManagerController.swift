@@ -45,6 +45,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private var downButton: NSButton!
     private var removeGroupButton: NSButton?
     private var moveGroupButton: NSButton?
+    private var batchButton: NSButton?
     private var keyManager: SSHKeyManagerController?
     private var archiveTask: Task<Void, Never>?
     private var archiveButtons: [NSButton] = []
@@ -68,23 +69,29 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let columns: [(String, String, CGFloat)] = kind == .connections
             ? [("name", L10n.text("common.name"), 160), ("host", L10n.text("common.host"), 180), ("username", L10n.text("common.username"), 130),
                ("protocol", L10n.text("catalog_manager_controller.protocol"), 55), ("port", L10n.text("common.port"), 65), ("group", L10n.text("common.folder"), 140),
-               ("notes", L10n.text("catalog_manager_controller.notes"), 200), ("modified", L10n.text("common.modified"), 150), ("favorite", L10n.text("common.favorites"), 60)]
+               ("status", toolText("状态", "Status"), 100), ("notes", L10n.text("catalog_manager_controller.notes"), 200), ("modified", L10n.text("common.modified"), 150), ("favorite", L10n.text("common.favorites"), 60)]
             : [("name", L10n.text("common.name"), 160), ("group", L10n.text("common.group"), 130), ("detail", L10n.text("catalog_manager_controller.command"), 330), ("mode", L10n.text("common.send_mode"), 150)]
         for (id, title, width) in columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title; column.width = width; column.minWidth = 40
-            if kind == .connections, id != "protocol" { column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true) }
+            if kind == .connections, !["protocol", "status"].contains(id) { column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true) }
             if kind == .commands {
                 column.resizingMask = id == "detail" ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
                 if id == "detail" { column.minWidth = 140 }
             }
             table.addTableColumn(column)
+            if kind == .connections { column.isHidden = !["name", "host", "group", "status"].contains(id) }
+        }
+        if kind == .connections {
+            table.tableColumn(withIdentifier: .init("host"))?.title = toolText("地址 / 账户", "Address / account")
+            table.tableColumn(withIdentifier: .init("host"))?.width = 320
+            table.tableColumn(withIdentifier: .init("group"))?.width = 160
         }
         table.dataSource = self; table.delegate = self; table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true; table.rowHeight = 28
         table.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogEntries")
         table.target = self; table.doubleAction = #selector(doubleClick)
-        table.columnAutoresizingStyle = kind == .connections ? .noColumnAutoresizing : .sequentialColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .sequentialColumnAutoresizingStyle
         table.menu = NSMenu(); table.menu?.delegate = self
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true; scroll.documentView = table
@@ -103,6 +110,9 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         if kind == .connections { primaryViews.append(favoriteButton) }
         primaryViews.append(connectButton)
         let buttons = NSStackView(views: primaryViews)
+        if kind == .connections { for button in [duplicateButton, removeButton, upButton, downButton, favoriteButton] { button?.isHidden = true } }
+        let more = ToolActionButton(toolText("更多…", "More…")) { [weak self] in self?.showMoreActions() }
+        buttons.addArrangedSubview(more)
         buttons.spacing = 5
         let importButton = ToolActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() }
         let exportButton = ToolActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() }
@@ -127,11 +137,18 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             [addGroup, favoriteButton!, removeGroup, moveGroup].forEach { tools.addArrangedSubview($0) }
         }
         tools.spacing = 6
+        if kind == .connections {
+            tools.arrangedSubviews.forEach { $0.isHidden = true }
+            let batch = ToolActionButton(toolText("批量属性…", "Batch properties…")) { [weak self] in guard let self else { return }; ConnectionBehaviorEditor.batch(selectedIDs, catalog: store) }
+            batchButton = batch; tools.addArrangedSubview(batch)
+            tools.addArrangedSubview(ToolActionButton(toolText("从模板新建…", "New from template…")) { [weak self] in self?.newFromTemplate() })
+            tools.addArrangedSubview(ToolActionButton(toolText("显示列…", "Columns…")) { [weak self] in self?.showColumns() })
+        }
         let sidebar = NSScrollView(); sidebar.hasVerticalScroller = true; sidebar.documentView = outline
         let folderColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("folder")); folderColumn.width = 195
         outline.addTableColumn(folderColumn); outline.outlineTableColumn = folderColumn
         outline.headerView = nil; outline.dataSource = self; outline.delegate = self; outline.rowHeight = 28
-        outline.selectionHighlightStyle = .sourceList
+        outline.style = .sourceList
         outline.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogGroups")
         let root = NSView(); window.contentView = root
         for view in [search, buttons, tools, sidebar, scroll, status] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
@@ -152,6 +169,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10), status.heightAnchor.constraint(equalToConstant: 20)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged(_:)), name: CatalogStore.changed, object: store)
+        NotificationCenter.default.addObserver(self, selector: #selector(runtimeSessionsChanged), name: SSHSession.lifecycleChanged, object: nil)
         window.delegate = self
         reload(); window.center(); fitCommandColumns()
     }
@@ -167,6 +185,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         table.sizeToFit()
     }
     @objc private func catalogChanged(_ notification: Notification) { reload() }
+    @objc private func runtimeSessionsChanged() { if kind == .connections { table.reloadData() } }
     private var selectedProfiles: [ConnectionProfile] { table.selectedRowIndexes.compactMap { profiles.indices.contains($0) ? profiles[$0] : nil } }
     private var selectedIDs: Set<UUID> {
         kind == .connections ? Set(selectedProfiles.map(\.id)) : Set(table.selectedRowIndexes.compactMap { commands.indices.contains($0) ? commands[$0].id : nil })
@@ -232,6 +251,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         favoriteButton.isEnabled = kind == .connections ? count > 0 : folder != nil && folder != CommandGroup.defaultName
         removeGroupButton?.isEnabled = favoriteButton.isEnabled
         moveGroupButton?.isEnabled = count > 0
+        batchButton?.isEnabled = count > 0
         if kind == .connections { favoriteButton.title = !selectedProfiles.isEmpty && selectedProfiles.allSatisfy(\.favorite) ? L10n.text("catalog_manager_controller.remove_from_favorites") : L10n.text("catalog_manager_controller.add_to_favorites") }
         upButton.isEnabled = count == 1 && table.sortDescriptors.isEmpty && search.stringValue.isEmpty
         downButton.isEnabled = upButton.isEnabled
@@ -244,7 +264,13 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     private func cell(_ item: ConnectionProfile, key: String) -> String {
         switch key {
-        case "host": return item.host
+        case "host": return "\(item.username)@\(item.host):\(item.port)"
+        case "status":
+            let sessions = SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === store }.flatMap(\.sessions).filter { $0.profile.id == item.id && $0.lastManualInvocation == nil }
+            let connected = sessions.filter { $0.state == .connected }.count
+            if connected > 0 { return toolText("已连接", "Connected") + (connected > 1 ? " ×\(connected)" : "") }
+            if sessions.contains(where: { $0.state == .connecting }) { return toolText("连接中", "Connecting") }
+            return toolText("未连接", "Not connected")
         case "username": return item.username
         case "protocol": return "SSH"
         case "port": return String(item.port)
@@ -263,7 +289,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             guard commands.indices.contains(row) else { return nil }; let item = commands[row]
             switch key {
             case "group": text = CommandGroup.displayName(item.group)
-            case "detail": text = item.text.replacingOccurrences(of: "\n", with: " ⏎ ")
+            case "detail": text = item.secretReference != nil ? toolText("敏感片段 · 内容隐藏", "Sensitive snippet · hidden") : item.text.replacingOccurrences(of: "\n", with: " ⏎ ")
             case "mode": text = (item.dangerous ? "⚠ " : "") + item.mode.title
             default: text = item.name
             }
@@ -302,6 +328,48 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     @objc private func doubleClick() {
         if kind == .commands { edit(); return }
         connectionActions.connect(selectedIDs)
+    }
+    private func showColumns() {
+        let menu = NSMenu()
+        for column in table.tableColumns {
+            let item = ActionMenuItem(column.title) { [weak self, weak column] in guard let self, let column else { return }; column.isHidden.toggle(); table.sizeToFit() }
+            item.state = column.isHidden ? .off : .on; menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: .zero, in: table)
+    }
+    private func showMoreActions() {
+        let menu = NSMenu(); menu.autoenablesItems = false
+        if kind == .connections {
+            connectionActions.populate(menu, ids: selectedIDs, defaultFolder: folder ?? "默认")
+            menu.addItem(.separator())
+            menu.addItem(ActionMenuItem(toolText("保存为连接模板…", "Save as connection template…")) { [weak self] in self?.saveTemplate() })
+            menu.addItem(ActionMenuItem(toolText("连接行为与跳板…", "Connection behavior & jumps…")) { [weak self] in guard let self, let profile = selectedProfiles.first, selectedIDs.count == 1 else { return }; ConnectionBehaviorEditor.edit(profile, catalog: store, configuration: WorkbenchStore.forCatalog(store)) })
+            menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() })
+            menu.addItem(ActionMenuItem(L10n.text("common.export")) { [weak self] in self?.exportConnections() })
+        } else {
+            menu.addItem(ActionMenuItem(toolText("新建敏感片段…", "New sensitive snippet…")) { [weak self] in if let self { SensitiveSnippet.edit(store: store) } })
+            if selectedIDs.count == 1, let command = commands.first(where: { selectedIDs.contains($0.id) }), command.secretReference == nil {
+                menu.addItem(ActionMenuItem(toolText("转换为敏感片段…", "Convert to sensitive snippet…")) { [weak self] in if let self { SensitiveSnippet.migrate(command, store: store) } })
+            }
+        }
+        menu.popUp(positioning: nil, at: .zero, in: table)
+    }
+    private func saveTemplate() {
+        guard selectedProfiles.count == 1, let profile = selectedProfiles.first else { return }
+        let form = WorkbenchForm(title: toolText("保存连接模板", "Save connection template"), size: NSSize(width: 620, height: 380)), name = NSTextField(string: profile.name)
+        form.addRow(toolText("模板名称", "Template name"), name)
+        form.body.addArrangedSubview(NSTextField(wrappingLabelWithString: toolText("仅保存用户名、认证方式、密钥引用、端口、目录、配色和连接选项；不保存主机地址、密码、跳板和转发规则。", "Save user, authentication method, key reference, port, folder, colors and connection options. Hosts, passwords, jumps and forwarding rules are excluded.")))
+        form.validate = { guard !name.stringValue.isEmpty else { throw ConfigurationError("请输入名称 / Enter a name") } }
+        guard form.run() else { return }
+        WorkbenchStore.forCatalog(store).modify { value in var templates = value.templates ?? []; templates.append(ConnectionTemplate(name: name.stringValue, profile: profile)); value.templates = templates }
+    }
+    private func newFromTemplate() {
+        let templates = WorkbenchStore.forCatalog(store).value.templates ?? [], menu = NSMenu()
+        for template in templates {
+            menu.addItem(ActionMenuItem(template.name) { [weak self] in guard let self else { return }; if let edit = ConnectionEditorController(store: store, template: template.profile()).run() { saveConnection(edit) } })
+        }
+        if templates.isEmpty { message(toolText("暂无连接模板", "No connection templates"), toolText("先选中连接，从“更多”保存模板。", "Select a connection and save a template from More.")); return }
+        menu.popUp(positioning: nil, at: .zero, in: table)
     }
     private func connectionEditor() -> ConnectionEdit? {
         ConnectionEditorController(store: store, defaultGroup: folder ?? "默认").run()

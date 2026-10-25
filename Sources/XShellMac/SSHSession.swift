@@ -106,6 +106,22 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var transferFraction: Double { transferState.fraction }
     var onChanged: (() -> Void)?
     var onOutputChanged: (() -> Void)?
+    var workbench: WorkbenchSessionController?
+    var routeCatalogProvider: (() -> Catalog)?
+    private var jumpRoute: SSHJumpRouteController?
+    private var jumpPreparation: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private var connectedSince: TimeInterval?
+    private var retryDiagnostics = ""
+    private var automaticReconnectEnabled: Bool {
+        if let catalog = routeCatalogProvider?() {
+            guard let saved = catalog.connections.first(where: { $0.id == profile.id }), saved.host == configuration.host,
+                  saved.port == configuration.port, saved.username == configuration.username else { return false }
+            return saved.workbench?.autoReconnect == true
+        }
+        return profile.workbench?.autoReconnect == true
+    }
     lazy var activity = SessionActivityController(generation: inputGeneration)
     var statusPresentation: SessionStatusPresentation {
         let size = terminal.terminalDimensions
@@ -245,6 +261,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func feed(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
         terminal.feed(byteArray: bytes[...]); onOutputChanged?()
+        workbench?.consume(bytes)
         activity.recordOutput(generation: inputGeneration)
     }
     #if DEBUG
@@ -265,6 +282,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             observeShellEvents()
         }
         state = next; disconnecting = next == .switching || next == .closing
+        if next == .connected { connectedSince = ProcessInfo.processInfo.systemUptime }
+        workbench?.lifecycleChanged()
         NotificationCenter.default.post(name: Self.lifecycleChanged, object: self)
         updateStatus(text)
     }
@@ -332,6 +351,39 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func startRemote() {
+        reconnectTask?.cancel(); reconnectTask = nil
+        if isAuxiliaryTool { launchAuxiliary(); return }
+        if lastManualInvocation == nil, let saved = routeCatalogProvider?().connections.first(where: { $0.id == profile.id }),
+           saved.host == configuration.host, saved.port == configuration.port, saved.username == configuration.username,
+           let next = try? saved.configuration() {
+            profile = saved; configuration = next; workbench?.connectionSettings = saved.workbench
+        }
+        if lastManualInvocation == nil, !(profile.workbench?.jumpHosts ?? []).isEmpty {
+            jumpPreparation?.cancel(); jumpRoute?.close()
+            do {
+                let route = try ConnectionRoute.resolve(profile, catalog: routeCatalogProvider?() ?? Catalog())
+                let controller = SSHJumpRouteController(); jumpRoute = controller
+                controller.onStage = { [weak self] stage in self?.updateStatus(toolText("正在连接跳板：", "Connecting jump host: ") + stage) }
+                transition(.connecting, toolText("准备跳板路径", "Preparing jump route"), newTarget: true)
+                let ticket = inputGeneration
+                jumpPreparation = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await controller.prepare(route, passwords: passwords, preparePasswordAccess: preparePasswordAccess)
+                        guard !Task.isCancelled, inputGeneration == ticket, state == .connecting else { controller.close(); return }
+                        jumpPreparation = nil; startDestination()
+                    } catch {
+                        guard !Task.isCancelled, inputGeneration == ticket else { return }
+                        jumpPreparation = nil; controller.close(); jumpRoute = nil
+                        transition(.disconnected, error.localizedDescription, newTarget: true)
+                    }
+                }
+            } catch { transition(.disconnected, error.localizedDescription, newTarget: true) }
+            return
+        }
+        startDestination()
+    }
+    private func startDestination() {
         if isAuxiliaryTool { launchAuxiliary(); return }
         credentialPreparation?.cancel(); credentialPreparation = nil
         guard lastManualInvocation == nil, configuration.authentication == .password else {
@@ -377,12 +429,16 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
     }
     private func launchRemote() {
+        retryDiagnostics = ""
         do {
             let control = try prepareBridge()
             // A manual command inherits its shell, including absent variables.
             var env = lastManualInvocation?.environment ?? environment()
             let child = makeProcess(); remoteProcess = child
             endpointLabel = lastManualInvocation?.endpoint ?? configuration.endpointLabel
+            if lastManualInvocation == nil, let catalog = routeCatalogProvider?(), let route = try? ConnectionRoute.resolve(profile, catalog: catalog), route.count > 1 {
+                endpointLabel += " · " + route.map(\.name).joined(separator: " → ")
+            }
             transition(.connecting, L10n.text("ssh_session.connecting_to_ssh"), newTarget: true)
             if lastManualInvocation == nil, configuration.authentication == .password {
                 askPassContext = try SSHAskPassContext(profile: profile, generation: inputGeneration, passwords: passwords)
@@ -397,6 +453,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
             var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
+            if let jumpRoute, lastManualInvocation == nil { connectionArguments = jumpRoute.destinationArguments(profile) + connectionArguments }
             connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
             do {
                 // Reserve a short, generation-owned address independently of the local
@@ -441,11 +498,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         bridge?.finish(client, exitCode: 1)
     }
     func disconnect() {
+        reconnectTask?.cancel(); reconnectTask = nil; reconnectAttempt = 0
         guard canDisconnect else { return }
         stopIntent = .returnLocal; beginStop(.switching, L10n.text("ssh_session.disconnecting_ssh"), stopLocal: false)
         if remoteProcess == nil { returnToLocal(exitCode: 130) }
     }
     func reconnect() {
+        reconnectTask?.cancel(); reconnectTask = nil; reconnectAttempt = 0
         guard !isClosing, state != .closed else { return }
         stopIntent = .reconnect
         if !isRunning { stopIntent = .returnLocal; startRemote(); return }
@@ -453,6 +512,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         beginStop(.switching, L10n.text("ssh_session.reconnecting"), stopLocal: true)
     }
     func close() {
+        reconnectTask?.cancel(); reconnectTask = nil
         guard state != .closed, stopIntent != .close else { return }
         stopIntent = .close
         beginStop(.closing, L10n.text("ssh_session.closing_terminal"), stopLocal: true)
@@ -464,6 +524,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if xs_process_directory(local.child.shellPid, &path, Int32(path.count)) == 1 { localDirectory = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
     }
     private func beginStop(_ next: TerminalSessionState, _ text: String, stopLocal: Bool) {
+        jumpPreparation?.cancel(); jumpPreparation = nil; jumpRoute?.close(); jumpRoute = nil
         credentialPreparation?.cancel(); credentialPreparation = nil
         interruptTransfer(L10n.text("ssh_session.ssh_disconnected_file_transfer_stopped"))
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
@@ -474,6 +535,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if stopLocal { localProcess?.stop() }
     }
     private func cleanRemote() {
+        jumpRoute?.close(); jumpRoute = nil
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         // beginStop invalidates consumers immediately; remove the address only after
         // the master exits, so an old process cannot unlink a reconnect's socket.
@@ -508,6 +570,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
         guard !bytes.isEmpty else { return }
         if remoteProcess?.id == id, state.isRemote, !disconnecting {
+            if state == .connecting, reconnectAttempt > 0 {
+                retryDiagnostics = String((retryDiagnostics + String(decoding: bytes, as: UTF8.self)).suffix(4096))
+            }
             activity.recordReceived(generation: inputGeneration)
             if state == .connected { transfer.consume(Array(bytes)) } else { feed(Array(bytes)) }
         }
@@ -517,8 +582,24 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func ended(_ id: UUID, exitCode: Int32?, error: String?) {
         if remoteProcess?.id == id {
+            let retryingTransport = state == .connecting && reconnectAttempt > 0 && askPassContext?.preventsAutomaticRetry != true && !SSHReconnectPolicy.requiresUserAction(retryDiagnostics)
+            let unexpected = (state == .connected || retryingTransport) && !disconnecting && exitCode != 0 && automaticReconnectEnabled && lastManualInvocation == nil && !isAuxiliaryTool
+            if let connectedSince, ProcessInfo.processInfo.systemUptime - connectedSince > 60 { reconnectAttempt = 0 }
+            connectedSince = nil
             interruptTransfer(L10n.text("ssh_session.ssh_disconnected_file_transfer_stopped"))
             cleanRemote()
+            if unexpected, let delay = SSHReconnectPolicy.delay(after: reconnectAttempt) {
+                reconnectAttempt += 1
+                transition(.disconnected, toolText("连接中断，", "Connection lost, retry in ") + "\(delay)s (\(reconnectAttempt)/3)", newTarget: true)
+                let ticket = inputGeneration
+                reconnectTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard !Task.isCancelled, let self, inputGeneration == ticket, state == .disconnected else { return }
+                    guard automaticReconnectEnabled else { updateStatus(toolText("自动重连已取消", "Automatic reconnect cancelled")); return }
+                    startRemote()
+                }
+                return
+            }
             feed(Array("\r\n[\(error ?? L10n.text("ssh_session.ssh_exited_exit_code", "\(exitCode ?? 130)"))]\r\n".utf8))
             if stopIntent == .returnLocal { returnToLocal(exitCode: exitCode ?? 130) }
             else { finishStopIfReady() }

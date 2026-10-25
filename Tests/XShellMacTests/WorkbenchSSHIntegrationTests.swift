@@ -1,0 +1,82 @@
+import AppKit
+import XCTest
+import SessionCore
+@testable import XShellMac
+
+@MainActor
+private final class RouteTestVault: PasswordVault {
+    func password(account: String) async throws -> String? { XCTFail("Key authentication must not read stored passwords"); return nil }
+    func save(_ password: String, account: String) async throws { XCTFail("Unexpected write") }
+    func remove(account: String) async throws { XCTFail("Unexpected removal") }
+}
+
+@MainActor
+final class WorkbenchSSHIntegrationTests: XCTestCase {
+    private func wait(_ predicate: () -> Bool, seconds: Double = 8) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(predicate())
+    }
+    private func profile(_ fixture: TerminalFixture, port: Int, name: String) -> ConnectionProfile {
+        ConnectionProfile(name: name, kind: .direct, host: "127.0.0.1", port: port, username: NSUserName(), identityFile: fixture.directory.appendingPathComponent("identity").path, authentication: .privateKey)
+    }
+    private func knownHosts(_ entries: [(TerminalFixture, Int)], at url: URL) throws {
+        let text = try entries.map { fixture, port in
+            let key = try String(contentsOf: fixture.directory.appendingPathComponent("host.pub"), encoding: .utf8).split(separator: " ").prefix(2).joined(separator: " ")
+            return "[127.0.0.1]:\(port) " + key
+        }.joined(separator: "\n") + "\n"
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+    func testSingleAndTwoJumpMastersReachFinalHostWithStrictPinnedHostKeys() async throws {
+        let first = try TerminalFixture(), second = try TerminalFixture(), destination = try TerminalFixture()
+        defer { Task { await first.cleanup(); await second.cleanup(); await destination.cleanup() } }
+        let firstPort = try first.startServer(forceCommand: false, sftp: true), secondPort = try second.startServer(forceCommand: false, sftp: true), port = try destination.startServer(forceCommand: false, sftp: true)
+        let known = first.directory.appendingPathComponent("route_known_hosts")
+        try knownHosts([(first, firstPort), (second, secondPort), (destination, port)], at: known)
+        let a = profile(first, port: firstPort, name: "first"), b = profile(second, port: secondPort, name: "second"), target = profile(destination, port: port, name: "destination")
+        for profiles in [[a, target], [a, b, target]] {
+            let route = SSHJumpRouteController(knownHostsFile: known)
+            defer { route.close() }
+            try await route.prepare(profiles, passwords: RouteTestVault(), preparePasswordAccess: nil)
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            var args = try target.configuration().arguments; args.removeAll { $0 == "-tt" }
+            process.arguments = ["-T", "-o", "UserKnownHostsFile=" + known.path, "-o", "BatchMode=yes"] + route.destinationArguments(target) + args + ["printf 'ROUTE_READY\\n'"]
+            process.standardInput = FileHandle.nullDevice; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+            try process.run(); try await wait { !process.isRunning }
+            if process.isRunning { process.terminate() }
+            XCTAssertEqual(process.terminationStatus, 0)
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            XCTAssertEqual(text, "ROUTE_READY\n")
+            route.close()
+        }
+    }
+    func testAuthenticatedTextDrivesWorkflowAndTranscriptWithoutRecordingAuthentication() async throws {
+        let fixture = try TerminalFixture()
+        defer { Task { await fixture.cleanup() } }
+        let port = try fixture.startServer(), known = fixture.directory.appendingPathComponent("workbench_known_hosts")
+        try knownHosts([(fixture, port)], at: known)
+        let store = CatalogStore(url: fixture.directory.appendingPathComponent("workbench-data/catalog.json"), passwords: RouteTestVault())
+        let settings = WorkbenchStore.forCatalog(store)
+        let runtime = WorkbenchSessionController(session: fixture.session, store: settings); fixture.session.workbench = runtime
+        fixture.session.startLocalShell(); try await wait { fixture.session.state == .local }
+        let arguments = ["ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known.path,
+            "-o", "IdentitiesOnly=yes", "-i", fixture.directory.appendingPathComponent("identity").path, "-p", String(port), "\(NSUserName())@127.0.0.1"]
+        XCTAssertTrue(fixture.session.sendCommand(arguments.map(SessionBridge.shellQuote).joined(separator: " "), execute: true))
+        try await wait { fixture.session.state == .connected }
+        runtime.startLogging()
+        XCTAssertTrue(fixture.session.sendCommand("printf 'WORKBENCH_LOG_TEST\\n'", execute: true))
+        let workflow = TerminalWorkflow(name: "integration", steps: [.init(.execute, "printf 'WORKFLOW_PASS\\n'"), .init(.waitRegex, "(?m)^WORKFLOW_PASS$", timeout: 3), .init(.pause), .init(.execute, "echo MUST_NOT_RUN")])
+        runtime.run(workflow)
+        try await wait { runtime.execution?.state == .paused }
+        XCTAssertEqual(runtime.execution?.index, 3)
+        runtime.stopWorkflow(); runtime.pauseLogging(); await runtime.flushTranscript()
+        XCTAssertTrue(fixture.session.sendCommand("printf 'AFTER_PAUSE_MARKER\\n'", execute: true))
+        try await Task.sleep(for: .milliseconds(150)); runtime.stopLogging(); await runtime.flushTranscript()
+        let files = try FileManager.default.contentsOfDirectory(at: settings.transcriptDirectory, includingPropertiesForKeys: nil)
+        let text = try files.filter { $0.pathExtension == "log" }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        XCTAssertTrue(text.contains("WORKBENCH_LOG_TEST")); XCTAssertTrue(text.contains("WORKFLOW_PASS"))
+        XCTAssertFalse(text.contains("AFTER_PAUSE_MARKER")); XCTAssertFalse(text.contains("MUST_NOT_RUN"))
+        XCTAssertFalse(text.contains("StrictHostKeyChecking")); XCTAssertFalse(text.contains("DOCKLARK_ASKPASS"))
+    }
+}

@@ -86,7 +86,7 @@ final class WorkspaceHoverDetailTests: XCTestCase {
         workspace.window?.setContentSize(NSSize(width: 850, height: 650)); try await settle(workspace)
         let scroll = try XCTUnwrap(descendants(home.view).compactMap { $0 as? NSScrollView }.first)
         func tiles() -> [ActionButton] {
-            descendants(home.view).compactMap { $0 as? ActionButton }.filter { $0.imagePosition == .imageAbove }.sorted {
+            descendants(home.view).compactMap { $0 as? ActionButton }.filter { $0.identifier?.rawValue.hasPrefix("Docklark.Home.Connection.") == true }.sorted {
                 $0.frame.minY == $1.frame.minY ? $0.frame.minX < $1.frame.minX : $0.frame.minY < $1.frame.minY
             }
         }
@@ -109,7 +109,7 @@ final class WorkspaceHoverDetailTests: XCTestCase {
         workspace.window?.setContentSize(NSSize(width: 850, height: 460)); try await settle(workspace)
         let stationary = self.point(at: first)
         home.hoverLocation = { _ in stationary }; home.reconcileButtonHover(); XCTAssertTrue(first.hoverFeedback.isHovered)
-        scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: 116)); scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: 76)); scroll.reflectScrolledClipView(scroll.contentView)
         XCTAssertFalse(first.hoverFeedback.isHovered); XCTAssertEqual(tiles().filter { $0.hoverFeedback.isHovered }.count, 1)
         first.mouseEntered(with: NSEvent()); first.updateTrackingAreas()
         XCTAssertFalse(first.hoverFeedback.isHovered)
@@ -122,7 +122,7 @@ final class WorkspaceHoverDetailTests: XCTestCase {
         XCTAssertLessThanOrEqual(tiles().filter { $0.hoverFeedback.isHovered }.count, 1)
         var managed = 0; workspace.onManageConnections = { managed += 1 }
         manage.performClick(nil); XCTAssertEqual(managed, 1)
-        let connect = try XCTUnwrap(tiles().first), name = connect.title
+        let connect = try XCTUnwrap(tiles().first), name = String(connect.title.split(separator: "\n").first ?? "")
         connect.performClick(nil)
         XCTAssertEqual(workspace.selected?.profile.name, name); XCTAssertFalse(workspace.hasRunningSession)
         XCTAssertFalse(connect.hoverFeedback.isHovered)

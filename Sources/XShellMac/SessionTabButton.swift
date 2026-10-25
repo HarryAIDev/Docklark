@@ -43,7 +43,7 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         showsStatus = preferences.shows(.status)
         let status = Self.status(for: tab.session?.state ?? .idle)
         statusColor = status.color
-        let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? L10n.text("common.new_tab")
+        let name = tab.session?.tabTitle(showTerminalTitle: preferences.shows(.terminalTitle)) ?? tab.home?.restoredName ?? L10n.text("common.new_tab")
         fullTitle = [showsStatus ? status.symbol : nil,
                      preferences.shows(.numbers) ? String(index + 1) : nil,
                      tab.isLocked ? "🔒" : nil, name].compactMap { $0 }.joined(separator: " ")

@@ -5,6 +5,8 @@ import AppKit
 final class HorizontalOverflowView: NSScrollView {
     let content: NSView
     private let minimumWidth: NSLayoutConstraint
+    private var rowHeight: NSLayoutConstraint?
+    func resizeHeight(_ height: CGFloat) { rowHeight?.constant = height }
     var minimumContentWidth: CGFloat {
         get { minimumWidth.constant }
         set { if minimumWidth.constant != newValue { minimumWidth.constant = newValue; needsLayout = true } }
@@ -22,10 +24,11 @@ final class HorizontalOverflowView: NSScrollView {
         hasHorizontalScroller = true; hasVerticalScroller = false; autohidesScrollers = true
         translatesAutoresizingMaskIntoConstraints = false; content.translatesAutoresizingMaskIntoConstraints = false
         documentView = content
+        rowHeight = heightAnchor.constraint(equalToConstant: height)
         let fit = content.widthAnchor.constraint(equalTo: contentView.widthAnchor)
         fit.priority = .defaultLow
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: height), self.minimumWidth, fit,
+            rowHeight!, self.minimumWidth, fit,
             content.widthAnchor.constraint(greaterThanOrEqualTo: contentView.widthAnchor),
             content.heightAnchor.constraint(equalTo: contentView.heightAnchor),
             content.leadingAnchor.constraint(equalTo: contentView.leadingAnchor)

@@ -24,6 +24,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     let categoryTabs = NSTabView()
     let categoryPicker = NSSegmentedControl()
     private let notes = NSTextView()
+    let validationMessage = NSTextField(wrappingLabelWithString: "")
     private let timeout = NSTextField()
     private let aliveInterval = NSTextField()
     private let aliveCount = NSTextField()
@@ -37,8 +38,8 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private(set) var result: ConnectionEdit?
 
     init(store: CatalogStore, existing: ConnectionProfile? = nil, colors: TerminalColorSettings = .shared,
-         defaultGroup: String = "默认", keyLibrary: SSHKeyLibrary = .standard, requiresPassword: Bool = false) {
-        current = existing ?? ConnectionProfile(group: defaultGroup, authentication: .password)
+         defaultGroup: String = "默认", keyLibrary: SSHKeyLibrary = .standard, requiresPassword: Bool = false, template: ConnectionProfile? = nil) {
+        current = existing ?? template ?? ConnectionProfile(group: defaultGroup, authentication: .password)
         self.colors = colors; self.store = store; self.requiresPassword = requiresPassword
         groupPicker = ConnectionFolderPicker(store: store, selected: current.group)
         keyPicker = ConnectionPrivateKeyPicker(library: keyLibrary, selected: current.identityFile)
@@ -88,12 +89,14 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private func buildInterface() {
         guard let root = window?.contentView else { return }
         categoryTabs.tabViewType = .noTabsBezelBorder
+        categoryTabs.frame = NSRect(x: 12, y: 72, width: 826, height: 530)
         categoryPicker.segmentCount = 4; categoryPicker.trackingMode = .selectOne
         categoryPicker.segmentStyle = .rounded
         categoryPicker.target = self; categoryPicker.action = #selector(categoryChanged)
         categoryPicker.setAccessibilityLabel(L10n.text("connection_editor_controller.connection_settings_categories"))
-        let basic = NSView(), advanced = NSView(), keyHelp = NSView()
-        for (title, view) in [(L10n.text("connection_editor_controller.connection_authentication"), basic), (L10n.text("connection_editor_controller.ssh_keepalive"), advanced), (L10n.text("connection_editor_controller.ssh_port_forwarding"), forwardEditor as NSView), (L10n.text("connection_editor_controller.user_keys"), keyHelp)] {
+        let initialPage = NSRect(x: 0, y: 0, width: 826, height: 530)
+        let basic = NSView(frame: initialPage), authentication = NSView(frame: initialPage), appearance = NSView(frame: initialPage), advanced = NSView(frame: initialPage)
+        for (title, view) in [(toolText("连接", "Connection"), basic), (toolText("认证", "Authentication"), authentication), (toolText("终端外观", "Terminal appearance"), appearance), (toolText("高级", "Advanced"), advanced)] {
             let item = NSTabViewItem(identifier: title); item.label = title; item.view = view; categoryTabs.addTabViewItem(item)
         }
         for (index, item) in categoryTabs.tabViewItems.enumerated() {
@@ -101,25 +104,20 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             categoryPicker.setWidth(max(150, ceil((item.label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) + 24), forSegment: index)
         }
         categoryPicker.selectedSegment = 0; categoryTabs.delegate = self
-        buildBasic(basic); buildAdvanced(advanced)
-        let help = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.key_manager_can_generate_ed25519_rsa_and_ecdsa_key"))
-        let openKeys = ActionButton(L10n.text("connection_editor_controller.open_user_key_manager")) { [weak self] in self?.manageKeys() }
-        for view in [help, openKeys] { view.translatesAutoresizingMaskIntoConstraints = false; keyHelp.addSubview(view) }
-        NSLayoutConstraint.activate([
-            help.leadingAnchor.constraint(equalTo: keyHelp.leadingAnchor, constant: 20), help.trailingAnchor.constraint(equalTo: keyHelp.trailingAnchor, constant: -20),
-            help.topAnchor.constraint(equalTo: keyHelp.topAnchor, constant: 20),
-            openKeys.topAnchor.constraint(equalTo: help.bottomAnchor, constant: 20), openKeys.leadingAnchor.constraint(equalTo: help.leadingAnchor)
-        ])
+        buildBasic(basic, authentication: authentication, appearance: appearance); buildAdvanced(advanced)
+        validationMessage.textColor = .systemRed; validationMessage.font = .systemFont(ofSize: 12)
         let cancel = ActionButton(L10n.text("common.cancel")) { [weak self] in self?.finish(.cancel) }; cancel.keyEquivalent = "\u{1b}"
         let connect = ActionButton(L10n.text("connection_editor_controller.save_connect")) { [weak self] in self?.save(connect: true) }
         let save = ActionButton(L10n.text("common.save")) { [weak self] in self?.save() }; save.keyEquivalent = "\r"
-        for view in [categoryPicker, categoryTabs, cancel, connect, save] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+        for view in [categoryPicker, categoryTabs, validationMessage, cancel, connect, save] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
             categoryPicker.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             categoryPicker.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             categoryPicker.heightAnchor.constraint(equalToConstant: 28),
             categoryTabs.topAnchor.constraint(equalTo: categoryPicker.bottomAnchor, constant: 8), categoryTabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            categoryTabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), categoryTabs.bottomAnchor.constraint(equalTo: save.topAnchor, constant: -12),
+            categoryTabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), categoryTabs.bottomAnchor.constraint(equalTo: validationMessage.topAnchor, constant: -8),
+            validationMessage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24), validationMessage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            validationMessage.heightAnchor.constraint(equalToConstant: 36), validationMessage.bottomAnchor.constraint(equalTo: save.topAnchor, constant: -8),
             save.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20), save.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             save.widthAnchor.constraint(equalToConstant: 90), save.heightAnchor.constraint(equalToConstant: 32),
             connect.trailingAnchor.constraint(equalTo: save.leadingAnchor, constant: -10), connect.centerYAnchor.constraint(equalTo: save.centerYAnchor),
@@ -139,7 +137,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         categoryPicker.selectedSegment = tabView.indexOfTabViewItem(item)
         window?.recalculateKeyViewLoop()
     }
-    private func buildBasic(_ root: NSView) {
+    private func buildBasic(_ root: NSView, authentication: NSView, appearance: NSView) {
         let intro = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.enter_the_ssh_address_of_the_server_or_bastion"))
         intro.font = .systemFont(ofSize: 12)
         let note = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host"))
@@ -166,16 +164,27 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             intro.topAnchor.constraint(equalTo: root.topAnchor, constant: 18), intro.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             intro.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20), intro.heightAnchor.constraint(equalToConstant: 36)
         ])
-        var previous: NSView = intro
-        for (title, field) in fields {
-            let row = makeRow(title, field: field, root: root, previous: previous)
-            formRows.append(row); previous = row
+        for (page, indices) in [(root, [0, 1, 2, 4, 10]), (authentication, [3, 5, 6, 7]), (appearance, [8, 9])] {
+            let heading: NSTextField
+            if page === root { heading = intro }
+            else {
+                heading = NSTextField(wrappingLabelWithString: page === authentication ? toolText("为此 SSH 目标选择认证资料。主机指纹和验证码仍需确认。", "Choose authentication for this SSH target. Host keys and verification codes still require confirmation.") : toolText("设置此连接的终端配色和标签颜色；全局主题可在工具中心管理。", "Choose terminal and tab colors for this connection. Manage global themes in the tool center."))
+                heading.translatesAutoresizingMaskIntoConstraints = false; page.addSubview(heading)
+                NSLayoutConstraint.activate([heading.topAnchor.constraint(equalTo: page.topAnchor, constant: 18), heading.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 20), heading.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20), heading.heightAnchor.constraint(equalToConstant: 42)])
+            }
+            var previous: NSView = heading
+            for index in indices {
+                let (title, field) = fields[index]
+                let row = makeRow(title, field: field, root: page, previous: previous)
+                formRows.append(row); previous = row
+                if page === authentication, index == 6 { row.identifier = .init("Docklark.Connection.PasswordRow") }
+                if page === authentication, index == 7 { row.identifier = .init("Docklark.Connection.KeyRow") }
+            }
+            if page === authentication {
+                note.translatesAutoresizingMaskIntoConstraints = false; page.addSubview(note)
+                NSLayoutConstraint.activate([note.topAnchor.constraint(equalTo: previous.bottomAnchor, constant: 12), note.leadingAnchor.constraint(equalTo: heading.leadingAnchor), note.trailingAnchor.constraint(equalTo: heading.trailingAnchor), note.heightAnchor.constraint(equalToConstant: 60)])
+            }
         }
-        note.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(note)
-        NSLayoutConstraint.activate([
-            note.topAnchor.constraint(equalTo: previous.bottomAnchor, constant: 12), note.leadingAnchor.constraint(equalTo: intro.leadingAnchor),
-            note.trailingAnchor.constraint(equalTo: intro.trailingAnchor), note.heightAnchor.constraint(equalToConstant: 36)
-        ])
     }
     private func makeRow(_ title: String, field: NSView, root: NSView, previous: NSView) -> NSView {
         let row = NSView(); row.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(row)
@@ -201,6 +210,22 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         for (title, field) in [(L10n.text("connection_editor_controller.connection_timeout_s"), timeout as NSView), (L10n.text("connection_editor_controller.keepalive_interval_s"), aliveInterval), (L10n.text("connection_editor_controller.max_missed_keepalives"), aliveCount), (L10n.text("connection_editor_controller.compression"), compression)] {
             previous = makeRow(title, field: field, root: root, previous: previous)
         }
+        let forwarding = ActionButton(toolText("隧道转发…", "Port forwarding…")) { [weak self] in
+            guard let self else { return }
+            let before = forwardEditor.items, form = WorkbenchForm(title: toolText("SSH 隧道转发", "SSH port forwarding"), size: NSSize(width: 780, height: 560))
+            form.body.addArrangedSubview(forwardEditor)
+            let constraints = [forwardEditor.widthAnchor.constraint(equalTo: form.body.widthAnchor), forwardEditor.heightAnchor.constraint(greaterThanOrEqualToConstant: 300)]
+            NSLayoutConstraint.activate(constraints); defer { NSLayoutConstraint.deactivate(constraints); forwardEditor.removeFromSuperview() }
+            if !form.run() { forwardEditor.replaceItems(before) }
+        }
+        let behavior = ActionButton(toolText("连接行为与跳板…", "Connection behavior & jumps…")) { [weak self] in
+            guard let self, let profile = store.value.connections.first(where: { $0.id == current.id }) else { return }
+            ConnectionBehaviorEditor.edit(profile, catalog: store, configuration: WorkbenchStore.forCatalog(store))
+        }
+        behavior.isEnabled = !isNew
+        behavior.toolTip = toolText("保存连接后可设置日志、高亮、命令组和跳板路径。", "Save the connection before configuring transcripts, highlights, command groups and jumps.")
+        let tools = NSStackView(views: [forwarding, behavior]); tools.spacing = 8
+        previous = makeRow(toolText("更多设置", "More settings"), field: tools, root: root, previous: previous)
         let caption = label(L10n.text("connection_editor_controller.connection_notes_never_executed_do_not_include_passwords_or"))
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
         notes.font = .systemFont(ofSize: 13); notes.autoresizingMask = [.width]
@@ -217,6 +242,8 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
         passwordField.isEnabled = method == .password; keyPicker.isEnabled = method == .privateKey
         pickButton.isEnabled = method == .privateKey; clearButton.isEnabled = method == .privateKey
         keyManagerButton.isEnabled = method == .privateKey
+        formRows.first { $0.identifier?.rawValue == "Docklark.Connection.PasswordRow" }?.isHidden = method != .password
+        formRows.first { $0.identifier?.rawValue == "Docklark.Connection.KeyRow" }?.isHidden = method != .privateKey
     }
     private var selectedMethod: SSHAuthenticationMethod {
         let index = authenticationPicker.indexOfSelectedItem
@@ -263,6 +290,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             let config = try SSHLaunchConfiguration(host: hostField.stringValue, port: portField.stringValue, username: userField.stringValue,
                 identityFile: method == .privateKey ? keyPicker.selectedPath : "", authentication: method, options: options)
             var profile = current
+            profile.workbench = store.value.connections.first(where: { $0.id == current.id })?.workbench ?? current.workbench
             profile.name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             profile.host = config.host; profile.port = config.port; profile.username = config.username
             profile.identityFile = config.identityFile ?? ""; profile.authentication = method
@@ -281,7 +309,11 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
                 }
             }
             result = ConnectionEdit(profile: profile, password: password, connectAfterSave: connect); finish(.OK)
-        } catch { message(L10n.text("connection_editor_controller.check_connection_settings"), error.localizedDescription) }
+        } catch {
+            validationMessage.stringValue = error.localizedDescription
+            if hostField.stringValue.isEmpty || nameField.stringValue.isEmpty { categoryTabs.selectTabViewItem(at: 0); window?.makeFirstResponder(hostField) }
+            else if selectedMethod == .password && passwordField.stringValue.isEmpty && (isNew || requiresPassword) { categoryTabs.selectTabViewItem(at: 1); window?.makeFirstResponder(passwordField) }
+        }
     }
     private func finish(_ response: NSApplication.ModalResponse) { NSApp.stopModal(withCode: response); window?.orderOut(nil) }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -304,6 +336,7 @@ func editConnection(store: CatalogStore, existing: ConnectionProfile? = nil, col
 final class SSHForwardListEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var items: [SSHPortForward]
     private let table = NSTableView()
+    func replaceItems(_ items: [SSHPortForward]) { self.items = items; table.reloadData() }
     init(items: [SSHPortForward]) {
         self.items = items; super.init(frame: .zero)
         let note = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.configure_local_remote_or_dynamic_socks_forwarding_the_requested"))

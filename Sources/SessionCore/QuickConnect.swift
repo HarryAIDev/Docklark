@@ -73,12 +73,28 @@ public enum RecentConnection: Codable, Equatable, Sendable {
 
 public struct RecentConnections: Codable, Equatable, Sendable {
     public private(set) var entries: [RecentConnection] = []
+    public private(set) var lastUsed: [String: Date]? = nil
     public init() {}
     public mutating func record(_ profile: ConnectionProfile, catalog: Catalog) {
         let entry: RecentConnection = catalog.connections.contains(where: { $0.id == profile.id })
             ? .saved(profile.id) : .temporary(QuickConnectTarget(profile: profile))
         entries.removeAll { $0 == entry }; entries.insert(entry, at: 0)
         entries = Array(entries.prefix(50))
+        var dates = lastUsed ?? [:]; dates[Self.key(profile, catalog: catalog)] = Date()
+        let retained = Set(entries.map { entry in
+            switch entry { case .saved(let id): return "id:" + id.uuidString; case .temporary(let target): return "endpoint:" + target.address }
+        })
+        lastUsed = dates.filter { retained.contains($0.key) }
+    }
+    public func usedAt(_ profile: ConnectionProfile, catalog: Catalog) -> Date? { lastUsed?[Self.key(profile, catalog: catalog)] }
+    public func isRecent(_ profile: ConnectionProfile, catalog: Catalog) -> Bool {
+        let key = Self.key(profile, catalog: catalog)
+        return entries.contains { entry in
+            switch entry { case .saved(let id): return key == "id:" + id.uuidString; case .temporary(let target): return key == "endpoint:" + target.address }
+        }
+    }
+    private static func key(_ profile: ConnectionProfile, catalog: Catalog) -> String {
+        catalog.connections.contains(where: { $0.id == profile.id }) ? "id:" + profile.id.uuidString : "endpoint:" + QuickConnectTarget(profile: profile).address
     }
     public mutating func reconcile(with catalog: Catalog) {
         let ids = Set(catalog.connections.map(\.id))

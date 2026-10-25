@@ -1,7 +1,7 @@
 import Foundation
 
 /// Runtime layout only. Session objects, credentials and AppKit never enter this tree.
-public struct WorkspacePane: Equatable, Sendable {
+public struct WorkspacePane: Codable, Equatable, Sendable {
     public let id: UUID
     public var tabs: [UUID]
     public var selected: UUID?
@@ -24,7 +24,7 @@ public enum PaneEdge: String, CaseIterable, Sendable {
     }
 }
 
-public indirect enum WorkspaceNode: Equatable, Sendable {
+public indirect enum WorkspaceNode: Codable, Equatable, Sendable {
     case pane(WorkspacePane)
     /// horizontal means side by side; first is left/top, second is right/bottom.
     case split(id: UUID, horizontal: Bool, ratio: Double, first: WorkspaceNode, second: WorkspaceNode)
@@ -86,6 +86,15 @@ public struct WorkspaceLayout: Equatable, Sendable {
     public private(set) var activePane: UUID
     public init() {
         let pane = WorkspacePane(); root = .pane(pane); activePane = pane.id
+    }
+    public init(restoring root: WorkspaceNode, activePane: UUID) throws {
+        let panes = root.panes, tabs = panes.flatMap(\.tabs)
+        guard !panes.isEmpty, panes.count <= 64, tabs.count <= 256,
+              Set(panes.map(\.id)).count == panes.count, Set(tabs).count == tabs.count,
+              panes.contains(where: { $0.id == activePane }), root.validSnapshotDepth() else {
+            throw ConfigurationError("无效工作区布局 / Invalid workspace layout")
+        }
+        self.root = root; self.activePane = activePane
     }
     public var panes: [WorkspacePane] { root.panes }
     public var tabs: [UUID] { panes.flatMap(\.tabs) }
@@ -183,5 +192,16 @@ public struct WorkspaceLayout: Equatable, Sendable {
         let minimum = next.minimumSize(paneMinimums: paneMinimums)
         guard minimum.width <= width, minimum.height <= height else { return false }
         root = next; return true
+    }
+}
+
+extension WorkspaceNode {
+    fileprivate func validSnapshotDepth(_ depth: Int = 0) -> Bool {
+        guard depth < 32 else { return false }
+        switch self {
+        case .pane(let pane): return pane.selected == nil || pane.tabs.contains(pane.selected!)
+        case .split(_, _, let ratio, let first, let second):
+            return ratio.isFinite && (0.01...0.99).contains(ratio) && first.validSnapshotDepth(depth + 1) && second.validSnapshotDepth(depth + 1)
+        }
     }
 }

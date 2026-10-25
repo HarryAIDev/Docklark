@@ -20,6 +20,14 @@ final class SearchService {
     private var cachedHighlights: (term: String, options: SearchOptions, snapshot: TerminalSearchSnapshot)?
     private var storedHighlights = SearchHighlights.empty
     var asynchronousHighlights = false
+    var ruleServices: [(TerminalHighlightRule, SearchService)] = []
+    var persistentHighlights: [PersistentHighlightLayer] {
+        ruleServices.map { PersistentHighlightLayer(highlights: $0.1.highlights, foregroundOnly: $0.0.background == nil) }
+    }
+    func service(for rule: TerminalHighlightRule) -> SearchService {
+        if let old = ruleServices.first(where: { $0.0 == rule }) { return old.1 }
+        return SearchService(terminal: terminal)
+    }
     /// Render snapshot capture already owns TerminalLock. Refresh here, after parsing,
     /// so a frame can never combine new text with cleared or stale decorations.
     /// Several output batches before one frame are coalesced into one index update.
@@ -88,6 +96,7 @@ final class SearchService {
     func invalidate () {
         // Invalidate coordinate snapshots immediately, not the live search intent.
         revision &+= 1; cachedHighlights = nil
+        ruleServices.forEach { $0.1.invalidate() }
         lineCache.invalidate()
         lastResult = nil
         lastSelection = nil
@@ -95,6 +104,7 @@ final class SearchService {
 
     func reset () {
         revision &+= 1; cachedHighlights = nil; storedHighlights = .empty
+        ruleServices.forEach { $0.1.reset() }
         highlightIndex.reset()
         lineCache.invalidate()
         state.reset()

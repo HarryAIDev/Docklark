@@ -37,6 +37,7 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var notes: String?
     public var modifiedAt: Date?
     public var sshOptions: ConnectionOptions?
+    public var workbench: ConnectionWorkbenchSettings? = nil
     public var authenticationMethod: SSHAuthenticationMethod {
         authentication ?? (identityFile.isEmpty ? .interactive : .privateKey)
     }
@@ -64,6 +65,11 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
         try validateLabel(name, field: L10n.text("catalog.connection_name"))
         try validateLabel(group, field: L10n.text("common.group"))
         _ = try configuration()
+        if let workbench {
+            let hops = workbench.jumpHosts ?? []
+            guard hops.count <= 7, Set(hops).count == hops.count, !hops.contains(id) else { throw ConfigurationError("无效跳板列表 / Invalid jump host list") }
+            if let group = workbench.commandGroup { try CommandGroup.validate(group) }
+        }
         if let notes {
             guard notes.utf8.count <= 16384, !notes.unicodeScalars.contains(where: {
                 CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t"
@@ -97,6 +103,9 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
     public var dangerous: Bool
     public var templateEnabled: Bool? = nil
     public var parameters: [CommandParameter]? = nil
+    public var detail: String? = nil
+    public var pinned: Bool? = nil
+    public var secretReference: UUID? = nil
     public init(id: UUID = UUID(), name: String = "", group: String = CommandGroup.defaultName, text: String = "",
                 mode: CommandMode = .preview, dangerous: Bool = false) {
         self.id = id; self.name = name; self.group = group; self.text = text
@@ -104,7 +113,11 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
     }
     public func validate() throws {
         try validateLabel(name, field: L10n.text("catalog.command_name")); try validateLabel(group, field: L10n.text("catalog.command_group"))
-        guard !text.isEmpty, text.utf8.count <= 65536 else { throw ConfigurationError(L10n.text("catalog.commands_must_be_1_65536_bytes")) }
+        guard (!text.isEmpty || secretReference != nil), text.utf8.count <= 65536 else { throw ConfigurationError(L10n.text("catalog.commands_must_be_1_65536_bytes")) }
+        if secretReference != nil, (!text.isEmpty || mode != .send || templateEnabled == true) {
+            throw ConfigurationError("敏感片段只能保存钥匙串引用并仅发送 / Sensitive snippets require a Keychain reference and send-only mode")
+        }
+        if let detail, detail.utf8.count > 4096 { throw ConfigurationError("说明不能超过 4096 字节 / Description is too long") }
         guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })
         else { throw ConfigurationError(L10n.text("catalog.commands_cannot_contain_esc_nul_carriage_returns_or_other")) }
         if templateEnabled == true {

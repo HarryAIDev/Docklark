@@ -68,6 +68,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             self?.openLink(URL(string: "https://github.com/HarryAIDev/Docklark/releases")!)
         }
         app.addItem(languageSettings.makeMenuItem())
+        app.addItem(commandItem(.workbenchSettings, scope: scope))
         let migration = NSMenuItem(title: L10n.text("password_vault.migrate"), action: #selector(migratePasswords), keyEquivalent: "")
         migration.target = self; app.addItem(migration)
         app.addItem(.separator())
@@ -209,6 +210,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let workspace = workspace(for: binding.scope)
         let session = workspace?.selected
         switch command {
+        case .workbenchSettings, .quickSwitch, .connectionSidebar, .saveWorkspace: return workspace != nil
         case .newWindow, .connections, .commands, .configurationFolder, .help, .website, .reportIssue, .openLogs, .exportLogs, .about, .opacity, .bringAllToFront, .terminalHistory:
             return true
         case .closeTab:
@@ -284,6 +286,10 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             "tab": session?.id.uuidString ?? "none", "system_menu": String(binding.scope.isSystem)])
         defer { trace.finish("returned") }
         switch binding.command {
+        case .workbenchSettings: if let workspace { WorkbenchSettingsController.show(workspace: workspace) }
+        case .quickSwitch: workspace?.showQuickSwitcher()
+        case .connectionSidebar: workspace?.toolPanels.toggleConnectionSidebar()
+        case .saveWorkspace: workspace?.saveNamedWorkspace()
         case .newWindow: newWindow()
         case .connections: manageConnections()
         case .commands: manageCommands()

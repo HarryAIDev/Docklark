@@ -1,5 +1,15 @@
 import Foundation
 
+public enum SSHReconnectPolicy {
+    public static func delay(after attempts: Int) -> Int? { (0..<3).contains(attempts) ? [2, 5, 10][attempts] : nil }
+    /// Diagnostics may stop retries; they never authenticate a host or authorize input.
+    public static func requiresUserAction(_ text: String) -> Bool {
+        let text = text.lowercased()
+        return ["permission denied", "authentication failed", "host key verification failed", "remote host identification has changed",
+                "too many authentication failures", "password:", "passphrase", "verification code", "one-time", "验证码"].contains { text.contains($0) }
+    }
+}
+
 /// Structured SSH settings only. Never accept arbitrary -o options or shell fragments.
 public struct ConnectionOptions: Codable, Equatable, Sendable {
     public var connectTimeout: Int? = nil

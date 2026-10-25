@@ -171,7 +171,8 @@ final class WorkspaceInteractionTests: XCTestCase {
         try click(try XCTUnwrap(menu.item(withTitle: L10n.text("common.duplicate"))))
         let copy = try XCTUnwrap(workspace.store.value.commands.last)
         XCTAssertNotEqual(copy.id, command.id); XCTAssertEqual(copy.text, command.text); XCTAssertEqual(copy.mode, command.mode)
-        XCTAssertEqual(controller.makeCommandMenu(nil).items.count, 2)
+        XCTAssertNotNil(controller.makeCommandMenu(nil).item(withTitle: L10n.text("catalog_store.new_quick_command")))
+        XCTAssertEqual(controller.makeCommandMenu(nil).items.count, 3)
     }
     func testQuickCommandScrollReconcilesStationaryPointerAndClearsHoverAnimations() async throws {
         let workspace = try fixture(), session = try open(workspace)

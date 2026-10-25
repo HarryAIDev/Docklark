@@ -29,6 +29,8 @@ final class SSHAskPassContext {
     private let passwords: any PasswordVault
     private var sshPID: pid_t = 0
     private var usedPassword = false
+    private var askedUser = false
+    var preventsAutomaticRetry: Bool { usedPassword || askedUser }
     private var nonces: Set<UUID> = []
     private var closed = false
     private var activeAlert: NSAlert?
@@ -98,6 +100,7 @@ final class SSHAskPassContext {
         guard activeAlert == nil else { return nil }
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
         let confirmation = request.kind == "confirm" || SSHPasswordPolicy.isHostConfirmation(request.prompt)
+        askedUser = true
         let alert = confirmation ? SSHAskPass.makeHostConfirmation(prompt: request.prompt, endpoint: authorization.endpoint) :
             SSHAskPass.makeSecretPrompt(prompt: request.prompt, endpoint: authorization.endpoint, field: field)
         activeAlert = alert

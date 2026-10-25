@@ -230,6 +230,16 @@ final class SessionPaneController: NSViewController {
         terminalContainer.showsBackground = selected == nil
     }
     func refreshStatus() {
+        let runtime = selected?.workbench
+        monitorBar.updateTranscript(active: runtime?.logActive == true, paused: runtime?.logPaused == true, visible: selected?.state == .connected) { [weak self] in
+            guard let self, let session = selected, let workspace else { return }
+            let ticket = session.inputGeneration, menu = NSMenu()
+            menu.addItem(ActionMenuItem(toolText("开始／恢复记录", "Start / resume transcript")) { [weak session] in if session?.inputGeneration == ticket { session?.workbench?.startLogging() } })
+            menu.addItem(ActionMenuItem(toolText("暂停记录", "Pause transcript")) { [weak session] in if session?.inputGeneration == ticket { session?.workbench?.pauseLogging() } })
+            menu.addItem(ActionMenuItem(toolText("停止记录", "Stop transcript")) { [weak session] in if session?.inputGeneration == ticket { session?.workbench?.stopLogging() } })
+            menu.addItem(ActionMenuItem(toolText("查看日志与规则…", "View logs & rules…")) { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } })
+            menu.popUp(positioning: nil, at: .zero, in: monitorBar.transcriptButton)
+        }
         refreshMonitoring()
         updateAccent()
         terminalContainer.showsBackground = selected == nil

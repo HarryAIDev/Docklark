@@ -146,6 +146,18 @@ public struct ConnectionArchive: Codable, Sendable {
             if let id = copy.terminalPaletteID, let newID = remapped[id] { copy.terminalPaletteID = newID }
             next.connections.append(copy)
         }
+        // Archive IDs belong to the archive, never to an existing local connection.
+        // Resolve after every new ID is known, so routes cannot bind to an unrelated local hop.
+        for index in catalog.connections.count..<next.connections.count {
+            if let hops = next.connections[index].workbench?.jumpHosts {
+                next.connections[index].workbench?.jumpHosts = try hops.map { id in
+                    guard let mapped = ids[id] else {
+                        throw ConfigurationError("导入缺少跳板资料，请同时导出路径中的跳板连接 / Missing jump host; export the referenced jump connections together")
+                    }
+                    return mapped
+                }
+            }
+        }
         try next.validate(); return ConnectionImportResult(catalog: next, connectionIDs: ids)
     }
 }

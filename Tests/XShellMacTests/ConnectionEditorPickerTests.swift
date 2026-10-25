@@ -177,6 +177,7 @@ final class ConnectionEditorPickerTests: XCTestCase {
         editor.hostField.stringValue = "server.example.invalid"; editor.userField.stringValue = "operator"
         editor.authenticationPicker.selectItem(at: 1); editor.authenticationChanged()
         editor.keyPicker.selectPath(library.privateKeyURL(record).path)
+        editor.categoryTabs.selectTabViewItem(at: 1)
         let editorWindow = try XCTUnwrap(editor.window), managerWindow = try XCTUnwrap(manager.window)
         managerWindow.setContentSize(NSSize(width: managerWindow.minSize.width, height: 500))
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

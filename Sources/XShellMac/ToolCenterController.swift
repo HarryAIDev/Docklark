@@ -601,10 +601,16 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
         filterRows(keeping: oldKey)
         if rows.isEmpty {
-            status.stringValue = toolText(
-                "暂无可用项目。概览只显示已有 SSH 会话；请先在终端连接主机。",
-                "No entries. This view uses existing SSH sessions; connect a host in the terminal first.")
+            status.stringValue = page.title + " · " + toolText("暂无项目。请连接主机，或选择已有 SSH 会话。", "No entries. Connect a host or select an existing SSH session.")
+            if !actions.arrangedSubviews.contains(where: { $0.identifier?.rawValue == "Docklark.Tools.ConnectEmpty" }) {
+                let connect = ActionButton(toolText("连接主机…", "Connect a host…")) { [weak self] in self?.preferredWorkspace?.onManageConnections?() }
+                connect.identifier = .init("Docklark.Tools.ConnectEmpty"); actions.addArrangedSubview(connect)
+            }
+            for button in actions.arrangedSubviews.compactMap({ $0 as? NSButton }) where button.identifier?.rawValue != "Docklark.Tools.ConnectEmpty" {
+                button.isEnabled = page == .forwarding && source.map { source in store.value.connections.contains { $0.id == source.profile.id } } == true && button.title == toolText("新增规则…", "New rule…")
+            }
         } else if [.overview, .sessions, .forwarding, .transfers].contains(page) {
+            for button in actions.arrangedSubviews.compactMap({ $0 as? NSButton }) { button.isEnabled = true; if button.identifier?.rawValue == "Docklark.Tools.ConnectEmpty" { button.isHidden = true } }
             status.stringValue = toolText("已有会话 · SSH 登录入口 · ", "Existing sessions · SSH entry · ") + String(rows.count)
         }
         if page == .forwarding, source?.state != .connected {

@@ -29,7 +29,7 @@ public enum WorkspaceMenuSection: String, CaseIterable, Sendable {
              .command(.focusTerminal), .command(.focusComposer), .separator,
              .command(.alwaysOnTop), .command(.fullScreen)]
         case .tools:
-            [.command(.commands), .submenu(.keyboard), .submenu(.terminalBehavior), .submenu(.monitor), .separator,
+            [.command(.workbenchSettings), .command(.quickSwitch), .command(.connectionSidebar), .command(.saveWorkspace), .separator, .command(.commands), .submenu(.keyboard), .submenu(.terminalBehavior), .submenu(.monitor), .separator,
              .command(.resetTerminal), .command(.localShell), .command(.networkAccess), .command(.enableShellIntegration), .command(.previousCommand),
              .command(.nextCommand), .command(.selectCommandOutput), .command(.terminalDirectory), .separator, .command(.configurationFolder)]
         case .tabs:
@@ -94,9 +94,14 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     case duplicateTab, lockTab, closeOtherTabs, closeRightTabs, closeGroup, closeAllTabs
     case newWindow, closeWindow, minimize, zoom, bringAllToFront, terminalHistory
     case help, website, reportIssue, openLogs, exportLogs, about
+    case workbenchSettings, quickSwitch, connectionSidebar, saveWorkspace
 
     public var title: String {
         switch self {
+        case .workbenchSettings: L10n.language == .english ? "Workbench settings & automation…" : "工作台设置与自动化…"
+        case .quickSwitch: L10n.language == .english ? "Quick switcher…" : "快速切换…"
+        case .connectionSidebar: L10n.language == .english ? "Connections sidebar" : "连接侧栏"
+        case .saveWorkspace: L10n.language == .english ? "Save workspace…" : "保存工作区…"
         case .newConnection: L10n.text("common.new_connection")
         case .connections: L10n.text("workspace_menu_definition.connection_manager")
         case .disconnect: L10n.text("workspace_menu_definition.disconnect")
@@ -159,6 +164,8 @@ public enum WorkspaceMenuCommand: String, CaseIterable, Sendable {
     }
     public var shortcut: WorkspaceMenuShortcut? {
         switch self {
+        case .quickSwitch: .init("p", [.command, .shift])
+        case .workbenchSettings: .init(",", [.command, .option])
         case .newConnection: .init("n", [.command, .shift])
         case .connections: .init("o")
         case .reconnect: .init("r", [.control, .shift])

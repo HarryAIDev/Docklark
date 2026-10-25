@@ -51,6 +51,8 @@ final class QuickCommandEditorController {
     let current: QuickCommand
     let alert = NSAlert()
     let nameField = NSTextField()
+    let detailField = NSTextField()
+    let pinnedButton = NSButton(checkboxWithTitle: toolText("固定在常用命令前方", "Pin before other commands"), target: nil, action: nil)
     let groupPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let modePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let dangerButton = NSButton(checkboxWithTitle: L10n.text("catalog_store.dangerous_command_confirm_before_each_send"), target: nil, action: nil)
@@ -58,7 +60,8 @@ final class QuickCommandEditorController {
     private var parameters: [CommandParameter] = []
     let commandText = NSTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 150))
     var requestGroupName: @MainActor (String?) -> String? = CommandGroupDialogs.name
-    var runModal: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    var runModal: ((NSAlert) -> NSApplication.ModalResponse)?
+    private var editorStack: NSStackView!
     var reportError: (String, String) -> Void = { message($0, $1) }
 
     init(store: CatalogStore, existing: QuickCommand? = nil, defaultGroup: String = CommandGroup.defaultName) {
@@ -66,6 +69,7 @@ final class QuickCommandEditorController {
         let defaultGroup = store.value.allCommandGroups.contains(defaultGroup) ? defaultGroup : CommandGroup.defaultName
         current = existing ?? QuickCommand(group: defaultGroup)
         nameField.stringValue = current.name
+        detailField.stringValue = current.detail ?? ""; pinnedButton.state = current.pinned == true ? .on : .off
         CommandGroupDialogs.populate(groupPicker, groups: store.value.allCommandGroups, selected: current.group)
         groupPicker.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Picker")
         groupPicker.setAccessibilityLabel(L10n.text("common.group"))
@@ -89,21 +93,22 @@ final class QuickCommandEditorController {
         commandText.isVerticallyResizable = true; commandText.isHorizontallyResizable = false
         commandText.autoresizingMask = [.width]; commandText.textContainer?.widthTracksTextView = true
         commandText.string = current.text
+        if current.secretReference != nil { commandText.string = toolText("敏感值保存在钥匙串中。这里仅编辑名称和分组。", "The value is in Keychain. Edit only its name and group here."); commandText.isEditable = false; modePicker.isEnabled = false; templateButton.isEnabled = false }
         let scroll = NSScrollView(frame: commandText.frame)
         scroll.hasVerticalScroller = true; scroll.documentView = commandText; scroll.borderType = .bezelBorder
-        let grid = NSGridView(views: [[label(L10n.text("common.name")), nameField], [label(L10n.text("common.group")), groupRow],
+        let grid = NSGridView(views: [[label(L10n.text("common.name")), nameField], [label(toolText("说明", "Description")), detailField], [label(L10n.text("common.group")), groupRow],
             [label(L10n.text("common.send_mode")), modePicker], [label(L10n.text("catalog_store.confirmation")), dangerButton], [label(toolText("参数", "Parameters")), templateRow]])
         grid.columnSpacing = 10; grid.rowSpacing = 8; grid.column(at: 1).xPlacement = .fill
         grid.column(at: 0).width = L10n.language == .english ? 85 : 52
-        grid.cell(atColumnIndex: 1, rowIndex: 2).xPlacement = .leading
         grid.cell(atColumnIndex: 1, rowIndex: 3).xPlacement = .leading
-        let stack = NSStackView(views: [grid, scroll])
+        grid.cell(atColumnIndex: 1, rowIndex: 4).xPlacement = .leading
+        let stack = NSStackView(views: [grid, pinnedButton, scroll]); editorStack = stack
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
         stack.frame = NSRect(x: 0, y: 0, width: 540, height: 326)
-        grid.widthAnchor.constraint(equalToConstant: 540).isActive = true
-        scroll.widthAnchor.constraint(equalToConstant: 540).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
-        nameField.widthAnchor.constraint(greaterThanOrEqualToConstant: 380).isActive = true
+        grid.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        scroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+        nameField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
         alert.messageText = L10n.text(existing == nil ? "catalog_store.new_quick_command" : "catalog_store.edit_quick_command")
         alert.informativeText = L10n.text("catalog_store.commands_are_saved_locally_do_not_include_passwords_private")
         alert.accessoryView = stack
@@ -137,8 +142,16 @@ final class QuickCommandEditorController {
         return true
     }
 
+    func prepareNativeEditor() -> WorkbenchForm {
+            let native = WorkbenchForm(title: alert.messageText, size: NSSize(width: 800, height: 640))
+            native.body.addArrangedSubview(NSTextField(wrappingLabelWithString: alert.informativeText))
+            alert.accessoryView = nil; native.body.addArrangedSubview(editorStack)
+            editorStack.widthAnchor.constraint(equalTo: native.body.widthAnchor).isActive = true
+            native.window?.initialFirstResponder = nameField; return native
+    }
     func run() -> QuickCommand? {
-        while runModal(alert) == .alertFirstButtonReturn {
+        let form = runModal == nil ? prepareNativeEditor() : nil
+        while (runModal?(alert) ?? (form?.run() == true ? .alertFirstButtonReturn : .alertSecondButtonReturn)) == .alertFirstButtonReturn {
             do {
                 guard let group = selectedGroup, store.value.allCommandGroups.contains(group) else {
                     throw ConfigurationError(L10n.text("command_groups.missing"))
@@ -147,6 +160,8 @@ final class QuickCommandEditorController {
                     mode: CommandMode.allCases[max(0, modePicker.indexOfSelectedItem)], dangerous: dangerButton.state == .on)
                 value.templateEnabled = templateButton.state == .on ? true : nil
                 value.parameters = value.templateEnabled == true ? CommandTemplate.names(in: value.text).map { name in parameters.first(where: { $0.name == name }) ?? CommandParameter(name: name) } : nil
+                value.detail = detailField.stringValue.isEmpty ? nil : detailField.stringValue; value.pinned = pinnedButton.state == .on ? true : current.pinned == nil ? nil : false
+                if let secret = current.secretReference { value.secretReference = secret; value.text = ""; value.mode = .send; value.templateEnabled = nil; value.parameters = nil }
                 try value.validate(); return value
             } catch {
                 reportError(L10n.text("catalog_store.invalid_command_configuration"), error.localizedDescription)

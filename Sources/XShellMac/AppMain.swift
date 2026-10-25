@@ -48,6 +48,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var connections: CatalogManagerController?
     private var commands: CatalogManagerController?
     private var quitPending = false
+    private var snapshotTimer: Timer?
+    private lazy var snapshots = WorkspaceSnapshotStore.forCatalog(store)
     private lazy var passwordMigration = PasswordMigrationController(store: store)
     private lazy var menuController = WorkspaceMenuController(
         appearance: appearanceSettings, store: store,
@@ -110,7 +112,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         colors.configure(store: store)
         if let id = onboardingState.defaults.string(forKey: "Docklark.TerminalPaletteID") { colors.apply(id: id) }
         buildMenu()
-        newWindow(nil); NSApp.activate(ignoringOtherApps: true)
+        if allowsConnections, let last = snapshots.contents.last, !last.windows.isEmpty {
+            restoreWorkspace(last)
+        } else { newWindow(nil) }
+        if allowsConnections {
+            snapshotTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.saveWorkspaceState() } }
+        }
+        NSApp.activate(ignoringOtherApps: true)
         if allowsConnections, !store.passwordAccounts.isEmpty {
             Task { [weak migration] in await migration?.offerAtStartup() }
         }
@@ -136,10 +144,23 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         controller.onNewWindow = { [weak self] in self?.newWindow(nil) }
         controller.onManageConnections = { [weak self] in self?.manageConnections(nil) }
         controller.onManageCommands = { [weak self] in self?.manageCommands(nil) }
+        controller.restoreNamedWorkspace = { [weak self] in self?.restoreWorkspace($0) }
         controllers.append(controller); focused = controller
         menuController.installMenuRow(in: controller)
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
         return controller
+    }
+    private func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
+        for saved in snapshot.windows {
+            guard let window = makeWindow(showsStartPage: false) else { continue }
+            do { try window.restore(saved) } catch { window.addHomeTab(); message(toolText("工作区未完整恢复", "Workspace restore incomplete"), error.localizedDescription) }
+        }
+    }
+    private func saveWorkspaceState() {
+        guard allowsConnections, !quitPending else { return }
+        let windows = controllers.filter(\.acceptsCommandRouting).map { $0.snapshot() }
+        guard windows != snapshots.contents.last?.windows else { return }
+        _ = snapshots.save(WorkspaceSnapshot(name: "Last workspace", windows: windows), named: false)
     }
     private func openManagedConnection(_ profile: ConnectionProfile) {
         if workspace() == nil { newWindow(nil) }
@@ -182,6 +203,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         RuntimeLog.shared.stop()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        saveWorkspaceState()
         guard !store.isSavingCredentials, !passwordMigration.isRunning else {
             ApplicationRelaunch.shared.cancel()
             message(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save"))

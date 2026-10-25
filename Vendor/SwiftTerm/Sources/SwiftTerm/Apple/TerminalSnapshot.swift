@@ -32,6 +32,7 @@ final class SnapshotImage: TerminalImage {
 
 struct SnapshotStyle {
     var searchHighlights = SearchHighlights.empty
+    var persistentHighlights: [PersistentHighlightLayer] = []
     var selectionActive: Bool
     var selectionStart: Position
     var selectionEnd: Position
@@ -50,6 +51,7 @@ struct SnapshotStyle {
 
     func hasSameValue (as other: SnapshotStyle) -> Bool {
         searchHighlights == other.searchHighlights &&
+        persistentHighlights == other.persistentHighlights &&
         selectionActive == other.selectionActive &&
             selectionStart == other.selectionStart && selectionEnd == other.selectionEnd &&
             linkHighlightRange == other.linkHighlightRange &&
@@ -66,6 +68,7 @@ struct SnapshotStyle {
 /// transaction and gives only the value to the snapshot.
 struct SnapshotSelectionState: Sendable {
     var searchHighlights = SearchHighlights.empty
+    var persistentHighlights: [PersistentHighlightLayer] = []
     let active: Bool
     let start: Position
     let end: Position
@@ -77,6 +80,7 @@ struct SnapshotSelectionState: Sendable {
 
     init (selection: SelectionService?, search: SearchService? = nil) {
         searchHighlights = search?.highlights ?? .empty
+        persistentHighlights = search?.persistentHighlights ?? []
         selection?.terminal.terminalLock.preconditionLocked()
         active = selection?.active == true
         start = selection?.start ?? Position(col: 0, row: 0)
@@ -366,6 +370,7 @@ final class TerminalSnapshot {
         let snapshotArena = cellArenaSnapshot!
         let newStyle = SnapshotStyle(
             searchHighlights: selection.searchHighlights,
+            persistentHighlights: selection.persistentHighlights,
             selectionActive: selection.active,
             selectionStart: selection.start,
             selectionEnd: selection.end,

@@ -26,6 +26,30 @@ private final class SearchSnapshotWorker: @unchecked Sendable {
 }
 
 extension TerminalView {
+    public var persistentHighlightSummary: [UUID: Int] {
+        withTerminal { _ in Dictionary(uniqueKeysWithValues: search.ruleServices.map { ($0.0.id, $0.1.highlights.count) }) }
+    }
+    /// Independent services ensure persistent rules never overwrite Find's query or selection.
+    public func refreshPersistentHighlights(_ rules: [TerminalHighlightRule]) async {
+        let services = withTerminal { _ -> [(TerminalHighlightRule, SearchService)] in
+            let next = Array(rules.prefix(100)).map { ($0, search.service(for: $0)) }
+            search.ruleServices = next; return next
+        }
+        for (rule, service) in services {
+            guard !Task.isCancelled else { return }
+            let worker = withTerminal { SearchSnapshotWorker(terminal: $0, search: service) }
+            let task = Task.detached(priority: .utility) { worker.run(term: rule.pattern, options: rule.options) }
+            let snapshot = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled, let snapshot else { continue }
+            withTerminal { terminal in
+                guard search.ruleServices.contains(where: { $0.0 == rule && $0.1 === service }), service.accepts(snapshot) else { return }
+                let palette = TerminalSearchPalette(matchBackground: rule.background ?? 0, currentBackground: rule.background ?? 0,
+                    matchForeground: rule.foreground, currentForeground: rule.foreground)
+                service.highlights = SearchHighlights(snapshot: snapshot, current: nil, cols: terminal.cols, palette: palette)
+            }
+        }
+        requestRedraw()
+    }
     public func revealSemanticPrompt(backward: Bool) {
         let row = backward ? previousSemanticPromptRow() : nextSemanticPromptRow()
         // These anchors are relative to the viewport's first row. Align the
