@@ -77,7 +77,93 @@ final class CommandTargetVisualizationTests: XCTestCase {
         XCTAssertEqual(controller.composer.string, "echo retain-draft")
     }
 
-    func testSixScopesHighlightExactlyThePlanAndOnlySelectedSSHReceivesAfterMoving() async throws {
+    func testOrdinaryActiveSessionHidesIndicatorsAfterTabChangesAndExitingBatch() throws {
+        let window = try workspace()
+        let a = try add("普通单会话不显示额外发送提示", to: window), b = try add("第二个会话", to: window)
+        let controller = window.commandController
+        CommandTargetHighlights.activate(controller)
+        for session in [a, b, a] {
+            window.select(session.id)
+            XCTAssertEqual(controller.currentPlan()?.recipients.map(\.sessionID), [session.id])
+            for id in [a.id, b.id] { XCTAssertFalse(try targetButton(id, in: window).commandTarget.isTarget) }
+            XCTAssertTrue(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+        }
+        let content = try XCTUnwrap(window.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+        let ordinaryWidth = try targetButton(a.id, in: window).bounds.width
+        controller.selectCommandTargets([a.id])
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(try targetButton(a.id, in: window).commandTarget.isPrimary)
+        XCTAssertTrue(try targetButton(a.id, in: window).commandTarget.isBlocked)
+        XCTAssertFalse(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+        XCTAssertGreaterThan(try targetButton(a.id, in: window).bounds.width, ordinaryWidth)
+        controller.targetSummary.exitButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.scope, .activeSession)
+        XCTAssertFalse(try targetButton(a.id, in: window).commandTarget.isTarget)
+        XCTAssertEqual(try targetButton(a.id, in: window).bounds.width, ordinaryWidth)
+        XCTAssertTrue(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+    }
+
+    func testTemporaryActiveSessionHighlightsUntilCancelOrSendIncludingOtherWindowSource() async throws {
+        let window = try workspace(), other = try workspace(store: window.store)
+        let target = try fixture("临时发送目标", folder: "测试", in: window)
+        try await target.local()
+        let controller = window.commandController
+        CommandTargetHighlights.activate(controller)
+        let pane = try XCTUnwrap(window.panes[window.layout.activePane])
+        let command = QuickCommand(name: "临时预览", text: ": temporary-target-preview", mode: .preview)
+        for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.window?.appearance = NSAppearance(named: appearance)
+            XCTAssertFalse(try targetButton(target.session.id, in: window).commandTarget.isTarget)
+            XCTAssertTrue(pane.commandTargetBorder.isHidden)
+            try capture(try XCTUnwrap(window.window?.contentView), name: "ordinary-single-\(theme)")
+            controller.useCommand(command, scope: .activeSession)
+            XCTAssertTrue(controller.hasTemporaryScope)
+            XCTAssertEqual(controller.targetPresentation?.scope, .activeSession)
+            XCTAssertTrue(try targetButton(target.session.id, in: window).commandTarget.isPrimary)
+            XCTAssertFalse(try targetButton(target.session.id, in: window).commandTarget.isBlocked)
+            XCTAssertFalse(pane.commandTargetBorder.isHidden)
+            try capture(try XCTUnwrap(window.window?.contentView), name: "temporary-single-\(theme)")
+            CommandTargetHighlights.activate(other.commandController)
+            let secondary = try targetButton(target.session.id, in: window).commandTarget
+            XCTAssertFalse(secondary.isPrimary)
+            XCTAssertEqual(secondary.otherSources, [try XCTUnwrap(controller.targetPresentation).sourceTitle])
+            XCTAssertFalse(pane.commandTargetBorder.isHidden)
+            controller.cancelTemporaryCommand()
+            XCTAssertFalse(try targetButton(target.session.id, in: window).commandTarget.isTarget)
+            XCTAssertTrue(pane.commandTargetBorder.isHidden)
+            CommandTargetHighlights.activate(controller)
+        }
+        controller.useCommand(command, scope: .activeSession)
+        controller.sendComposer()
+        try await target.wait { target.output.contains("temporary-target-preview") }
+        XCTAssertFalse(controller.hasTemporaryScope)
+        XCTAssertFalse(try targetButton(target.session.id, in: window).commandTarget.isTarget)
+        XCTAssertTrue(pane.commandTargetBorder.isHidden)
+    }
+
+    func testPreservedSingleTargetStaysHighlightedUntilTemporaryScopeIsCancelled() throws {
+        let window = try workspace(), a = try add("原命令目标", to: window), b = try add("新激活会话", to: window)
+        let controller = window.commandController
+        window.select(a.id); CommandTargetHighlights.activate(controller)
+        controller.composer.replaceDraft(with: "echo retained-target")
+        controller.preserveDraftForTabNavigation(); window.select(b.id)
+        XCTAssertTrue(controller.hasTemporaryScope)
+        XCTAssertEqual(controller.scope, .activeSession)
+        XCTAssertEqual(controller.currentPlan()?.recipients.map(\.sessionID), [a.id])
+        XCTAssertTrue(try targetButton(a.id, in: window).commandTarget.isPrimary)
+        XCTAssertFalse(try targetButton(b.id, in: window).commandTarget.isTarget)
+        XCTAssertTrue(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+        window.select(a.id)
+        XCTAssertFalse(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+        controller.cancelTemporaryCommand()
+        XCTAssertFalse(controller.hasTemporaryScope)
+        XCTAssertFalse(try targetButton(a.id, in: window).commandTarget.isTarget)
+        XCTAssertTrue(try XCTUnwrap(window.panes[window.layout.activePane]).commandTargetBorder.isHidden)
+    }
+
+    func testSixScopesPreserveDeliveryAndHighlightOnlyExplicitTargets() async throws {
         let first = try workspace(), second = try workspace(store: first.store)
         let a = try fixture("web-a", folder: "生产/云", in: first)
         let b = try fixture("web-b", folder: "测试", in: first)
@@ -101,12 +187,15 @@ final class CommandTargetVisualizationTests: XCTestCase {
             let plan = try XCTUnwrap(controller.currentPlan()), presentation = try XCTUnwrap(controller.targetPresentation)
             XCTAssertEqual(Set(plan.recipients.map(\.sessionID)), ids, "\(scope)")
             XCTAssertEqual(presentation.targetIDs, ids, "\(scope)"); XCTAssertEqual(presentation.canSend, plan.canSend)
+            let highlightedIDs: Set<UUID> = scope == .activeSession ? [] : ids
             for (window, fixtures) in [(first, [a, b, local]), (second, [c])] {
                 for fixture in fixtures {
-                    XCTAssertEqual(try targetButton(fixture.session.id, in: window).commandTarget.isPrimary, ids.contains(fixture.session.id))
+                    XCTAssertEqual(try targetButton(fixture.session.id, in: window).commandTarget.isPrimary, highlightedIDs.contains(fixture.session.id))
                 }
                 for pane in window.panes.values {
-                    XCTAssertEqual(pane.commandTargetBorder.highlight.isPrimary, pane.state?.selected.map(ids.contains) ?? false)
+                    let highlighted = pane.state?.selected.map(highlightedIDs.contains) ?? false
+                    XCTAssertEqual(pane.commandTargetBorder.highlight.isPrimary, highlighted)
+                    XCTAssertEqual(pane.commandTargetBorder.isHidden, !highlighted)
                     XCTAssertNil(pane.commandTargetBorder.hitTest(.zero))
                 }
             }
@@ -203,6 +292,11 @@ final class CommandTargetVisualizationTests: XCTestCase {
         XCTAssertFalse(try targetButton(a.id, in: first).commandTarget.isPrimary)
         XCTAssertTrue(try targetButton(b.id, in: second).commandTarget.isPrimary)
         XCTAssertEqual(first.commandController.selectedSessionIDs, [a.id]); XCTAssertEqual(second.commandController.selectedSessionIDs, [b.id])
+        first.commandController.setScope(.activeSession); CommandTargetHighlights.activate(first.commandController)
+        XCTAssertFalse(try targetButton(a.id, in: first).commandTarget.isTarget)
+        XCTAssertEqual(try targetButton(b.id, in: second).commandTarget.otherSources, [try XCTUnwrap(second.commandController.targetPresentation).sourceTitle])
+        second.commandController.setScope(.activeSession)
+        XCTAssertFalse(try targetButton(b.id, in: second).commandTarget.isTarget)
         second.window?.close()
         XCTAssertFalse(CommandTargetHighlights.presentation(for: b.id).isTarget)
     }

@@ -81,12 +81,14 @@ enum CommandTargetHighlights {
     }
     static func presentation(for id: UUID) -> CommandTargetHighlight {
         var result = CommandTargetHighlight()
-        if let plan = source?.targetPresentation, let entry = plan.entries.first(where: { $0.id == id && !$0.isMissing }) {
+        // Ordinary active-session delivery needs no extra markers; explicit scopes do.
+        if let source, let plan = source.targetPresentation, plan.isBatch || source.hasTemporaryScope,
+           let entry = plan.entries.first(where: { $0.id == id && !$0.isMissing }) {
             result.primarySource = plan.sourceTitle; result.isBlocked = !entry.canSend
         }
         result.otherSources = SessionMoveCoordinator.shared.registeredWorkspaces.compactMap { workspace in
             guard workspace.commandController !== source, let plan = workspace.commandController.targetPresentation,
-                  plan.isBatch, plan.targetIDs.contains(id) else { return nil }
+                  plan.isBatch || workspace.commandController.hasTemporaryScope, plan.targetIDs.contains(id) else { return nil }
             return plan.sourceTitle
         }.sorted()
         return result
