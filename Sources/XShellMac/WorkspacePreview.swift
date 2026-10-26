@@ -111,6 +111,9 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             if let selected { window.select(selected) }
             previewBackgroundOutput(); NSApp.activate(ignoringOtherApps: true); return
         }
+        if Bundle.main.object(forInfoDictionaryKey: "DocklarkConnectionSidebarPreview") as? Bool == true {
+            previewConnections(); NSApp.activate(ignoringOtherApps: true); return
+        }
         let window = makeWindow()
         for (index, name) in ["设备", "日志", "SN", "VNC", "磁盘", "进程", "SSH", "网络", "负载", "内存", "服务", "配置", "版本", "目录", "容器", "编译", "状态", "时间", "用户", "清理"].enumerated() {
             store.upsert(QuickCommand(name: name, text: "echo offline-preview-\(index)"))
@@ -152,6 +155,30 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
             WindowOpacitySettings.shared.set(enabled: true, percent: 60, blurEnabled: true, blurPercent: 90)
         }
         NSApp.activate(ignoringOtherApps: true)
+    }
+    private func previewConnections() {
+        let production = toolText("正式环境", "Production"), testing = toolText("测试环境", "Testing")
+        let database = production + "/" + toolText("数据库", "Databases")
+        for (index, name) in [toolText("内网编译机", "Build server"), "2.130", toolText("日志服务", "Logs"),
+                              toolText("数据库主节点", "Database primary"), toolText("很长的连接名称用于检查单行省略和完整提示", "A long connection name for truncation and tooltip checks"),
+                              toolText("测试后台", "Test backend")].enumerated() {
+            let group = index < 3 ? production : index == 3 ? database : testing
+            let profile = ConnectionProfile(name: name, host: "server-\(index).example.invalid", port: index == 3 ? 2222 : 22,
+                username: "demo", group: group, favorite: index < 2,
+                notes: toolText("离线界面预览\n配置说明可复制；不会建立 SSH 连接。", "Offline UI preview\nNotes are selectable. No SSH connections are started."))
+            store.upsert(profile)
+        }
+        store.modify {
+            try $0.addConnectionFolder(testing + "/" + toolText("空目录", "Empty folder"))
+            try $0.setConnectionFolderColor(0x64B5F6, for: production)
+            try $0.setConnectionFolderColor(0x81C784, for: testing)
+        }
+        let window = makeWindow()
+        for profile in store.value.connections.prefix(2) {
+            window.open(profile, startImmediately: false)
+            window.selected?.terminal.feed(text: "DOCKLARK · OFFLINE CONNECTION SIDEBAR PREVIEW\r\n\r\n\(profile.name)\r\nNo SSH connection is started.\r\n")
+        }
+        window.toolPanels.toggleConnectionSidebar()
     }
     private func installToolMetrics(_ workspace: SessionWindowController) {
         for (index, session) in workspace.sessions.enumerated() {

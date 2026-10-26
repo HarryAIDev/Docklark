@@ -28,6 +28,7 @@ final class WorkspaceToolPanels: NSViewController {
     private var preferredInspectorWidth: CGFloat
     private var preferredFilesHeight: CGFloat
     private(set) var preset: WorkspacePresentationPreset
+    var connectionSidebarVisible: Bool { connectionSidebar?.isCollapsed == false }
     var inspectorVisible: Bool { inspectorItem != nil || inspectorWindow?.window?.isVisible == true }
     var filesVisible: Bool { filesItem != nil }
     var savedPanelVisibility: (sidebar: Bool, resources: Bool, files: Bool) { (wantsSidebar, wantsInspector, wantsFiles) }
@@ -89,6 +90,8 @@ final class WorkspaceToolPanels: NSViewController {
             connectionSidebar = item; navigation.insertSplitViewItem(item, at: 0)
         }
         connectionSidebar?.isCollapsed = !wantsSidebar
+        reconcile()
+        workspace?.commandToolbar?.refresh()
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:terminal:)") }
     private var terminalMinimum: NSSize {
@@ -187,7 +190,7 @@ final class WorkspaceToolPanels: NSViewController {
     func refreshSession() { reconcile(); inspector?.update() }
     private func reconcile() {
         guard !adjusting, view.bounds.width > 0, view.bounds.height > 0 else { return }
-        adjusting = true; defer { adjusting = false }
+        adjusting = true; defer { adjusting = false; workspace?.commandToolbar?.refresh() }
         connectionSidebar?.isCollapsed = !wantsSidebar || view.bounds.width < terminalMinimum.width + 241
         if wantsInspector && contentAvailableWidth >= max(640, centerMinimumWidth + 281) { showInspector() }
         else { hideInspector() }

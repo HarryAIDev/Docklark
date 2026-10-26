@@ -2,71 +2,241 @@ import AppKit
 import SessionCore
 
 @MainActor
-final class WorkspaceConnectionSidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+final class WorkspaceConnectionSidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     private weak var workspace: SessionWindowController?
-    private let search = NSSearchField(), folders = NSPopUpButton(), table = NSTableView()
-    private let detail = NSTextField(wrappingLabelWithString: "")
-    private var rows: [(name: String, detail: String, action: () -> Void)] = []
+    private let search = NSSearchField()
+    private let favorites = NSButton()
+    private let outline = ConnectionSidebarOutline()
+    private let detailScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 224, height: 160))
+    private let detailRows = NSStackView()
+    private var fields: [NSTextField] = []
+    private let placeholder = NSTextField(wrappingLabelWithString: toolText("请选择连接或会话", "Select a connection or session"))
+    private var openButton: ActionButton!
+    private var propertiesButton: ActionButton!
+    private var roots: [ConnectionSidebarNode] = []
+    private var nodes: [ConnectionSidebarItem.ID: ConnectionSidebarNode] = [:]
+    private var snapshot: [ConnectionSidebarItem]?
+    private var expanded: Set<ConnectionSidebarItem.ID> = [.openSessions, .allConnections]
+    private var rebuilding = false
+    private var filtering = false
+    private var reloadPending = false
+    private var displayedDetailID: ConnectionSidebarItem.ID?
+
     init(workspace: SessionWindowController) {
         self.workspace = workspace; super.init(nibName: nil, bundle: nil)
-        view = NSView(); search.placeholderString = toolText("搜索连接和会话", "Search connections & sessions"); search.delegate = self
-        folders.target = self; folders.action = #selector(reload); folders.setAccessibilityLabel(toolText("连接目录", "Connection folder"))
-        let column = NSTableColumn(identifier: .init("name")); column.title = toolText("连接与会话", "Connections & sessions"); table.addTableColumn(column)
-        table.headerView = nil; table.style = .sourceList; table.rowHeight = 48; table.delegate = self; table.dataSource = self
-        table.target = self; table.doubleAction = #selector(openSelected)
-        table.setAccessibilityLabel(toolText("连接与已打开会话", "Connections and open sessions"))
-        let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true
-        detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.maximumNumberOfLines = 3
-        let open = ActionButton(toolText("打开", "Open")) { [weak self] in self?.openSelected() }
+        search.placeholderString = toolText("搜索连接和会话", "Search connections & sessions")
+        search.delegate = self; search.target = nil; search.action = nil
+        search.sendsWholeSearchString = true; search.sendsSearchStringImmediately = false
+        search.identifier = .init("Docklark.ConnectionSidebar.Search")
+        favorites.setButtonType(.toggle); favorites.bezelStyle = .rounded
+        favorites.image = NSImage(systemSymbolName: "star", accessibilityDescription: nil)
+        favorites.alternateImage = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)
+        favorites.imagePosition = .imageOnly; favorites.title = ""
+        favorites.toolTip = toolText("仅收藏（已保存连接）", "Favorites only (saved connections)")
+        favorites.setAccessibilityLabel(favorites.toolTip); favorites.identifier = .init("Docklark.ConnectionSidebar.Favorites")
+        favorites.target = self; favorites.action = #selector(reload)
+        let column = NSTableColumn(identifier: .init("name")); outline.addTableColumn(column); outline.outlineTableColumn = column
+        outline.headerView = nil; outline.style = .sourceList; outline.rowHeight = 22
+        outline.intercellSpacing = NSSize(width: 0, height: 0); outline.indentationPerLevel = 12
+        outline.delegate = self; outline.dataSource = self; outline.target = self; outline.doubleAction = #selector(openSelected)
+        outline.openSelection = { [weak self] in self?.openSelected() }
+        outline.identifier = .init("Docklark.ConnectionSidebar.Tree")
+        outline.setAccessibilityLabel(toolText("连接与已打开会话", "Connections and open sessions"))
+        let scroll = NSScrollView(); scroll.documentView = outline; scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        buildDetails()
+        openButton = ActionButton(toolText("打开", "Open")) { [weak self] in self?.openSelected() }
+        propertiesButton = ActionButton(toolText("属性…", "Properties…")) { [weak self] in self?.editSelected() }
         let manage = ActionButton(toolText("管理…", "Manage…")) { [weak workspace] in workspace?.onManageConnections?() }
-        let buttons = NSStackView(views: [open, manage]); buttons.spacing = 8
-        let root = NSStackView(views: [search, folders, scroll, detail, buttons]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
-        pin(root, to: view, inset: 10); for child in [search, folders, scroll, detail, buttons] { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+        for (button, id) in [(openButton!, "Open"), (propertiesButton!, "Properties"), (manage, "Manage")] {
+            button.identifier = .init("Docklark.ConnectionSidebar." + id)
+            button.font = .systemFont(ofSize: 11); button.controlSize = .small
+        }
+        let buttons = NSStackView(views: [openButton, propertiesButton, manage]); buttons.spacing = 4
+        buttons.distribution = .fillProportionally
+        view = ConnectionSidebarSurface(search: search, favorites: favorites, tree: scroll, details: detailScroll, buttons: buttons)
+        view.identifier = .init("Docklark.ConnectionSidebar")
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: CatalogStore.changed, object: workspace.store)
-        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: SSHSession.lifecycleChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleReload), name: SSHSession.lifecycleChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleReload), name: WorkspaceCommandController.recipientsChanged, object: nil)
         reload()
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:)") }
+
+    private func buildDetails() {
+        detailScroll.hasVerticalScroller = true; detailScroll.autohidesScrollers = true
+        detailScroll.borderType = .lineBorder; detailScroll.identifier = .init("Docklark.ConnectionSidebar.Details")
+        let document = ToolDocumentView(); document.translatesAutoresizingMaskIntoConstraints = false
+        detailScroll.documentView = document
+        detailRows.orientation = .vertical; detailRows.alignment = .leading; detailRows.spacing = 0
+        let labels = [toolText("名称", "Name"), toolText("主机", "Host"), toolText("用户名", "User"),
+                      toolText("协议", "Protocol"), toolText("端口", "Port"), toolText("说明", "Notes")]
+        let keys = ["Name", "Host", "User", "Protocol", "Port", "Notes"]
+        for (index, title) in labels.enumerated() {
+            let label = NSTextField(labelWithString: title); label.font = .systemFont(ofSize: 11); label.textColor = .secondaryLabelColor
+            label.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            let field = NSTextField(wrappingLabelWithString: "")
+            field.font = .systemFont(ofSize: 11); field.isSelectable = true
+            field.maximumNumberOfLines = index == 5 ? 0 : 1; field.lineBreakMode = index == 5 ? .byWordWrapping : .byTruncatingMiddle
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            field.identifier = .init("Docklark.ConnectionSidebar.Detail." + keys[index]); field.setAccessibilityLabel(title)
+            let row = NSStackView(views: [label, field]); row.spacing = 6; row.alignment = .firstBaseline
+            row.edgeInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+            detailRows.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: detailRows.widthAnchor).isActive = true
+            if index < 5 { let line = NSBox(); line.boxType = .separator; detailRows.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: detailRows.widthAnchor).isActive = true }
+            fields.append(field)
+        }
+        pin(detailRows, to: document)
+        document.widthAnchor.constraint(equalTo: detailScroll.contentView.widthAnchor).isActive = true
+        placeholder.font = .systemFont(ofSize: 11); placeholder.textColor = .secondaryLabelColor
+        placeholder.translatesAutoresizingMaskIntoConstraints = false; detailScroll.addSubview(placeholder)
+        NSLayoutConstraint.activate([
+            placeholder.leadingAnchor.constraint(equalTo: detailScroll.leadingAnchor, constant: 8),
+            placeholder.trailingAnchor.constraint(equalTo: detailScroll.trailingAnchor, constant: -8),
+            placeholder.topAnchor.constraint(equalTo: detailScroll.topAnchor, constant: 8)
+        ])
+    }
+
     func controlTextDidChange(_ obj: Notification) { reload() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === search, !textView.hasMarkedText() else { return false }
+        if selector == #selector(NSResponder.insertNewline(_:)) { openSelected(); return true }
         if selector == #selector(NSResponder.moveDown(_:)) || selector == #selector(NSResponder.moveUp(_:)) {
-            guard !rows.isEmpty else { return true }
+            guard outline.numberOfRows > 0 else { return true }
             let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
-            let index = min(rows.count - 1, max(0, table.selectedRow + delta))
-            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false); table.scrollRowToVisible(index); return true
+            let row = min(outline.numberOfRows - 1, max(0, outline.selectedRow + delta))
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); outline.scrollRowToVisible(row)
+            return true
         }
         return false
     }
+    @objc private func scheduleReload() {
+        guard !reloadPending else { return }; reloadPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }; self.reloadPending = false; self.reload()
+        }
+    }
     @objc func reload() {
         guard let workspace else { return }
-        let old = folders.selectedItem?.representedObject as? String
-        folders.removeAllItems(); folders.addItem(withTitle: toolText("所有连接", "All connections"))
-        folders.addItem(withTitle: toolText("收藏", "Favorites")); folders.lastItem?.representedObject = "#favorites"
-        for path in workspace.store.value.allConnectionFolders { folders.addItem(withTitle: ConnectionFolder.displayPath(path)); folders.lastItem?.representedObject = path }
-        if let item = folders.itemArray.first(where: { $0.representedObject as? String == old }) { folders.select(item) }
-        let query = search.stringValue, folder = folders.selectedItem?.representedObject as? String
-        rows = []
-        for window in SessionMoveCoordinator.shared.registeredWorkspaces where window.store === workspace.store {
-            for session in window.sessions where query.isEmpty || (session.displayName + session.endpointLabel).localizedCaseInsensitiveContains(query) {
-                rows.append((session.state.indicator + " " + session.displayName,
-                    toolText("已打开 · ", "Open · ") + session.endpointLabel, { [weak window, weak session] in
-                        guard let window, let session else { return }; window.select(session.id); window.window?.makeKeyAndOrderFront(nil)
-                    }))
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFiltering = !query.isEmpty || favorites.state == .on
+        let revealMovedSelection = !filtering && !isFiltering
+        let next = ConnectionSidebarItem.roots(workspace: workspace, query: query, favorites: favorites.state == .on)
+        guard snapshot != next || filtering != isFiltering else { return }
+        let selectedID = selectedNode?.item.id
+        if snapshot == nil {
+            for path in workspace.store.value.allConnectionFolders where ConnectionFolder.parent(of: path) == nil { expanded.insert(.folder(path)) }
+        }
+        snapshot = next; filtering = isFiltering; rebuilding = true
+        defer { rebuilding = false; updateDetails() }
+        roots = next.map(ConnectionSidebarNode.init); nodes = [:]
+        func index(_ node: ConnectionSidebarNode) { nodes[node.item.id] = node; node.children.forEach(index) }
+        roots.forEach(index)
+        outline.reloadData()
+        func restore(_ node: ConnectionSidebarNode) {
+            if node.item.id.isContainer && (filtering || expanded.contains(node.item.id)) { outline.expandItem(node) }
+            node.children.forEach(restore)
+        }
+        roots.forEach(restore)
+        // A saved connection may have moved to a collapsed folder while its editor was open.
+        func selectionPath(_ node: ConnectionSidebarNode) -> [ConnectionSidebarNode]? {
+            if node.item.id == selectedID { return [node] }
+            for child in node.children { if let path = selectionPath(child) { return [node] + path } }
+            return nil
+        }
+        if revealMovedSelection, let selectedID, nodes[selectedID] != nil, let path = roots.lazy.compactMap(selectionPath).first {
+            for ancestor in path.dropLast() {
+                outline.expandItem(ancestor)
+                if !filtering { expanded.insert(ancestor.item.id) }
             }
         }
-        for profile in workspace.store.value.connections where profile.matches(query) && (folder == nil || folder == "#favorites" && profile.favorite || profile.group == folder || profile.group.hasPrefix((folder ?? "") + "/")) {
-            rows.append((profile.name, "\(profile.username)@\(profile.host):\(profile.port)", { [weak workspace] in workspace?.connectionActions.connect([profile.id]) }))
+        if let selectedID, let node = nodes[selectedID], outline.row(forItem: node) >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: node)), byExtendingSelection: false)
+        } else { outline.deselectAll(nil) }
+    }
+    private var selectedNode: ConnectionSidebarNode? { outline.item(atRow: outline.selectedRow) as? ConnectionSidebarNode }
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? ConnectionSidebarNode)?.children.count ?? roots.count }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? ConnectionSidebarNode)?.children ?? roots)[index] }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? ConnectionSidebarNode)?.item.id.isContainer == true }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = item as? ConnectionSidebarNode else { return nil }
+        let value = node.item, cell = NSTableCellView()
+        let text = NSTextField(labelWithString: value.title); text.font = .systemFont(ofSize: 12)
+        text.lineBreakMode = .byTruncatingTail; text.maximumNumberOfLines = 1
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let symbol: String
+        switch value.id {
+        case .openSessions: symbol = "rectangle.on.rectangle"
+        case .allConnections: symbol = "network"
+        case .folder: symbol = "folder.fill"
+        case .connection: symbol = "terminal"
+        case .session: symbol = "circle.fill"
         }
-        table.reloadData(); detail.stringValue = toolText("双击打开；已打开项定位到原会话。", "Double-click to open; open sessions are revealed in place.")
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        if let state = value.state {
+            icon.contentTintColor = state == .connected ? .systemGreen : (state == .connecting || state == .switching) ? .systemOrange : .secondaryLabelColor
+        } else { icon.contentTintColor = value.color.map(SearchColorSettings.color) ?? .secondaryLabelColor }
+        for child in [icon, text] { child.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(child) }
+        cell.textField = text; cell.imageView = icon
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor), icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 14), icon.heightAnchor.constraint(equalToConstant: 14),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5), text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2)
+        ])
+        let title: String
+        if case .folder(let path) = value.id { title = ConnectionFolder.displayPath(path) } else { title = value.title }
+        cell.toolTip = ([title] + value.values.dropFirst()).joined(separator: "\n")
+        cell.setAccessibilityLabel(cell.toolTip)
+        return cell
     }
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let value = rows[row], text = NSTextField(wrappingLabelWithString: value.name + "\n" + value.detail)
-        text.font = .systemFont(ofSize: 12); text.maximumNumberOfLines = 2; text.toolTip = value.name + "\n" + value.detail; return text
+    func outlineViewSelectionDidChange(_ notification: Notification) { if !rebuilding { updateDetails() } }
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        guard !rebuilding, !filtering, let node = notification.userInfo?["NSObject"] as? ConnectionSidebarNode else { return }
+        expanded.insert(node.item.id)
+        for child in node.children where expanded.contains(child.item.id) { outline.expandItem(child) }
     }
-    func tableViewSelectionDidChange(_ notification: Notification) { if rows.indices.contains(table.selectedRow) { detail.stringValue = rows[table.selectedRow].detail } }
-    @objc private func openSelected() { guard rows.indices.contains(table.selectedRow) else { return }; rows[table.selectedRow].action() }
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard !rebuilding, !filtering, let node = notification.userInfo?["NSObject"] as? ConnectionSidebarNode else { return }
+        expanded.remove(node.item.id)
+    }
+    private func updateDetails() {
+        let item = selectedNode?.item, values = item?.values ?? []
+        for (index, field) in fields.enumerated() {
+            field.stringValue = values.indices.contains(index) ? values[index] : ""
+            field.toolTip = field.stringValue
+        }
+        detailRows.isHidden = values.isEmpty; placeholder.isHidden = !values.isEmpty
+        if displayedDetailID != item?.id {
+            detailScroll.contentView.scroll(to: .zero); detailScroll.reflectScrolledClipView(detailScroll.contentView)
+            displayedDetailID = item?.id
+        }
+        openButton.isEnabled = item.map { !$0.id.isContainer } ?? false
+        propertiesButton.isEnabled = item?.profileID != nil
+    }
+    @objc private func openSelected() {
+        guard let workspace, let id = selectedNode?.item.id else { return }
+        switch id {
+        case .connection(let id): workspace.connectionActions.connect([id])
+        case .session(let id):
+            guard let owner = SessionMoveCoordinator.shared.registeredWorkspaces.first(where: { $0.store === workspace.store && $0.session(id) != nil }) else { reload(); return }
+            owner.select(id); owner.window?.makeKeyAndOrderFront(nil)
+        default: break
+        }
+    }
+    private func editSelected() {
+        guard let workspace, let node = selectedNode else { return }
+        let id: UUID?
+        switch node.item.id {
+        case .connection(let value): id = value
+        case .session(let value):
+            let session = SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === workspace.store }.compactMap { $0.session(value) }.first
+            id = session.flatMap { ConnectionSidebarItem.session($0, catalog: workspace.store.value).profileID }
+        default: id = nil
+        }
+        if let id { _ = workspace.connectionActions.edit(id) }
+    }
 }
 
 @MainActor

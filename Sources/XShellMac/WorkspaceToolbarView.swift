@@ -13,6 +13,7 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
     private weak var workspace: SessionWindowController?
     private weak var inspectorButton: WorkspaceToolbarButton?
     private weak var filesButton: WorkspaceToolbarButton?
+    private weak var connectionsButton: WorkspaceToolbarButton?
     private weak var layoutButton: WorkspaceMenuButton?
     init(menus: WorkspaceMenuController, workspace: SessionWindowController) {
         self.menus = menus; scope = WorkspaceMenuScope(system: false, owner: workspace)
@@ -37,7 +38,7 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         let connections = tool(toolText("连接侧栏", "Connections sidebar"), symbol: "sidebar.left", id: "Docklark.Toolbar.connectionSidebar") { [weak workspace] in workspace?.toolPanels.toggleConnectionSidebar() }
         let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel") { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
         let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
-        inspectorButton = inspector; filesButton = files
+        inspectorButton = inspector; filesButton = files; connectionsButton = connections
         let switcher = tool(toolText("快速切换 · ⇧⌘P", "Quick switcher · ⇧⌘P"), symbol: "command", id: "Docklark.Toolbar.quickSwitch") { [weak workspace] in workspace?.showQuickSwitcher() }
         let settings = tool(toolText("工作台设置与自动化", "Workbench settings & automation"), symbol: "gearshape", id: "Docklark.Toolbar.workbenchSettings") { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } }
         for button in [center, connections, files, inspector, switcher, settings] { views.append(button); completeViews.append((button, true)) }
@@ -179,7 +180,8 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
     }
     func refresh() {
         let panels = workspace?.toolPanels
-        for (button, active) in [(inspectorButton, panels?.inspectorVisible == true), (filesButton, panels?.filesVisible == true)] {
+        for (button, active) in [(connectionsButton, panels?.connectionSidebarVisible == true),
+                                 (inspectorButton, panels?.inspectorVisible == true), (filesButton, panels?.filesVisible == true)] {
             button?.contentTintColor = active ? .controlAccentColor : .labelColor
             button?.setAccessibilityValue(active ? toolText("已展开", "Expanded") : toolText("已收起", "Collapsed"))
         }

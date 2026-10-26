@@ -162,14 +162,16 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
     }
     private func submit(_ event: NSEvent?) {
         guard (query.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-        if let event {
+        // Input-method/accessibility delegate calls can leave a mouse event as currentEvent.
+        let keyEvent = event.flatMap { $0.type == .keyDown ? $0 : nil }
+        if let event = keyEvent {
             // eventNumber is only valid for mouse events and raises an AppKit
             // exception for key events. Use the keyboard event's own identity.
             if lastSubmission?.code == event.keyCode, lastSubmission?.timestamp == event.timestamp,
                lastSubmission?.modifiers == event.modifierFlags { return }
             lastSubmission = (event.keyCode, event.timestamp, event.modifierFlags)
         }
-        navigate(backward: event?.modifierFlags.contains(.shift) == true)
+        navigate(backward: keyEvent?.modifierFlags.contains(.shift) == true)
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard control === query, !textView.hasMarkedText() else { return false }
