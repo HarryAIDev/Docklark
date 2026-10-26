@@ -34,14 +34,13 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         let center = tool(toolText("工具中心", "Tool center"), symbol: "square.grid.2x2", id: "Docklark.Toolbar.tools") { [weak workspace] in
             guard let workspace else { return }; ToolCenterCoordinator.shared.show(store: workspace.store, workspace: workspace)
         }
-        let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
-        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel") { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
-        inspectorButton = inspector; filesButton = files
-        for button in [center, inspector, files] { views.append(button); completeViews.append((button, true)) }
         let connections = tool(toolText("连接侧栏", "Connections sidebar"), symbol: "sidebar.left", id: "Docklark.Toolbar.connectionSidebar") { [weak workspace] in workspace?.toolPanels.toggleConnectionSidebar() }
+        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel") { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
+        let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
+        inspectorButton = inspector; filesButton = files
         let switcher = tool(toolText("快速切换 · ⇧⌘P", "Quick switcher · ⇧⌘P"), symbol: "command", id: "Docklark.Toolbar.quickSwitch") { [weak workspace] in workspace?.showQuickSwitcher() }
         let settings = tool(toolText("工作台设置与自动化", "Workbench settings & automation"), symbol: "gearshape", id: "Docklark.Toolbar.workbenchSettings") { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } }
-        for button in [connections, switcher, settings] { views.append(button); completeViews.append((button, true)) }
+        for button in [center, connections, files, inspector, switcher, settings] { views.append(button); completeViews.append((button, true)) }
         let layout = WorkspaceMenuButton(frame: .zero, pullsDown: true); layout.isBordered = false
         let layoutMenu = NSMenu(); layoutMenu.addItem(withTitle: "", action: nil, keyEquivalent: "")
         layoutMenu.item(at: 0)?.image = NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: nil)
