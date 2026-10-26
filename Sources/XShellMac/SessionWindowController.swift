@@ -156,8 +156,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         session.tabAppearance.folderColor = store.value.connectionFolderColor(for: currentProfile.group)
         session.terminal.onReconnect = { [weak self, weak session] in if let id = session?.id { self?.reconnect(id) } }
         session.terminal.onDisconnect = { [weak self, weak session] in if let id = session?.id { self?.disconnect(id) } }
-        session.terminal.onFind = { [weak self, weak session] in
-            guard let self, let session else { return }; self.activateSearchResult(session.id); self.showSearch()
+        session.terminal.onFind = { [weak self, weak session] action in
+            guard let self, let session, self.acceptsCommandRouting, self.session(session.id) === session else { return }
+            self.activateSearchResult(session.id); self.performSearchAction(action)
         }
         session.onOutputChanged = { [weak self] in self?.searchController?.outputChanged() }
         session.activity.isViewed = { [weak self, weak session] in
@@ -368,10 +369,22 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         if window?.title != title { window?.title = title }
     }
     @objc private func activityVisibilityChanged(_ note: Notification) { markVisibleSessionsRead() }
-    func showSearch() {
-        guard !sessions.isEmpty else { return }
+    func showSearch(presentation: TerminalSearchPresentation = .inline) {
+        guard acceptsCommandRouting, !sessions.isEmpty, presentation != .inline || selected != nil else { return }
         if searchController == nil { searchController = TerminalSearchController(workspace: self) }
-        searchController?.present(prefill: selected?.terminal.getSelection())
+        searchController?.present(prefill: selected?.terminal.getSelection(), presentation: presentation)
+    }
+    func performSearchAction(_ action: TerminalSearchAction) {
+        switch action {
+        case .present(let presentation): showSearch(presentation: presentation)
+        case .close: searchController?.dismiss()
+        case .useSelection:
+            showSearch(); searchController?.useSelection(selected?.terminal.getSelection())
+        case .next, .previous:
+            if searchController == nil { showSearch() }
+            if case .previous = action { searchController?.navigate(backward: true) }
+            else { searchController?.navigate(backward: false) }
+        }
     }
     func activateSearchResult(_ id: UUID) { select(id, focusTerminal: false) }
     func disconnectSelected() { if let id = selected?.id { disconnect(id) } }
@@ -413,8 +426,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         } else { s.close() }
     }
     private func removeSession(_ id: UUID) {
+        searchController?.sessionWillLeave(id)
         let entry = storage.removeValue(forKey: id)
-        if let terminal = entry?.session?.terminal { terminal.colorSettings.unregister(terminal) }
+        if let terminal = entry?.session?.terminal { terminal.clearSearchHighlights(); terminal.colorSettings.unregister(terminal) }
         entry?.session?.view.removeFromSuperview(); entry?.home?.view.removeFromSuperview(); runningState.removeValue(forKey: id)
         layout.remove(id)
         if layout.tabs.isEmpty, !closeAfterExit, !isClosed { insertHome() }
@@ -482,7 +496,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         (window?.contentView as? WorkspaceBackgroundView)?.stopBackdropBlur()
         if let window { opacitySettings.unregister(window) }
         sessions.forEach { $0.terminal.colorSettings.unregister($0.terminal) }
-        commandToolbar?.stop(); isClosed = true; commandController.stop(); stopSession(); searchController?.window?.close(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
+        commandToolbar?.stop(); isClosed = true; commandController.stop(); searchController?.shutdown(); stopSession(); SessionMoveCoordinator.shared.unregister(self); onClosed?()
         NotificationCenter.default.removeObserver(self)
     }
 

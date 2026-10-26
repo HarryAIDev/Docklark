@@ -143,6 +143,26 @@ final class WorkspaceMenuControllerTests: XCTestCase {
         XCTAssertTrue(f.menus.validateMenuItem(try f.item(.newTab, section: .tabs)))
         XCTAssertFalse(f.menus.validateMenuItem(try f.item(.splitRight, section: .tabs)))
         XCTAssertFalse(f.menus.validateMenuItem(try f.item(.splitBottom, section: .tabs)))
+        XCTAssertFalse(f.menus.validateMenuItem(try f.item(.find, section: .edit)))
+    }
+    func testFindMenuAndToolbarOpenInlineSearchForTheirOwner() throws {
+        let f = try Fixture(); defer { f.dispose() }
+        f.workspace.open(ConnectionProfile(name: "Offline", host: "example.invalid", username: "offline"), startImmediately: false)
+        f.menus.installMenuRow(in: f.workspace)
+        let item = try f.item(.find, section: .edit)
+        XCTAssertTrue(f.menus.validateMenuItem(item))
+        f.menus.performCommand(item)
+        let finder = try XCTUnwrap(f.workspace.searchController)
+        XCTAssertEqual(finder.presentation, .inline)
+        finder.present(prefill: nil, presentation: .detached)
+        f.active = f.workspace.window
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let button = try XCTUnwrap(descendants(f.workspace.commandToolbar!).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "Docklark.Toolbar.find" })
+        button.performClick(nil)
+        XCTAssertEqual(finder.presentation, .inline)
+        f.workspace.addHomeTab()
+        XCTAssertFalse(f.menus.validateMenuItem(item))
     }
     func testTemporaryRecentConnectionResolvesDespiteNewProfileUUID() throws {
         let f = try Fixture(); defer { f.dispose() }

@@ -732,6 +732,13 @@
 "terminal_search_controller.search_text_cannot_exceed_512_bytes" = "Search text cannot exceed 512 bytes.";
 "terminal_search_controller.the_terminal_layout_changed_search_again" = "The terminal layout changed. Search again.";
 "terminal_search_controller.wrap_around" = "Wrap Around";
+"terminal_search_controller.expand" = "Open Find Window (Control+Shift+F)";
+"terminal_search_controller.dock" = "Return to Terminal";
+"terminal_search_controller.scope_all" = "All Tabs";
+"terminal_search_controller.no_results" = "No matches";
+"terminal_search_controller.regex_error" = "Invalid regex";
+"terminal_search_controller.too_long" = "Too long";
+"terminal_search_controller.boundary" = "End reached";
 "transfer_files.download_data_exceeds_the_declared_size_or_the_file" = "Download data exceeds the declared size, or the file is closed.";
 "transfer_files.invalid_download_folder_or_file_size" = "Invalid download folder or file size.";
 "transfer_files.invalid_upload_read_range" = "Invalid upload read range.";

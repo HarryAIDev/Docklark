@@ -14,7 +14,7 @@ final class DocklarkTerminalView: TerminalView {
     var onReconnect: (() -> Void)?
     var onDisconnect: (() -> Void)?
     var onUpload: (() -> Void)?
-    var onFind: (() -> Void)?
+    var onFind: ((TerminalSearchAction) -> Void)?
     var onReset: (() -> Void)?
     var behaviorSettings = TerminalBehaviorSettings.shared
     private(set) var userIsOpeningLink = false
@@ -194,7 +194,7 @@ final class DocklarkTerminalView: TerminalView {
             }
             return true
         }
-        if flags == .command, key == "f" { findAction(); return true }
+        if flags == .command, key == "f" { onFind?(.present(.inline)); return true }
         if routeTerminalKey(event) { return true }
         return false
     }
@@ -243,7 +243,28 @@ final class DocklarkTerminalView: TerminalView {
     @objc private func disconnectAction() { if canDisconnect() { onDisconnect?() } }
     @objc private func startLocalAction() { if canStartLocal() { onStartLocal?() } }
     @objc private func uploadAction() { if canUpload() { onUpload?() } }
-    @objc private func findAction() { onFind?() }
+    @objc private func findAction() { onFind?(.present(.detached)) }
+    override func performFindPanelAction(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem else { return }
+        switch item.tag {
+        case Int(NSFindPanelAction.showFindPanel.rawValue): onFind?(.present(.inline))
+        case Int(NSFindPanelAction.next.rawValue): onFind?(.next)
+        case Int(NSFindPanelAction.previous.rawValue): onFind?(.previous)
+        case Int(NSFindPanelAction.setFindString.rawValue): onFind?(.useSelection)
+        default: break
+        }
+    }
+    override func performTextFinderAction(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem, let action = NSTextFinder.Action(rawValue: item.tag) else { return }
+        switch action {
+        case .showFindInterface: onFind?(.present(.inline))
+        case .hideFindInterface: onFind?(.close)
+        case .nextMatch: onFind?(.next)
+        case .previousMatch: onFind?(.previous)
+        case .setSearchString: onFind?(.useSelection)
+        default: break
+        }
+    }
     @objc private func resetAction() { onReset?() }
     @objc private func selectAllAction() { selectAll(); copyUserSelection() }
     @objc private func clearSelectionAction() { selectNone() }
@@ -343,6 +364,7 @@ final class DocklarkWindow: NSWindow {
         guard RunLoop.current.currentMode != .eventTracking else { arrowKeys.invalidate(); return false }
         if arrowKeys.keyDown(event, in: self, isKeyWindow: isKeyWindow) { return true }
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if (windowController as? SessionWindowController)?.searchController?.routeShortcut(event, in: self) == true { return true }
         let controlC = TerminalInterruptRouting.isControlC(event)
         let commandC = TerminalInterruptRouting.isCommandC(event)
         if controlC || commandC {

@@ -29,6 +29,7 @@ final class SessionPaneController: NSViewController {
     private(set) var tabButtons: [SessionTabButton] = []
     private var shownID: UUID?
     let terminalContainer = TerminalBackgroundView(frame: .zero)
+    let searchOverlay = TerminalSearchOverlayView()
     let commandTargetBorder = CommandTargetBorderView(frame: .zero)
     let accentStrip = NSView()
     let monitorBar = ResourceMonitorBar()
@@ -126,7 +127,15 @@ final class SessionPaneController: NSViewController {
             statusAccessory.centerYAnchor.constraint(equalTo: monitorOverflow.centerYAnchor),
             statusAccessory.heightAnchor.constraint(equalToConstant: 30)
         ])
-        pin(stack, to: view); applyVisibility()
+        pin(stack, to: view)
+        searchOverlay.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(searchOverlay)
+        NSLayoutConstraint.activate([
+            searchOverlay.leadingAnchor.constraint(equalTo: terminalContainer.leadingAnchor),
+            searchOverlay.trailingAnchor.constraint(equalTo: terminalContainer.trailingAnchor),
+            searchOverlay.topAnchor.constraint(equalTo: terminalContainer.topAnchor),
+            searchOverlay.bottomAnchor.constraint(equalTo: terminalContainer.bottomAnchor)
+        ])
+        applyVisibility()
     }
     func updateTerminalMinimum() {
         let height = WorkspaceTerminalSizing.minimum(for: selected?.terminal).height

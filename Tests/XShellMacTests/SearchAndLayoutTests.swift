@@ -254,7 +254,7 @@ final class SearchAndLayoutTests: XCTestCase {
         XCTAssertTrue(target.selected === session); XCTAssertTrue(target.selected?.terminal === terminal)
         XCTAssertTrue(session.ownerWindow === target.window); XCTAssertEqual(session.inputGeneration, inputGeneration)
         XCTAssertEqual(terminal.getBufferAsData(), bytes)
-        target.selectRelative(1); session.terminal.onFind?()
+        target.selectRelative(1); session.terminal.onFind?(.present(.detached))
         XCTAssertEqual(target.selected?.id, session.id)
         target.window?.close() // Also closes the finder created through the rebound callback.
     }

@@ -732,6 +732,13 @@
 "terminal_search_controller.search_text_cannot_exceed_512_bytes" = "查找内容最多 512 字节。";
 "terminal_search_controller.the_terminal_layout_changed_search_again" = "终端布局已变化，请再次查找。";
 "terminal_search_controller.wrap_around" = "循环查找";
+"terminal_search_controller.expand" = "展开为查找窗口（Control+Shift+F）";
+"terminal_search_controller.dock" = "收回终端";
+"terminal_search_controller.scope_all" = "全部标签";
+"terminal_search_controller.no_results" = "无匹配";
+"terminal_search_controller.regex_error" = "正则无效";
+"terminal_search_controller.too_long" = "文本过长";
+"terminal_search_controller.boundary" = "已到边界";
 "transfer_files.download_data_exceeds_the_declared_size_or_the_file" = "下载数据超出声明大小，或文件已关闭。";
 "transfer_files.invalid_download_folder_or_file_size" = "下载目录或文件大小无效。";
 "transfer_files.invalid_upload_read_range" = "上传读取范围无效。";

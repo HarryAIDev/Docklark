@@ -246,7 +246,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .localShell: return session?.state == .disconnected || session?.state == .localFailed
         case .previousCommand, .nextCommand, .selectCommandOutput: return session != nil
         case .terminalDirectory: return session?.canOpenSFTP == true && session?.shellIntegration.directory != nil
-        case .find: return workspace?.sessions.isEmpty == false
+        case .find: return session != nil
         case .clearSelection: return session?.terminal.selectionActive == true
         case .largerFont: return session != nil && session!.terminal.font.pointSize < 48
         case .smallerFont: return session != nil && session!.terminal.font.pointSize > 8
@@ -327,7 +327,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .nextCommand: session?.navigateCommand(backward: false)
         case .selectCommandOutput: _ = session?.terminal.selectLastCommandOutput()
         case .terminalDirectory: if let session { SFTPBrowserCoordinator.shared.openTerminalDirectory(session) }
-        case .find: workspace?.showSearch()
+        case .find: workspace?.showSearch(presentation: .inline)
         case .renameTab: workspace?.renameSelected()
         case .duplicateTab: if let id = workspace?.selectedTabID { _ = workspace?.duplicateTab(id) }
         case .lockTab: if let id = workspace?.selectedTabID { workspace?.toggleTabLock(id) }

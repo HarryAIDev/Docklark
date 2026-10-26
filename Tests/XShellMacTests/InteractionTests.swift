@@ -111,7 +111,7 @@ final class InteractionTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let term = terminal(); window.contentView = term
-        var findCalls = 0; term.onFind = { findCalls += 1 }
+        var findCalls = 0; term.onFind = { _ in findCalls += 1 }
         window.orderFront(nil)
         XCTAssertTrue(window.makeFirstResponder(term))
         let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift],
