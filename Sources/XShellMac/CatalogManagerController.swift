@@ -151,6 +151,10 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         outline.addTableColumn(folderColumn); outline.outlineTableColumn = folderColumn
         outline.headerView = nil; outline.dataSource = self; outline.delegate = self; outline.rowHeight = 28
         outline.style = .sourceList
+        // Override the source-list material while retaining its row layout and selection.
+        outline.backgroundColor = .controlBackgroundColor
+        sidebar.drawsBackground = true; sidebar.backgroundColor = .controlBackgroundColor
+        sidebar.contentView.drawsBackground = true; sidebar.contentView.backgroundColor = .controlBackgroundColor
         if kind == .connections { outline.menu = NSMenu(); outline.menu?.delegate = self }
         outline.identifier = NSUserInterfaceItemIdentifier("Docklark.CatalogGroups")
         let root = NSView(); window.contentView = root

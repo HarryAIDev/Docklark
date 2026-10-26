@@ -73,7 +73,7 @@ final class SessionStatusAccessoryView: NSView {
     private var traffic: TerminalTrafficPresentation?
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true; layer?.cornerRadius = 6
+        wantsLayer = true
         sendImage.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: nil)
         receiveImage.image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)
         for image in [sendImage, receiveImage] {
@@ -128,8 +128,6 @@ final class SessionStatusAccessoryView: NSView {
     private func updateBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.8).cgColor
-            layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.4).cgColor
         }
-        layer?.borderWidth = 0.5
     }
 }

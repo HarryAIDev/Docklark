@@ -50,7 +50,7 @@ final class ResourceMonitorBar: NSView {
     init(preferences: ResourceMonitorPreferences = .shared) {
         self.preferences = preferences
         super.init(frame: .zero)
-        wantsLayer = true; layer?.cornerRadius = 6
+        wantsLayer = true
         heightAnchor.constraint(equalToConstant: 30).isActive = true
         settingsButton.bezelStyle = .rounded; settingsButton.controlSize = .small
         settingsButton.font = .systemFont(ofSize: 11)
@@ -220,9 +220,7 @@ final class ResourceMonitorBar: NSView {
     private func updateBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.8).cgColor
-            layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.4).cgColor
         }
-        layer?.borderWidth = 0.5
     }
     @objc private func preferencesChanged(_ note: Notification) {
         guard let source = note.object as? ResourceMonitorPreferences, source === preferences else { return }
