@@ -15,7 +15,7 @@
 - `Apple/SnapshotTextBuilder.swift`：可见字符使用普通/当前匹配背景和前景色；真实鼠标选区优先；Core Graphics 和 Metal 共用属性构建。
 - `SearchLineCache.swift`：宽字符尾格不能作为换行填充空格删除，避免中文恰好占满上一行时漏匹配。
 
-回归测试位于宿主 `Tests/XShellMacTests/SearchAndLayoutTests.swift` 和 `Tests/XShellMacTests/LiveSearchRegressionTests.swift`，同时覆盖实际像素着色、鼠标选区、Unicode 软换行、失效快照及超过 1000 个匹配。更新依赖时先将以上文件与固定提交比较，再重放补丁并运行宿主完整测试。不要直接替换为未验证的上游最新版本。
+回归测试位于宿主 `Tests/DocklarkTests/SearchAndLayoutTests.swift` 和 `Tests/DocklarkTests/LiveSearchRegressionTests.swift`，同时覆盖实际像素着色、鼠标选区、Unicode 软换行、失效快照及超过 1000 个匹配。更新依赖时先将以上文件与固定提交比较，再重放补丁并运行宿主完整测试。不要直接替换为未验证的上游最新版本。
 
 打包脚本收集本目录 LICENSE；版本脚本将整个 Vendor 目录作为构建输入检查，拒绝未提交的依赖修改。
 

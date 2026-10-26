@@ -81,7 +81,7 @@ public final class DownloadFile {
         }
         guard size <= TransferLimits.fileBytes else { throw ConfigurationError(L10n.text("transfer_files.zmodem_file_size_limit")) }
         self.directory = directory; self.name = name; expectedSize = size
-        temporary = ".xshell-\(UUID().uuidString).part"
+        temporary = ".docklark-\(UUID().uuidString).part"
         directoryFD = xs_open_directory(directory.path)
         guard directoryFD >= 0 else { throw fileError(L10n.text("transfer_files.unable_to_open_the_selected_download_folder")) }
         let fd = xs_create_at(directoryFD, temporary)

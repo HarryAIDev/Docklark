@@ -56,16 +56,16 @@ phase="编译测试目标"
 run_logged_step "$phase" "$run_logs/test-build.log" /usr/bin/xcrun swift build --arch arm64 --build-tests
 # Run AppKit first: its failure must be visible before a long successful core suite.
 # Keep all XCTest cases; do not bypass the gate or run UI tests concurrently.
-for product in XShellMacTests SessionCoreTests; do
+for product in DocklarkTests SessionCoreTests; do
   phase="运行 $product"
   run_logged_step "$phase" "$run_logs/$product.log" /usr/bin/xcrun swift test --arch arm64 \
     --skip-build --test-product "$product" --enable-xctest --disable-swift-testing --no-parallel --verbose
   require_xctest_completion "$product" "$run_logs/$product.log"
 done
 phase="Release 编译"
-run_logged_step "$phase" "$run_logs/release-build.log" /usr/bin/xcrun swift build --arch arm64 --configuration release --product XShellMac
+run_logged_step "$phase" "$run_logs/release-build.log" /usr/bin/xcrun swift build --arch arm64 --configuration release --product Docklark
 bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
-binary="$bin_dir/XShellMac"
+binary="$bin_dir/Docklark"
 [[ -x "$binary" ]] || { echo 'Expected executable was not produced.' >&2; exit 1; }
 mkdir -p "$root/.build/packaging.noindex"
 stage="$(mktemp -d "$root/.build/packaging.noindex/stage.XXXXXX")"
@@ -82,7 +82,11 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 bash scripts/build-icon.sh "$app/Contents/Resources/Docklark.icns"
 bash scripts/collect-third-party-notices.sh "$root" "$app/Contents/Resources/ThirdPartyNotices"
 shopt -s nullglob
-for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"; done
+for bundle in "$bin_dir"/*.bundle; do
+  # A reused build directory may still contain the old package's generated resource bundle.
+  [[ "$(basename "$bundle")" == XShellMac_SessionCore.bundle ]] && continue
+  /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+done
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"

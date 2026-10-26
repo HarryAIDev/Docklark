@@ -5,6 +5,19 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+
+int xs_publish_directory_at(int directory, const char *temporary, const char *destination) {
+#ifdef __APPLE__
+    return renameatx_np(directory, temporary, directory, destination, RENAME_EXCL);
+#elif defined(SYS_renameat2)
+    return (int)syscall(SYS_renameat2, directory, temporary, directory, destination, 1 /* RENAME_NOREPLACE */);
+#else
+    errno = ENOTSUP; return -1;
+#endif
+}
 
 int xs_open_read(const char *path, int64_t *size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);

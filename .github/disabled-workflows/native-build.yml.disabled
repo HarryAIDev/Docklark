@@ -30,7 +30,7 @@ jobs:
           bash scripts/build-icon.sh "$work/Docklark.icns"
       - name: Test, build, sign and verify drag-install DMG (no server connections)
         env:
-          XSHELL_UI_EVIDENCE: ${{ github.workspace }}/build/ui
+          DOCKLARK_UI_EVIDENCE: ${{ github.workspace }}/build/ui
         run: bash scripts/build-and-run.sh --build-only
       - name: Capture build evidence
         if: always()

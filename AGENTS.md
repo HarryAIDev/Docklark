@@ -2,12 +2,12 @@
 
 ## 项目结构与模块职责
 
-Docklark 是面向 Apple Silicon 的原生 SSH 工作台，Swift 包和可执行目标仍命名为 `XShellMac`。
+Docklark 是面向 Apple Silicon 的原生 SSH 工作台，Swift 包和可执行目标统一命名为 `Docklark`。
 
-- `Sources/XShellMac/`：AppKit 窗口、终端集成、SSH 会话和钥匙串存储。
+- `Sources/Docklark/`：AppKit 窗口、终端集成、SSH 会话和钥匙串存储。
 - `Sources/SessionCore/`：可移植的连接与快捷命令配置、认证策略、SSH 配置及 ZMODEM 逻辑；保持独立，不依赖 AppKit。
 - `Sources/CSafeFiles/`：文件安全操作与认证校验的 C 辅助代码；`Sources/ZModemProbe/`：互操作测试程序。
-- `Tests/SessionCoreTests/`、`Tests/XShellMacTests/`：核心模块与 macOS 专用测试。
+- `Tests/SessionCoreTests/`、`Tests/DocklarkTests/`：核心模块与 macOS 专用测试。
 - `Resources/`：图标、应用元数据和 DMG 布局；`scripts/`：构建与测试脚本；`docs/`：设计说明与验收清单。
 
 ## 构建、测试与本地运行
@@ -15,7 +15,7 @@ Docklark 是面向 Apple Silicon 的原生 SSH 工作台，Swift 包和可执行
 原生开发要求 macOS 27+、Apple Silicon、完整 Xcode 27，以及兼容 Swift 6.2 的工具链。
 
 - `bash scripts/check-environment.sh`：只读检查当前工具链，不修改系统设置。
-- `xcrun swift build --arch arm64 --product XShellMac`：编译开发版本。
+- `xcrun swift build --arch arm64 --product Docklark`：编译开发版本。
 - `xcrun swift test --arch arm64`：运行核心模块与 AppKit 的 XCTest 测试。
 - `bash scripts/build-and-run.sh --build-only`：测试、Release 编译、本地签名，并将 DMG 输出至 `dist/`。
 - `bash scripts/build-and-run.sh --run-app`：完成同一打包流程后，在前台运行临时应用。
@@ -55,4 +55,4 @@ docs: 将仓库指南改为中文并规范修改摘要
 
 ## 安全与兼容性
 
-运行时密码仅存储在 macOS 钥匙串中，不写入 JSON、命令行参数、环境变量或日志。用户主动勾选导出密码时允许生成口令保护的加密备份；明文载荷只在内存中处理，不生成明文备份或缓存，不保存备份口令。保留 SSH 主机指纹确认、现有 Bundle ID，以及 `~/Library/Application Support/XShellMac/catalog.json` 的兼容性。禁止提交凭据或生成的构建产物。
+运行时密码仅存储在 macOS 钥匙串中，不写入 JSON、命令行参数、环境变量或日志。用户主动勾选导出密码时允许生成口令保护的加密备份；明文载荷只在内存中处理，不生成明文备份或缓存，不保存备份口令。保留 SSH 主机指纹确认、现有 Bundle ID，以及旧数据的安全迁移：标准目录为 `~/Library/Application Support/Docklark/`，启动时从 `XShellMac/` 复制、校验并原子启用，旧目录只作备份；禁止覆盖冲突目录或静默丢弃损坏配置。禁止提交凭据或生成的构建产物。

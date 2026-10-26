@@ -137,7 +137,7 @@ def sha(path):
 def main():
     if not PROBE.is_file() or not all((LRZSZ / x).is_file() for x in ("rz", "sz")):
         raise SystemExit("Missing test tools. Build ZModemProbe and supply LRZSZ_BIN (test-only; no automatic installation).")
-    with tempfile.TemporaryDirectory(prefix="xshell-interop-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="docklark-interop-") as tmp:
         base = Path(tmp)
         source = base / "source"; source.mkdir()
         names = ["empty.bin", "single.bin", "all-bytes.bin", "中文 空格.bin", "window-boundary.bin"]

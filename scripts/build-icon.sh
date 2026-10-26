@@ -10,7 +10,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/Docklark.iconset"
 # Exact light/dark website variants for the running Dock icon and About panel.
-/usr/bin/xcrun swiftc "$root/Sources/XShellMac/BrandArtwork.swift" "$root/scripts/render-brand.swift" -o "$work/render-brand"
+/usr/bin/xcrun swiftc "$root/Sources/Docklark/BrandArtwork.swift" "$root/scripts/render-brand.swift" -o "$work/render-brand"
 "$work/render-brand" "$resources"
 # Traditional ICNS fallback. Native .icon below supplies system-managed dark/mono appearances.
 for size in 16 32 128 256 512; do
@@ -31,7 +31,7 @@ cp "$work/icon-info.plist" "$root/build/icon-info.plist"
 /usr/bin/xcrun assetutil --info "$resources/Assets.car" > "$root/build/icon-assets.json"
 # actool may replace the initial ICNS. Check the FINAL file used by Finder / the DMG,
 # alongside both runtime variants; checking only pre-actool PNGs misses export regressions.
-/usr/bin/xcrun swiftc "$root/Sources/XShellMac/BrandArtwork.swift" "$root/scripts/check-icon.swift" -o "$work/check-icon"
+/usr/bin/xcrun swiftc "$root/Sources/Docklark/BrandArtwork.swift" "$root/scripts/check-icon.swift" -o "$work/check-icon"
 /usr/bin/iconutil -c iconset "$resources/Docklark.icns" -o "$work/compiled.iconset"
 # Native actool exports may contain only 16@2x, 128 and 128@2x ICNS entries.
 # Larger/system appearances live in Assets.car. Do not invent missing ICNS filenames.

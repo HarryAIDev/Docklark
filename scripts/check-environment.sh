@@ -24,7 +24,7 @@ probe() {
     fi
 }
 
-printf 'xshell_for_mac: read-only environment check\n'
+printf 'Docklark: read-only environment check\n'
 probe 'macOS version' /usr/bin/sw_vers -productVersion
 probe 'Process architecture' /usr/bin/uname -m
 if [[ "$(/usr/bin/uname -m)" != "arm64" ]]; then

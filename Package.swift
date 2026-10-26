@@ -14,17 +14,17 @@ var targets: [Target] = [
 // Linux is used ONLY for portable unit tests, not as an application target.
 #if os(macOS)
 dependencies.append(.package(path: "Vendor/SwiftTerm"))
-products.append(.executable(name: "XShellMac", targets: ["XShellMac"]))
+products.append(.executable(name: "Docklark", targets: ["Docklark"]))
 targets.append(.executableTarget(
-    name: "XShellMac",
+    name: "Docklark",
     dependencies: ["SessionCore", "CSafeFiles", .product(name: "SwiftTerm", package: "SwiftTerm")],
     linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Security")]
 ))
-targets.append(.testTarget(name: "XShellMacTests", dependencies: ["XShellMac", "SessionCore", "CSafeFiles"]))
+targets.append(.testTarget(name: "DocklarkTests", dependencies: ["Docklark", "SessionCore", "CSafeFiles"]))
 #endif
 
 let package = Package(
-    name: "XShellMac",
+    name: "Docklark",
     defaultLocalization: "en",
     platforms: [.macOS("27.0")], // Initial validation target, not a claim of older OS support.
     products: products,

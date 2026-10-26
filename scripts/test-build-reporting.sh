@@ -15,24 +15,24 @@ code=0
 run_logged_step broken-log "$work/not-a-file" bash -c 'echo output' >/dev/null 2>&1 || code=$?
 [[ "$code" -ne 0 ]]
 cat > "$work/passed.log" <<'LOG'
-Test Suite 'XShellMacTests.xctest' passed at 2026-10-14 19:23:36.726.
+Test Suite 'DocklarkTests.xctest' passed at 2026-10-14 19:23:36.726.
          Executed 12 tests, with 1 test skipped and 0 failures (0 unexpected) in 1.0 seconds
 LOG
-require_xctest_completion XShellMacTests "$work/passed.log"
+require_xctest_completion DocklarkTests "$work/passed.log"
 for summary in \
   'Executed 0 tests, with 0 failures (0 unexpected)' \
   'Executed 12 tests, with 12 tests skipped and 0 failures (0 unexpected)' \
   'Executed 12 tests, with 1 failures (0 unexpected)'; do
-  printf "Test Suite 'XShellMacTests.xctest' passed\n%s\n" "$summary" > "$work/invalid.log"
-  if require_xctest_completion XShellMacTests "$work/invalid.log" >/dev/null 2>&1; then exit 1; fi
+  printf "Test Suite 'DocklarkTests.xctest' passed\n%s\n" "$summary" > "$work/invalid.log"
+  if require_xctest_completion DocklarkTests "$work/invalid.log" >/dev/null 2>&1; then exit 1; fi
 done
 cat > "$work/aggregate.log" <<'LOG'
 Test Suite 'SessionCoreTests.xctest' passed
 Executed 375 tests, with 4 tests skipped and 0 failures (0 unexpected)
 Test run with 0 tests in 0 suites passed
 Note: Some test targets reported failures:
-  - XShellMacTests (XCTest)
+  - DocklarkTests (XCTest)
 LOG
-if require_xctest_completion XShellMacTests "$work/aggregate.log" >/dev/null 2>&1; then exit 1; fi
+if require_xctest_completion DocklarkTests "$work/aggregate.log" >/dev/null 2>&1; then exit 1; fi
 require_xctest_completion SessionCoreTests "$work/aggregate.log"
 echo '构建报告回归检查通过（8 项）：退出码、stderr、日志写入失败、目标完成、零测试、全跳过、失败数及聚合摘要。'

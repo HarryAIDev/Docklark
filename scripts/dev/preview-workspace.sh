@@ -8,7 +8,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--home" && "$1" != "--onboarding" && "$
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$root"
-xcrun swift build --arch arm64 --product XShellMac
+xcrun swift build --arch arm64 --product Docklark
 bin_dir="$(xcrun swift build --arch arm64 --show-bin-path)"
 app="$root/build/preview.noindex/Docklark Preview.app"
 if [[ "${1:-}" == "--live" ]]; then app="$root/build/preview.noindex/Docklark.app"; fi
@@ -21,8 +21,9 @@ if [[ "${1:-}" == "--tools" ]]; then app="$root/build/preview.noindex/Docklark T
 if [[ "${1:-}" == "--glass" ]]; then app="$root/build/preview.noindex/Docklark Glass Preview.app"; fi
 # Remove only the obsolete resource layout left by earlier development previews.
 if [[ -d "$app/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/XShellMac_SessionCore.bundle"; fi
+if [[ -d "$app/Contents/Resources/XShellMac_SessionCore.bundle" ]]; then rm -rf -- "$app/Contents/Resources/XShellMac_SessionCore.bundle"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin_dir/XShellMac" "$app/Contents/MacOS/DocklarkPreview"
+cp "$bin_dir/Docklark" "$app/Contents/MacOS/DocklarkPreview"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -90,7 +91,11 @@ if [[ "${1:-}" == "--live" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :DocklarkLiveValidation bool true' "$app/Contents/Info.plist"
 fi
 shopt -s nullglob
-for bundle in "$bin_dir"/*.bundle; do /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"; done
+for bundle in "$bin_dir"/*.bundle; do
+  # A reused build directory may still contain the old package's generated resource bundle.
+  [[ "$(basename "$bundle")" == XShellMac_SessionCore.bundle ]] && continue
+  /usr/bin/ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+done
 bash "$root/scripts/build-icon.sh" "$app/Contents/Resources/Docklark.icns"
 /usr/bin/codesign --force --sign - "$app"
 printf '\nDebug validation app: %s\n' "$app"

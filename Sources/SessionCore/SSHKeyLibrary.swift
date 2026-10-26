@@ -54,9 +54,7 @@ public struct SSHKeyLibrary: Sendable {
     public let directory: URL
     public init(directory: URL) { self.directory = directory }
     public static var standard: Self {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return Self(directory: support.appendingPathComponent("XShellMac/Keys"))
+        Self(directory: DocklarkDataPaths.standard.keys)
     }
     public enum Algorithm: String, CaseIterable, Sendable {
         case ed25519, rsa3072, rsa4096, rsa2048, ecdsa256, ecdsa384, ecdsa521
