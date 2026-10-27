@@ -61,6 +61,8 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
     private let filter = ToolPopUpButton()
     private let scope = ToolPopUpButton()
     private let fontScope = ToolPopUpButton()
+    private let typography: TerminalTypographySettings
+    private var fontButton: NSButton?
     private let followInterface = ToolHoverButton(
         checkboxWithTitle: toolText("终端跟随界面", "Match interface"), target: nil, action: nil)
     private let cards = ToolDocumentStack()
@@ -70,8 +72,9 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         get { Set(UserDefaults.standard.stringArray(forKey: "Docklark.FavoriteThemes") ?? []) }
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: "Docklark.FavoriteThemes") }
     }
-    init(colors: TerminalColorSettings, sessionProvider: @escaping () -> SSHSession?) {
+    init(colors: TerminalColorSettings, typography: TerminalTypographySettings = .shared, sessionProvider: @escaping () -> SSHSession?) {
         self.colors = colors
+        self.typography = typography
         self.sessionProvider = sessionProvider
         selected = sessionProvider()?.terminal.appliedPalette ?? colors.resolved()
         super.init(nibName: nil, bundle: nil)
@@ -109,9 +112,12 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         fontScope.addItems(withTitles: [
             toolText("字体：当前会话", "Font: This session"), toolText("字体：全局默认", "Font: Global default"),
         ])
+        fontScope.target = self
+        fontScope.action = #selector(updateFontControls)
         followInterface.target = self
         followInterface.action = #selector(followAppearance)
         let typography = ToolActionButton(toolText("字体…", "Font…")) { [weak self] in self?.chooseFont() }
+        fontButton = typography
         let background = ToolActionButton(toolText("透明与模糊…", "Transparency and blur…")) {
             WindowOpacitySettings.shared.showSettings()
         }
@@ -158,6 +164,7 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
     required init?(coder: NSCoder) { fatalError("Use init(colors:sessionProvider:)") }
     func controlTextDidChange(_ obj: Notification) { reload() }
     @objc func reload() {
+        updateFontControls()
         followInterface.state = selected.id == TerminalPalette.systemID ? .on : .off
         cards.arrangedSubviews.forEach {
             cards.removeArrangedSubview($0)
@@ -254,22 +261,31 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         } catch { message(toolText("导出失败", "Export failed"), error.localizedDescription) }
     }
     private func chooseFont() {
-        guard let session = sessionProvider() else { return }
+        guard let font = fontForCurrentScope else { return }
         let manager = NSFontManager.shared
-        manager.setSelectedFont(session.terminal.font, isMultiple: false)
+        manager.setSelectedFont(font, isMultiple: false)
         manager.target = self
         manager.action = #selector(changeFont(_:))
         manager.orderFrontFontPanel(nil)
     }
     @objc private func changeFont(_ sender: NSFontManager) {
-        guard let session = sessionProvider() else { return }
-        let font = sender.convert(session.terminal.font)
-        guard font.isFixedPitch, (8...48).contains(font.pointSize) else { return }
+        guard let font = fontForCurrentScope else { return }
+        _ = applyFont(sender.convert(font))
+    }
+    private var fontForCurrentScope: NSFont? {
+        fontScope.indexOfSelectedItem == 1 ? typography.font : sessionProvider()?.terminal.font
+    }
+    @objc func updateFontControls() { fontButton?.isEnabled = fontForCurrentScope != nil }
+    @discardableResult
+    func applyFont(_ font: NSFont) -> Bool {
+        guard font.isFixedPitch, (8...48).contains(font.pointSize) else { return false }
         if fontScope.indexOfSelectedItem == 1 {
-            _ = TerminalTypographySettings.shared.apply(font, selected: session.terminal)
-        } else {
+            return typography.apply(font, selected: sessionProvider()?.terminal)
+        } else if let session = sessionProvider() {
             session.terminal.font = font
+            return true
         }
+        return false
     }
     @objc private func changeAppearance(_ sender: NSPopUpButton) {
         let setting: AppearanceSettings.Mode =

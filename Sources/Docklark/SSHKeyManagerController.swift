@@ -15,6 +15,8 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
     private var records: [SSHKeyRecord] = []
     private var fingerprintDisplays: [UUID: String] = [:]
     private var buttons: [NSButton] = []
+    private var selectionButtons: [NSButton] = []
+    private var useButton: NSButton?
     private var busy = false
     private var modal = false
     private var selectedPath: String?
@@ -42,8 +44,10 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
             (L10n.text("common.delete_2"), { [weak self] in self?.remove() })
         ]
         buttons = actions.map { ActionButton($0.0, action: $0.1) }
+        selectionButtons = Array(buttons.dropFirst(3))
         let toolbar = NSStackView(views: buttons); toolbar.spacing = 6
         let use = ActionButton(L10n.text("ssh_key_manager_controller.use_selected_private_key")) { [weak self] in self?.choose() }
+        useButton = use
         let close = ActionButton(L10n.text("common.close")) { [weak self] in self?.finish() }
         buttons += [use, close]
         progress.style = .spinning; progress.controlSize = .small; progress.isDisplayedWhenStopped = false
@@ -76,13 +80,15 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         }
     }
     private func reload(select id: UUID? = nil) -> Error? {
+        defer { updateButtons() }
         do {
             let next = try library.records()
             let displays = Dictionary(uniqueKeysWithValues: next.map { record in
                 (record.id, record.displayFingerprint(publicKey: try? library.publicKey(record)))
             })
             records = next; fingerprintDisplays = displays; table.reloadData()
-            if let id, let index = records.firstIndex(where: { $0.id == id }) { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+            let selection = id.flatMap { id in records.firstIndex(where: { $0.id == id }) }
+            table.selectRowIndexes(selection.map { IndexSet(integer: $0) } ?? IndexSet(), byExtendingSelection: false)
             return nil
         } catch { return error }
     }
@@ -102,8 +108,14 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
             showFailure(L10n.text("ssh_key_manager_controller.key_operation_failed"), error.localizedDescription,
                         statusText: L10n.text("ssh_key_manager_controller.operation_incomplete"))
         }
-        busy = false; buttons.forEach { $0.isEnabled = true }; progress.stopAnimation(nil)
+        busy = false; updateButtons(); progress.stopAnimation(nil)
     }
+    private func updateButtons() {
+        buttons.forEach { $0.isEnabled = !busy }
+        selectionButtons.forEach { $0.isEnabled = !busy && selected != nil }
+        useButton?.isEnabled = !busy && selected?.hasPrivateKey == true
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) { updateButtons() }
     func numberOfRows(in tableView: NSTableView) -> Int { records.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard records.indices.contains(row) else { return nil }; let key = records[row]
@@ -117,7 +129,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
     }
     private func perform(_ title: String, operation: @escaping @Sendable () throws -> SSHKeyRecord) {
         guard !busy else { return }
-        busy = true; buttons.forEach { $0.isEnabled = false }; progress.startAnimation(nil); status.stringValue = title
+        busy = true; updateButtons(); progress.startAnimation(nil); status.stringValue = title
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let outcome = Result { try operation() }
             // Also deliver while the key picker is inside NSApp.runModal(for:).

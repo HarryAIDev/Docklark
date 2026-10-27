@@ -117,7 +117,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var tableMode = true
     private var rows: [(key: String, values: [String])] = []
     private var shownRows: [(key: String, values: [String])] = []
-    private var sessionIDs: [UUID] = []
+    private var pickerSignature = ""
+    private var selectedSessionLabel = ""
     private var selectedSessionID: UUID?
     private var processEntries: [RemoteProcessEntry] = []
     private let processConsumer = UUID()
@@ -141,7 +142,21 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var rebuilding = false
     private var navigationButtons: [ToolCenterPage: ToolNavigationButton] = [:]
 
-    init(store: CatalogStore) {
+    typealias QueryRunner = (RemoteMonitorTarget, String, Int, @escaping (Result<Data, ResourceMonitorError>) -> Void) -> () -> Void
+    private let queryRunner: QueryRunner
+    private let processes: ProcessSnapshotService
+    private enum Action: String {
+        case reveal, resources, files, processes, containers, forwarding, rename, close, export
+        case details, terminate, start, stop, restart, logs, shell, newForward, editForward
+    }
+    private var actionButtons: [Action: NSButton] = [:]
+
+    init(store: CatalogStore, processes: ProcessSnapshotService = .shared,
+         queryRunner: @escaping QueryRunner = { target, command, limit, done in
+             RemoteToolExecutor.run(target: target, command: command, maximumBytes: limit, completion: done)
+         }) {
+        self.processes = processes
+        self.queryRunner = queryRunner
         self.store = store
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1240, height: 760),
@@ -186,7 +201,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         sessionPicker.action = #selector(sessionChanged)
         sessionPicker.setAccessibilityLabel(toolText("已有 SSH 会话", "Existing SSH session"))
         let refresh = ToolActionButton(toolText("立即刷新", "Refresh now")) { [weak self] in
-            if let self, self.page == .processes, let session = self.source { ProcessSnapshotService.shared.refresh(session) }
+            if let self, self.page == .processes, let session = self.source { self.processes.refresh(session) }
             self?.lastRemote = .distantPast
             self?.tick()
         }
@@ -262,7 +277,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
     func selectPage(_ page: ToolCenterPage) {
-        ProcessSnapshotService.shared.release(processConsumer)
+        processes.release(processConsumer)
         processRevision = -1
         cancelRemote?()
         cancelRemote = nil
@@ -333,8 +348,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var embeddedContent: [ToolCenterPage: NSView] = [:]
     func selectSession(_ session: SSHSession) {
         selectedSessionID = session.id; sourceIdentity = nil; processRevision = -1
+        selectedSessionLabel = session.displayName + " · " + session.endpointLabel
         refreshPicker()
-        if let index = sessionIDs.firstIndex(of: session.id) { sessionPicker.selectItem(at: index + 1) }
     }
     private func configureTable() {
         table.columnAutoresizingStyle = .noColumnAutoresizing
@@ -381,77 +396,151 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             actions.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        func add(_ title: String, _ action: @escaping () -> Void) {
-            actions.addArrangedSubview(ToolActionButton(title, action: action))
+        actionButtons = [:]
+        func add(_ id: Action, _ title: String, _ action: @escaping () -> Void) {
+            let button = ToolActionButton(title, action: action)
+            button.identifier = .init("Docklark.Tools.Action." + id.rawValue)
+            actionButtons[id] = button
+            actions.addArrangedSubview(button)
         }
         switch page {
         case .overview:
-            add(toolText("定位终端", "Reveal terminal")) { [weak self] in self?.openRow() }
-            add(toolText("资源详情", "Resources")) { [weak self] in self?.showResources() }
-            add(toolText("文件", "Files")) { [weak self] in self?.openFiles() }
-            add(toolText("进程", "Processes")) { [weak self] in
+            add(.reveal, toolText("定位终端", "Reveal terminal")) { [weak self] in self?.openRow() }
+            add(.resources, toolText("资源详情", "Resources")) { [weak self] in self?.showResources() }
+            add(.files, toolText("文件", "Files")) { [weak self] in self?.openFiles() }
+            add(.processes, toolText("进程", "Processes")) { [weak self] in
                 self?.chooseSelectedHost()
                 self?.selectPage(.processes)
             }
-            add(toolText("容器", "Containers")) { [weak self] in
+            add(.containers, toolText("容器", "Containers")) { [weak self] in
                 self?.chooseSelectedHost()
                 self?.selectPage(.containers)
             }
-            add(toolText("转发", "Forwarding")) { [weak self] in
+            add(.forwarding, toolText("转发", "Forwarding")) { [weak self] in
                 self?.chooseSelectedHost()
                 self?.selectPage(.forwarding)
             }
         case .sessions:
-            add(toolText("定位", "Reveal")) { [weak self] in self?.openRow() }
-            add(toolText("重命名…", "Rename…")) { [weak self] in
+            add(.reveal, toolText("定位", "Reveal")) { [weak self] in self?.openRow() }
+            add(.rename, toolText("重命名…", "Rename…")) { [weak self] in
                 guard let (w, s) = self?.selectedSession() else { return }
                 w.renameTab(s.id)
             }
-            add(toolText("关闭…", "Close…")) { [weak self] in
+            add(.close, toolText("关闭…", "Close…")) { [weak self] in
                 guard let (w, s) = self?.selectedSession() else { return }
                 w.closeTab(s.id)
             }
-            add(toolText("导出回滚文本…", "Export scrollback…")) { [weak self] in self?.exportOutput() }
+            add(.export, toolText("导出回滚文本…", "Export scrollback…")) { [weak self] in self?.exportOutput() }
         case .processes:
-            add(toolText("详情", "Details")) { [weak self] in self?.showProcessDetails() }
-            add(toolText("结束进程…", "Terminate process…")) { [weak self] in self?.terminateProcess() }
+            add(.details, toolText("详情", "Details")) { [weak self] in self?.showProcessDetails() }
+            add(.terminate, toolText("结束进程…", "Terminate process…")) { [weak self] in self?.terminateProcess() }
         case .containers:
-            add(toolText("详情", "Details")) { [weak self] in self?.showContainerDetails() }
+            add(.details, toolText("详情", "Details")) { [weak self] in self?.showContainerDetails() }
             for action in ["start", "stop", "restart", "logs", "shell"] {
                 let names = [
                     "start": toolText("启动", "Start"), "stop": toolText("停止…", "Stop…"),
                     "restart": toolText("重启…", "Restart…"), "logs": toolText("日志", "Logs"),
                     "shell": toolText("容器终端", "Container terminal"),
                 ]
-                add(names[action]!) { [weak self] in self?.containerAction(action) }
+                add(Action(rawValue: action)!, names[action]!) { [weak self] in self?.containerAction(action) }
             }
         case .forwarding:
-            add(toolText("启动所选", "Start selected")) { [weak self] in self?.toggleForward(true) }
-            add(toolText("停止所选", "Stop selected")) { [weak self] in self?.toggleForward(false) }
-            add(toolText("新增规则…", "New rule…")) { [weak self] in self?.editForward() }
-            add(toolText("编辑规则…", "Edit rule…")) { [weak self] in self?.editForward(existing: true) }
-        case .transfers: add(toolText("打开文件与传输", "Open files & transfers")) { [weak self] in self?.openFiles() }
+            add(.start, toolText("启动所选", "Start selected")) { [weak self] in self?.toggleForward(true) }
+            add(.stop, toolText("停止所选", "Stop selected")) { [weak self] in self?.toggleForward(false) }
+            add(.newForward, toolText("新增规则…", "New rule…")) { [weak self] in self?.editForward() }
+            add(.editForward, toolText("编辑规则…", "Edit rule…")) { [weak self] in self?.editForward(existing: true) }
+        case .transfers: add(.files, toolText("打开文件与传输", "Open files & transfers")) { [weak self] in self?.openFiles() }
         default: break
         }
     }
+    private func updateActions() {
+        guard ![.connections, .commands, .themes].contains(page) else { return }
+        let selected = selectedKey
+        let session = source
+        let identity = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }
+        let busy = identity.flatMap { mutations[$0] } != nil
+        let currentRows = session.map { $0.id == rowsSource && $0.inputGeneration == rowsGeneration } == true
+        let remoteReady = currentRows && session?.resourceMonitorTarget != nil && session?.isTransferring == false
+        let canEditForwards = session.map { s in
+            s.lastManualInvocation == nil && store.value.connections.contains { $0.id == s.profile.id }
+        } == true
+        let rule = forwardRules.first { $0.runtimeID == selected }
+        let running = session.flatMap { s in rule.map {
+            (forwarding[identity ?? ""] ?? SSHForwardRuntimeState()).isRunning(
+                $0, launched: launchedForwards(s), connected: s.state == .connected)
+        } } ?? false
+        let forwardError = rule.map { errorStates[(identity ?? "") + $0.runtimeID] != nil } ?? false
+        for (action, button) in actionButtons {
+            switch page {
+            case .containers:
+                let hasContainer = containers.contains { $0.id == selected }
+                button.isEnabled = hasContainer && (action == .details || (remoteReady && !busy))
+            case .processes:
+                let process = processEntries.first { String($0.pid) == selected }
+                button.isEnabled = process != nil && (action == .details || (remoteReady && !busy && process!.pid > 1))
+            case .forwarding:
+                switch action {
+                case .newForward: button.isEnabled = canEditForwards
+                case .editForward: button.isEnabled = canEditForwards && rule != nil && !running && !busy
+                case .start: button.isEnabled = rule != nil && remoteReady && !busy && (!running || forwardError)
+                case .stop: button.isEnabled = rule != nil && remoteReady && !busy && (running || forwardError)
+                default: button.isEnabled = false
+                }
+            case .overview, .sessions:
+                let target = selected.flatMap { key in allSessions.first { $0.1.id.uuidString == key }?.1 }
+                button.isEnabled = target != nil && (action != .files || target?.canOpenSFTP == true)
+            case .transfers:
+                button.isEnabled = selected != nil
+            default: break
+            }
+        }
+        let emptyID = "Docklark.Tools.ConnectEmpty"
+        var connect = actions.arrangedSubviews.first { $0.identifier?.rawValue == emptyID }
+        if rows.isEmpty && connect == nil {
+            let button = ActionButton(toolText("连接主机…", "Connect a host…")) { [weak self] in
+                self?.preferredWorkspace?.onManageConnections?()
+            }
+            button.identifier = .init(emptyID)
+            actions.addArrangedSubview(button)
+            connect = button
+        }
+        connect?.isHidden = !rows.isEmpty
+    }
     private func refreshPicker() {
-        let list = allSessions.filter { $0.1.state == .connected && !$0.1.isAuxiliaryTool }
-        let ids = list.map { $0.1.id }
-        guard ids != sessionIDs || sessionPicker.numberOfItems == 0 else { return }
-        sessionIDs = ids
+        let list = allSessions.map(\.1).filter { $0.state == .connected && !$0.isAuxiliaryTool }
+        if let selected = allSessions.first(where: { $0.1.id == selectedSessionID })?.1 {
+            selectedSessionLabel = selected.displayName + " · " + selected.endpointLabel
+        }
+        let signature = (list.map { $0.id.uuidString + $0.displayName + $0.endpointLabel }
+            + [selectedSessionID?.uuidString ?? "", selectedSessionLabel]).joined(separator: "\n")
+        guard signature != pickerSignature || sessionPicker.numberOfItems == 0 else { return }
+        pickerSignature = signature
         sessionPicker.removeAllItems()
         sessionPicker.addItem(withTitle: toolText("当前会话", "Current session"))
-        for (_, s) in list { sessionPicker.addItem(withTitle: s.displayName + " · " + s.endpointLabel) }
-        if let id = selectedSessionID, let i = ids.firstIndex(of: id) { sessionPicker.selectItem(at: i + 1) }
+        for session in list {
+            sessionPicker.addItem(withTitle: session.displayName + " · " + session.endpointLabel)
+            sessionPicker.lastItem?.representedObject = session.id
+        }
+        if let id = selectedSessionID {
+            if let item = sessionPicker.itemArray.first(where: { $0.representedObject as? UUID == id }) {
+                sessionPicker.select(item)
+            } else {
+                sessionPicker.addItem(withTitle: toolText("所选会话不可用：", "Selected session unavailable: ") + selectedSessionLabel)
+                sessionPicker.lastItem?.representedObject = id
+                sessionPicker.lastItem?.isEnabled = false
+                sessionPicker.selectItem(at: sessionPicker.numberOfItems - 1)
+            }
+        }
     }
     @objc private func sessionChanged() {
-        selectedSessionID =
-            sessionPicker.indexOfSelectedItem > 0 ? sessionIDs[sessionPicker.indexOfSelectedItem - 1] : nil
+        selectedSessionID = sessionPicker.selectedItem?.representedObject as? UUID
         cancelRemote?()
         cancelRemote = nil
         jobEpoch = UUID()
         processEntries = []
         containers = []
+        rows = []; rowsSource = nil; rowsGeneration = nil
+        filterRows(keeping: nil)
         lastRemote = .distantPast
         reloadLocal()
         tick()
@@ -463,7 +552,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func displayProcesses() {
         guard let session = source else { return }
-        let snapshot = ProcessSnapshotService.shared.snapshot(for: session)
+        let snapshot = processes.snapshot(for: session)
         if processRevision != snapshot.revision || rowsSource != session.id || rowsGeneration != session.inputGeneration {
             processRevision = snapshot.revision
             rowsSource = session.id; rowsGeneration = session.inputGeneration
@@ -476,14 +565,17 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
              ?? session.auxiliaryUnavailableReason ?? toolText("采集中…", "Loading…")))
     }
     private var isVisible: Bool { window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden }
-    private func tick() {
+    func tick() {
+        defer { updateActions() }
         guard isVisible else {
-            ProcessSnapshotService.shared.release(processConsumer)
+            processes.release(processConsumer)
+            if cancelRemote != nil { jobEpoch = UUID() }
             cancelRemote?()
             cancelRemote = nil
             return
         }
         refreshPicker()
+        if page == .themes { theme?.updateFontControls() }
         let live = Set(allSessions.map { $0.1.id.uuidString + $0.1.inputGeneration.uuidString })
         forwarding = forwarding.filter { live.contains($0.key) }
         errorStates = errorStates.filter { live.contains(String($0.key.prefix(72))) }
@@ -505,11 +597,11 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             reloadLocal()
         }
         if page == .processes {
-            ProcessSnapshotService.shared.observe(source, consumer: processConsumer)
+            processes.observe(source, consumer: processConsumer)
             displayProcesses()
             return
         }
-        ProcessSnapshotService.shared.release(processConsumer)
+        processes.release(processConsumer)
         if [.processes, .containers].contains(page), Date().timeIntervalSince(lastRemote) >= 5, cancelRemote == nil,
             mutations[identity ?? ""] == nil
         {
@@ -602,15 +694,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         filterRows(keeping: oldKey)
         if rows.isEmpty {
             status.stringValue = page.title + " · " + toolText("暂无项目。请连接主机，或选择已有 SSH 会话。", "No entries. Connect a host or select an existing SSH session.")
-            if !actions.arrangedSubviews.contains(where: { $0.identifier?.rawValue == "Docklark.Tools.ConnectEmpty" }) {
-                let connect = ActionButton(toolText("连接主机…", "Connect a host…")) { [weak self] in self?.preferredWorkspace?.onManageConnections?() }
-                connect.identifier = .init("Docklark.Tools.ConnectEmpty"); actions.addArrangedSubview(connect)
-            }
-            for button in actions.arrangedSubviews.compactMap({ $0 as? NSButton }) where button.identifier?.rawValue != "Docklark.Tools.ConnectEmpty" {
-                button.isEnabled = page == .forwarding && source.map { source in store.value.connections.contains { $0.id == source.profile.id } } == true && button.title == toolText("新增规则…", "New rule…")
-            }
         } else if [.overview, .sessions, .forwarding, .transfers].contains(page) {
-            for button in actions.arrangedSubviews.compactMap({ $0 as? NSButton }) { button.isEnabled = true; if button.identifier?.rawValue == "Docklark.Tools.ConnectEmpty" { button.isHidden = true } }
             status.stringValue = toolText("已有会话 · SSH 登录入口 · ", "Existing sessions · SSH entry · ") + String(rows.count)
         }
         if page == .forwarding, source?.state != .connected {
@@ -622,9 +706,10 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private var renderedCardMode = false
     var selectedKey: String? { shownRows.indices.contains(table.selectedRow) ? shownRows[table.selectedRow].key : nil }
     func controlTextDidChange(_ obj: Notification) { filterRows() }
-    private func filterRows(keeping key: String? = nil) {
+    private func filterRows() { filterRows(keeping: selectedKey) }
+    private func filterRows(keeping key: String?) {
         rebuilding = true
-        defer { rebuilding = false }
+        defer { rebuilding = false; updateActions() }
         shownRows = rows.filter {
             search.stringValue.isEmpty
                 || $0.values.joined(separator: " ").localizedCaseInsensitiveContains(search.stringValue)
@@ -643,13 +728,13 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
         let changed = !renderedRows.elementsEqual(shownRows, by: { $0.key == $1.key && $0.values == $1.values })
         let useCards = page == .overview && !tableMode
-        if !changed && renderedCardMode == useCards { return }
+        let modeChanged = renderedCardMode != useCards
         renderedRows = shownRows
         renderedCardMode = useCards
         if changed { table.reloadData() }
-        if let key, let row = shownRows.firstIndex(where: { $0.key == key }) {
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        }
+        let selection = key.flatMap { key in shownRows.firstIndex(where: { $0.key == key }) }
+        table.selectRowIndexes(selection.map { IndexSet(integer: $0) } ?? IndexSet(), byExtendingSelection: false)
+        if !changed && !modeChanged { return }
         tableScroll.isHidden = useCards
         cardsScroll.isHidden = !useCards
         if useCards {
@@ -697,6 +782,9 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         view.setAccessibilityLabel(shownRows[row].values.first ?? "")
         return view
     }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !rebuilding { updateActions() }
+    }
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         filterRows()
     }
@@ -706,6 +794,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func chooseSelectedHost() { if let (_, s) = selectedSession() { selectedSessionID = s.id } }
     @objc private func openRow() {
+        guard selectedKey != nil else { return }
         if page == .processes {
             showProcessDetails()
             return
@@ -776,8 +865,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func loadRemote() {
         if page == .processes {
-            ProcessSnapshotService.shared.observe(source, consumer: processConsumer)
-            if let source { ProcessSnapshotService.shared.refresh(source) }
+            processes.observe(source, consumer: processConsumer)
+            if let source { processes.refresh(source) }
             displayProcesses()
             return
         }
@@ -790,16 +879,14 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
         selectedSessionID = session.id
         lastRemote = Date()
-        let ticket = jobEpoch
+        let ticket = UUID()
+        jobEpoch = ticket
         let generation = session.inputGeneration
         let currentPage = page
         status.stringValue = session.endpointLabel + toolText(" · 采集中…", " · Loading…")
-        cancelRemote = RemoteToolExecutor.run(
-            target: target,
-            command: RemoteToolCommand.containers,
-            maximumBytes: 2 * 1024 * 1024
-        ) { [weak self, weak session] result in
-            guard let self, self.jobEpoch == ticket, session?.inputGeneration == generation else { return }
+        cancelRemote = queryRunner(target, RemoteToolCommand.containers, 2 * 1024 * 1024) { [weak self, weak session] result in
+            guard let self, self.jobEpoch == ticket, self.source === session,
+                  session?.inputGeneration == generation, session?.canOpenSFTP == true else { return }
             self.cancelRemote = nil
             do {
                 let data = try result.get()
@@ -817,7 +904,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func loadStats(_ target: RemoteMonitorTarget, ticket: UUID, generation: UUID) {
         guard !containers.isEmpty else { return }
-        cancelRemote = RemoteToolExecutor.run(target: target, command: RemoteToolCommand.containerStats) {
+        cancelRemote = queryRunner(target, RemoteToolCommand.containerStats, 1024 * 1024) {
             [weak self] result in
             guard let self, self.jobEpoch == ticket, self.source?.inputGeneration == generation else { return }
             self.cancelRemote = nil
@@ -861,10 +948,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             return
         }
         status.stringValue = target.endpointLabel + toolText(" · 操作进行中…", " · Operation in progress…")
+        defer { updateActions() }
         mutations[operation] = RemoteToolExecutor.run(target: target, command: command, timeout: timeout) {
             [weak self, weak s] result in
             guard let self else { return }
             self.mutations.removeValue(forKey: operation)
+            defer { self.updateActions() }
             guard s?.inputGeneration == target.generation, self.source === s, self.page == currentPage else { return }
             switch result {
             case .success:
@@ -876,7 +965,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func terminateProcess() {
         guard let key = selectedKey, let p = processEntries.first(where: { String($0.pid) == key }), let s = source,
-            s.id == rowsSource, s.inputGeneration == rowsGeneration
+            s.id == rowsSource, s.inputGeneration == rowsGeneration, s.resourceMonitorTarget != nil, !s.isTransferring
         else { return }
         let expected = s.inputGeneration
         guard
@@ -884,12 +973,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 toolText("结束进程？", "Terminate process?"), s.endpointLabel + "\nPID \(p.pid) · \(p.command)",
                 accept: toolText("发送 SIGTERM", "Send SIGTERM"))
         else { return }
-        guard s.inputGeneration == expected, source === s else { return }
+        guard s.inputGeneration == expected, source === s, s.resourceMonitorTarget != nil, !s.isTransferring else { return }
         do { perform(try RemoteToolCommand.terminate(p)) } catch { status.stringValue = error.localizedDescription }
     }
     private func containerAction(_ action: String) {
         guard let key = selectedKey, let c = containers.first(where: { $0.id == key }), let s = source,
-            s.id == rowsSource, s.inputGeneration == rowsGeneration
+            s.id == rowsSource, s.inputGeneration == rowsGeneration, s.resourceMonitorTarget != nil, !s.isTransferring
         else { return }
         let expected = s.inputGeneration
         if ["stop", "restart"].contains(action),
@@ -899,7 +988,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         {
             return
         }
-        guard s.inputGeneration == expected, source === s else { return }
+        guard s.inputGeneration == expected, source === s, s.resourceMonitorTarget != nil, !s.isTransferring else { return }
         if action == "logs" {
             logWindow?.close()
             logWindow = ContainerLogController(session: s, container: c)
@@ -920,7 +1009,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     }
     private func toggleForward(_ start: Bool) {
         guard let key = selectedKey, let rule = forwardRules.first(where: { $0.runtimeID == key }), let s = source,
-            s.id == rowsSource, s.inputGeneration == rowsGeneration, let target = s.resourceMonitorTarget
+            s.id == rowsSource, s.inputGeneration == rowsGeneration, let target = s.resourceMonitorTarget, !s.isTransferring
         else { return }
         let operation = s.id.uuidString + target.generation.uuidString
         guard mutations[operation] == nil else { return }
@@ -931,10 +1020,12 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         if running == start && errorStates[runtimeKey] == nil { return }
         ledger.remember(rule)
         forwarding[operation] = ledger
+        defer { updateActions() }
         mutations[operation] = RemoteToolExecutor.forwarding(target: target, rule: rule, start: start) {
             [weak self, weak s] result in
             guard let self else { return }
             self.mutations.removeValue(forKey: operation)
+            defer { self.updateActions() }
             guard s?.inputGeneration == target.generation else { return }
             switch result {
             case .success:
@@ -1046,7 +1137,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
     func windowWillClose(_ notification: Notification) {
-        ProcessSnapshotService.shared.release(processConsumer)
+        processes.release(processConsumer)
         timer?.invalidate()
         timer = nil
         cancelRemote?()

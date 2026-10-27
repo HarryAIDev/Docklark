@@ -568,6 +568,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
             valid = false; cancelAll()
             banner.stringValue = L10n.text("sftp_browser_window_controller.the_original_ssh_connection_ended_or_reconnected_this_window")
             localPane.available = false; remotePane.available = false
+            updateBrowserControls()
+            updateQueueActions()
         }
         updateFollowPresentation()
         if !valid, !isEmbedded, window?.isVisible != true, textEditors.allObjects.allSatisfy({ $0.window?.isVisible != true }), directoryTree?.window?.isVisible != true {

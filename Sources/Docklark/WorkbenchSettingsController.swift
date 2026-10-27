@@ -45,6 +45,8 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     private var loadedLogID: UUID?
     private var refreshTimer: Timer?
     private var actionSignature = ""
+    private var pickerSignature = ""
+    private var reloading = false
     private var page: Page { Page(rawValue: pages.selectedSegment) ?? .highlights }
     private var session: SSHSession? { sessionProvider?() ?? allSessions.first { $0.id == sessionID } }
     private var allSessions: [SSHSession] { SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === catalog }.flatMap(\.sessions) }
@@ -82,6 +84,8 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         for view in [pages, header, endpoint, actions, split, status] { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         split.setContentHuggingPriority(.defaultLow, for: .vertical)
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: WorkbenchStore.changed, object: configuration)
+        NotificationCenter.default.addObserver(self, selector: #selector(catalogChanged), name: CatalogStore.changed, object: catalog)
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionContextChanged), name: SSHSession.lifecycleChanged, object: nil)
         window.center(); reload()
     }
     required init?(coder: NSCoder) { fatalError("Use init(catalog:)") }
@@ -91,13 +95,37 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     }
     func windowWillClose(_ notification: Notification) { refreshTimer?.invalidate(); refreshTimer = nil; readTask?.cancel() }
     @objc private func sessionChanged() { sessionID = sessionPicker.selectedItem?.representedObject as? UUID; reload() }
-    @objc private func pageChanged() { search.stringValue = ""; reload() }
+    @objc private func pageChanged() { search.stringValue = ""; table.deselectAll(nil); reload() }
     func controlTextDidChange(_ obj: Notification) { reload() }
-    @objc private func reload() {
-        let old = selectedID; sessionPicker.removeAllItems()
+    @objc private func catalogChanged() {
+        if page == .connection { reload() }
+        else { updateContextLabel(); buildActions(); updateStatus() }
+    }
+    @objc private func sessionContextChanged() { updateStatus() }
+    private func refreshPicker() {
+        var sessions = allSessions
+        if let provided = sessionProvider?(), !sessions.contains(where: { $0.id == provided.id }) { sessions.append(provided) }
+        let selected = sessionProvider?()?.id ?? sessionID
+        let signature = (sessions.map { $0.id.uuidString + $0.displayName + $0.state.indicator }
+            + [selected?.uuidString ?? ""]).joined(separator: "\n")
+        guard signature != pickerSignature || sessionPicker.numberOfItems == 0 else { return }
+        pickerSignature = signature
+        sessionPicker.removeAllItems()
         sessionPicker.addItem(withTitle: toolText("选择会话…", "Choose session…"))
-        for item in allSessions { sessionPicker.addItem(withTitle: item.displayName + " · " + item.state.indicator); sessionPicker.lastItem?.representedObject = item.id }
-        if let selected = sessionPicker.itemArray.first(where: { $0.representedObject as? UUID == sessionID }) { sessionPicker.select(selected) }
+        for item in sessions { sessionPicker.addItem(withTitle: item.displayName + " · " + item.state.indicator); sessionPicker.lastItem?.representedObject = item.id }
+        if let selected {
+            if let item = sessionPicker.itemArray.first(where: { $0.representedObject as? UUID == selected }) { sessionPicker.select(item) }
+            else {
+                sessionPicker.addItem(withTitle: toolText("所选会话已关闭，请重新选择", "Selected session closed; choose another session"))
+                sessionPicker.lastItem?.representedObject = selected; sessionPicker.lastItem?.isEnabled = false
+                sessionPicker.selectItem(at: sessionPicker.numberOfItems - 1)
+            }
+        }
+    }
+    @objc private func reload() {
+        let old = selectedID
+        reloading = true
+        refreshPicker()
         sessionPicker.isHidden = page == .connection || page == .settings
         switch page {
         case .highlights: rows = configuration.value.highlightSets.map { ($0.id, $0.name, $0.rules.map { $0.name + " · " + $0.pattern }.joined(separator: "\n")) }
@@ -114,7 +142,8 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         let query = search.stringValue
         rows = rows.filter { query.isEmpty || ($0.1 + "\n" + $0.2).localizedCaseInsensitiveContains(query) }
         table.reloadData(); if let old, let index = rows.firstIndex(where: { $0.0 == old }) { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
-        else if !rows.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        else { table.selectRowIndexes(old == nil && !rows.isEmpty ? IndexSet(integer: 0) : IndexSet(), byExtendingSelection: false) }
+        reloading = false
         buildActions(); updatePreview(); updateStatus()
     }
     private func loadLogRows() {
@@ -130,7 +159,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { label(rows[row].1) }
-    func tableViewSelectionDidChange(_ notification: Notification) { updatePreview(); buildActions() }
+    func tableViewSelectionDidChange(_ notification: Notification) { if !reloading { updatePreview(); buildActions() } }
     private func updatePreview() {
         readTask?.cancel()
         loadedLogID = nil
@@ -272,7 +301,9 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         guard confirm(toolText("运行流程", "Run workflow"), session.endpointLabel + "\n\n" + workflow.name + "\n" + rows[table.selectedRow].2, accept: toolText("开始", "Start")) else { return }
         session.workbench?.run(workflow, singleStep: singleStep); updateStatus()
     }
-    private func updateStatus() {
+    func updateStatus() {
+        refreshPicker()
+        updateContextLabel()
         var text = configuration.error ?? session?.workbench?.status ?? ""
         if let runtime = session?.workbench {
             if runtime.logActive { text += runtime.logPaused ? toolText(" · 记录暂停", " · recording paused") : toolText(" · 正在记录", " · recording") }
@@ -289,7 +320,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             }
         }
         status.stringValue = text.isEmpty ? toolText("配置仅保存在本机；流程绑定单一会话。", "Settings stay on this Mac; workflows target one session.") : text
-        let signature = "\(page)|\(selectedID?.uuidString ?? "")|\(String(describing: session?.state))|\(String(describing: session?.workbench?.execution?.state))|\(session?.workbench?.logActive == true)|\(session?.workbench?.logPaused == true)"
+        let signature = "\(page)|\(selectedID?.uuidString ?? "")|\(session?.id.uuidString ?? "")|\(session?.inputGeneration.uuidString ?? "")|\(String(describing: session?.state))|\(session?.canSendCommands == true)|\(String(describing: session?.workbench?.execution?.state))|\(session?.workbench?.logActive == true)|\(session?.workbench?.logPaused == true)"
         if signature != actionSignature { actionSignature = signature; buildActions() }
     }
     private func findLogText() {
