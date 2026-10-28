@@ -28,10 +28,17 @@ public final class RuntimeLog: @unchecked Sendable {
     private let archives: Int
     private let formatter = ISO8601DateFormatter()
     private let runID = UUID().uuidString
+    private let now: () -> Date
+    private let timeZone: TimeZone
+    private var files: RuntimeLogFiles?
 
-    public init(maximumBytes: Int = 2 * 1024 * 1024, archives: Int = 4) {
+    public convenience init(maximumBytes: Int = 2 * 1024 * 1024, archives: Int = 4) {
+        self.init(maximumBytes: maximumBytes, archives: archives, now: Date.init, timeZone: .current)
+    }
+    init(maximumBytes: Int = 2 * 1024 * 1024, archives: Int = 4, now: @escaping () -> Date, timeZone: TimeZone) {
         self.maximumBytes = max(4096, min(maximumBytes, 8 * 1024 * 1024))
         self.archives = max(1, min(archives, 8))
+        self.now = now; self.timeZone = timeZone
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     }
     public var directoryURL: URL? { lock.lock(); defer { lock.unlock() }; return directory }
@@ -77,13 +84,17 @@ public final class RuntimeLog: @unchecked Sendable {
             let error = Self.systemError(); Self.closeFD(lease); throw error
         }
         directoryFD = fd; lockFD = lease; self.directory = directory; failure = nil; owned = true
+        files = RuntimeLogFiles(directory: fd, maximumBytes: maximumBytes, archives: archives, timeZone: timeZone)
+        do { try files?.prepare() } catch { failure = Self.errorSummary(error) }
     }
     public func stop() {
         lock.lock(); defer { lock.unlock() }
+        do { try files?.sealCurrent() } catch { failure = Self.errorSummary(error) }
+        files = nil
         Self.closeFD(lockFD); Self.closeFD(directoryFD)
         lockFD = -1; directoryFD = -1
     }
-    deinit { Self.closeFD(lockFD); Self.closeFD(directoryFD) }
+    deinit { try? files?.sealCurrent(); Self.closeFD(lockFD); Self.closeFD(directoryFD) }
 
     /// Repeated identical polling failures are summarized, rather than written every five seconds.
     public func record(_ level: Level = .info, _ category: String, _ event: String,
@@ -111,7 +122,9 @@ public final class RuntimeLog: @unchecked Sendable {
                 ? "<redacted>" : String(fields[key, default: ""].prefix(256))
         }
         sequence &+= 1
-        var entry: [String: Any] = ["sequence": sequence, "uptime_ms": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000), "time": formatter.string(from: Date()), "run": runID,
+        let date = now()
+        let timestamp = formatter.string(from: date)
+        var entry: [String: Any] = ["sequence": sequence, "uptime_ms": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000), "time": timestamp, "run": runID,
             "level": level.rawValue, "category": String(category.prefix(64)),
             "event": String(event.prefix(96)), "fields": safe]
         if configuredVerbosity == .debug || level == .error {
@@ -124,7 +137,10 @@ public final class RuntimeLog: @unchecked Sendable {
                 data = try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys])
             }
             data.append(10)
-            try append(data)
+            guard let files else { throw Self.unsafeFile() }
+            // Use exactly the timestamp persisted in the record (millisecond
+            // rounding can otherwise cross a filename's second boundary).
+            try files.append(data, at: formatter.date(from: timestamp) ?? date)
             failure = nil
         } catch { failure = Self.errorSummary(error) }
     }
@@ -176,23 +192,8 @@ public final class RuntimeLog: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard directoryFD >= 0 else { throw Self.unsafeFile() }
         var result = Data("Docklark diagnostics v2\nLog level: \(configuredVerbosity.rawValue.uppercased())\nNo terminal content, commands, credentials or raw SSH stderr are collected.\n".utf8)
-        for index in stride(from: archives, through: 0, by: -1) {
-            let name = fileName(index)
-            let fd = openat(directoryFD, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-            if fd < 0 { if errno == ENOENT { continue }; throw Self.systemError() }
-            defer { Self.closeFD(fd) }
-            try Self.checkPrivateFile(fd)
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_size <= off_t(maximumBytes) else { throw Self.unsafeFile() }
-            result.append(Data("\n--- \(name) ---\n".utf8))
-            var buffer = [UInt8](repeating: 0, count: 8192), remaining = maximumBytes
-            while remaining > 0 {
-                let count = read(fd, &buffer, min(buffer.count, remaining))
-                if count < 0 { if errno == EINTR { continue }; throw Self.systemError() }
-                if count == 0 { break }
-                result.append(contentsOf: buffer.prefix(count)); remaining -= count
-            }
-        }
+        guard let files else { throw Self.unsafeFile() }
+        result.append(try files.snapshot())
         if let failure { result.append(Data("\nlog_storage_error: \(failure)\n".utf8)) }
         return result
     }
@@ -209,36 +210,18 @@ public final class RuntimeLog: @unchecked Sendable {
         try Self.writeAll(data, to: fd)
         guard fsync(fd) == 0, rename(temporary.path, destination.path) == 0 else { throw Self.systemError() }
     }
-    private func fileName(_ index: Int) -> String { index == 0 ? "runtime.log" : "runtime.\(index).log" }
-    private func append(_ data: Data) throws {
-        var fd = try Self.openPrivateFile(directory: directoryFD, name: fileName(0), flags: O_WRONLY | O_CREAT | O_APPEND)
-        defer { Self.closeFD(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0 else { throw Self.systemError() }
-        if info.st_size > off_t(maximumBytes - data.count) {
-            Self.closeFD(fd); fd = -1
-            if unlinkat(directoryFD, fileName(archives), 0) != 0, errno != ENOENT { throw Self.systemError() }
-            for index in stride(from: archives - 1, through: 0, by: -1) {
-                if renameat(directoryFD, fileName(index), directoryFD, fileName(index + 1)) != 0, errno != ENOENT {
-                    throw Self.systemError()
-                }
-            }
-            fd = try Self.openPrivateFile(directory: directoryFD, name: fileName(0), flags: O_WRONLY | O_CREAT | O_APPEND)
-        }
-        try Self.writeAll(data, to: fd)
-    }
-    private static func checkPrivateFile(_ fd: Int32) throws {
+    static func checkPrivateFile(_ fd: Int32) throws {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
               (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw unsafeFile() }
     }
-    private static func openPrivateFile(directory: Int32, name: String, flags: Int32) throws -> Int32 {
+    static func openPrivateFile(directory: Int32, name: String, flags: Int32) throws -> Int32 {
         let fd = openat(directory, name, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw systemError() }
         do { try checkPrivateFile(fd); guard fchmod(fd, 0o600) == 0 else { throw systemError() }; return fd }
         catch { closeFD(fd); throw error }
     }
-    private static func writeAll(_ data: Data, to fd: Int32) throws {
+    static func writeAll(_ data: Data, to fd: Int32) throws {
         try data.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
@@ -248,10 +231,10 @@ public final class RuntimeLog: @unchecked Sendable {
             }
         }
     }
-    private static func systemError() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-    private static func unsafeFile() -> NSError { NSError(domain: "Docklark.RuntimeLog", code: 1) }
+    static func systemError() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    static func unsafeFile() -> NSError { NSError(domain: "Docklark.RuntimeLog", code: 1) }
     private static func errorSummary(_ error: Error) -> String { let value = error as NSError; return "\(value.domain):\(value.code)" }
-    private static func closeFD(_ fd: Int32) {
+    static func closeFD(_ fd: Int32) {
         guard fd >= 0 else { return }
         #if canImport(Darwin)
         _ = Darwin.close(fd)

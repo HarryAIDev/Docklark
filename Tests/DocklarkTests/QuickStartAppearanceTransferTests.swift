@@ -208,4 +208,28 @@ final class QuickStartAppearanceTransferTests: XCTestCase {
         download.autoClose.performClick(nil)
         XCTAssertFalse(defaults.bool(forKey: "Docklark.Transfer.AutoClose"))
     }
+    func testDownloadAtFullProgressWaitsForValidatedEndBeforeClosing() async throws {
+        _ = NSApplication.shared
+        let controller = TransferWindowController(sessionName: { "JumpServer · 离线验收" }, defaults: defaults())
+        defer { controller.onCancel = nil; controller.window?.close() }
+        if UITestEvidence.directory != nil {
+            controller.window?.appearance = NSAppearance(named: .aqua)
+            controller.window?.contentView?.wantsLayer = true
+            controller.window?.contentView?.layer?.backgroundColor = NSColor(white: 0.96, alpha: 1).cgColor
+        }
+        var state = TransferPresentation()
+        state.consume(.started(upload: false), at: 0)
+        state.beginFile(name: "server-logs.tar.gz", size: 1_133_600, at: 0)
+        state.consume(.progress(name: state.filename, bytes: 1_133_600, total: 1_133_600), at: 1)
+        state.consume(.stage(.waitingForFileEnd), at: 1); state.tick(at: 7)
+        controller.update(state); try await settle(controller.window)
+        XCTAssertEqual(controller.percentage.stringValue, "100.0%")
+        XCTAssertEqual(controller.snapshot.phase, .confirming)
+        XCTAssertTrue(controller.window?.isVisible == true)
+        XCTAssertEqual(controller.autoClose.state, .on); XCTAssertFalse(controller.snapshot.mayAutoClose)
+        let labels = descendants(try XCTUnwrap(controller.window?.contentView)).compactMap { $0 as? NSTextField }
+        let status = try XCTUnwrap(labels.first { $0.stringValue == state.statusText })
+        XCTAssertGreaterThan(status.bounds.width, 400); XCTAssertGreaterThan(status.bounds.height, 40)
+        try capture(controller.window, name: "jumpserver-download-waiting-for-end.png")
+    }
 }

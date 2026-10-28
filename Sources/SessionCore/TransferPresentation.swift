@@ -79,6 +79,7 @@ public struct TransferPresentation: Equatable, Sendable {
             case .offeringFile: enter(.preparing, message: L10n.text("transfer_presentation.waiting_for_the_remote_host_to_accept_file_information"), at: time)
             case .transferring: enter(.transferring, message: upload ? L10n.text("transfer_presentation.uploading") : L10n.text("transfer_presentation.downloading"), at: time)
             case .recovering: enter(.recovering, message: L10n.text("transfer_presentation.resynchronizing_data_stream"), at: time)
+            case .waitingForFileEnd: enter(.confirming, message: L10n.text("transfer_presentation.waiting_for_file_end"), at: time)
             case .confirmingFile: enter(.confirming, message: upload ? L10n.text("transfer_presentation.waiting_for_the_remote_host_to_confirm_the_save") : L10n.text("transfer_presentation.saving_file_securely"), at: time)
             case .finishing: enter(.confirming, message: L10n.text("transfer_presentation.waiting_for_batch_completion_acknowledgment"), at: time)
             }

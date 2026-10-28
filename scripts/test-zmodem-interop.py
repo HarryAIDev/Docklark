@@ -9,6 +9,7 @@ import selectors
 import subprocess
 import tempfile
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = Path(os.environ.get("ZMODEM_PROBE", ROOT / ".build/debug/ZModemProbe"))
@@ -48,7 +49,94 @@ class CorruptOnePayloadByte:
         return bytes(result)
 
 
-def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90, fault=None, reverse_delay=0):
+class JumpServerUTF8Relay:
+    """KoKo v3.10.10 switch.go's 1024-byte UTF-8 boundary buffering.
+
+    Only synthetic local test data passes through this relay. Invalid or partial
+    UTF-8 at the last 1–3 bytes is retained until a subsequent sender write, just
+    as in that version of KoKo; no artificial timer flush hides the deadlock.
+    """
+    def __init__(self):
+        self.pending = b""
+        self.retained = 0
+
+    @staticmethod
+    def rune(data, index):
+        first = data[index]
+        width = 1 if first < 128 else (2 if 0xc2 <= first <= 0xdf else
+                (3 if 0xe0 <= first <= 0xef else (4 if 0xf0 <= first <= 0xf4 else 0)))
+        if not width:
+            return 1, True
+        try:
+            value = data[index:index + width].decode("utf-8")
+            return width, value == "\ufffd"
+        except UnicodeDecodeError:
+            return 1, True
+
+    def __call__(self, data):
+        output = bytearray()
+        for start in range(0, len(data), 1024):
+            chunk = data[start:start + 1024]
+            if not self.pending and len(chunk) < 1024:
+                output.extend(chunk)
+                continue
+            chunk = self.pending + chunk
+            index = 0
+            while index < len(chunk):
+                width, error = self.rune(chunk, index)
+                if error and len(chunk) - index <= 3:
+                    break
+                index += width
+            output.extend(chunk[:index])
+            self.pending = chunk[index:]
+            if self.pending:
+                self.retained += 1
+        return bytes(output)
+
+
+class RetainEOFSuffix:
+    """Deterministically retain the three reported EOF suffixes until more output.
+
+    Match known synthetic CRC32 headers across reads without buffering payload or
+    partial header prefixes. This fault fixture complements the real KoKo splitter,
+    whose decision to buffer depends on OS pipe read boundaries.
+    """
+    def __init__(self):
+        self.suffixes = {}
+        for size, held in [(1_133_600, 2), (6274, 2), (1719, 3)]:
+            raw = bytes([11]) + size.to_bytes(4, "little")
+            raw += zlib.crc32(raw).to_bytes(4, "little")
+            frame = b"*\x18C" + b"".join(bytes([24, b ^ 64]) if b & 96 == 0 else bytes([b]) for b in raw)
+            self.suffixes[frame[:-held]] = frame[-held:]
+        self.recent = b""
+        self.expected = b""
+        self.held = bytearray()
+        self.retained = 0
+
+    def __call__(self, data):
+        output = bytearray()
+        for byte in data:
+            if self.expected and len(self.held) == len(self.expected):
+                output.extend(self.held)
+                self.held.clear(); self.expected = b""
+            if self.expected:
+                self.held.append(byte)
+                if self.held[-1] != self.expected[len(self.held) - 1]:
+                    output.extend(self.held); self.held.clear(); self.expected = b""
+                elif len(self.held) == len(self.expected):
+                    self.retained += 1
+                continue
+            output.append(byte)
+            self.recent = (self.recent + bytes([byte]))[-24:]
+            for prefix, suffix in self.suffixes.items():
+                if self.recent.endswith(prefix):
+                    self.expected = suffix
+                    self.recent = b""
+                    break
+        return bytes(output)
+
+
+def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90, fault=None, reverse_delay=0, relay=None):
     procs = [subprocess.Popen(left_cmd, cwd=left_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, bufsize=0),
              subprocess.Popen(right_cmd, cwd=right_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -99,6 +187,8 @@ def pump(left_cmd, right_cmd, left_dir, right_dir, timeout=90, fault=None, rever
                 elif kind == "err":
                     errors[i].extend(data[-4096:]); del errors[i][:-16384]
                 else:
+                    if relay is not None and i == 0:
+                        data = relay(data)
                     if fault is not None and i == 0:
                         already_changed = fault.changed
                         data = fault(data)
@@ -154,6 +244,33 @@ def main():
             for name in names:
                 assert sha(source/name) == sha(dest/name), (direction, name)
             print(f"PASS {direction}: {len(names)} files, empty/binary/Unicode/spaces/multi-window packets, SHA-256 identical", flush=True)
+        # Reproduce the reported EOF offsets through the old KoKo byte splitter.
+        # The real lrzsz sender must answer our end-offset ZACK by repeating ZEOF.
+        tail_names = []
+        for size in [1_133_600, 6274, 1719]:
+            name = f"jumpserver-{size}.bin"
+            (source / name).write_bytes(bytes(i % 256 for i in range(size)))
+            os.utime(source / name, (1_792_152_000, 1_792_152_000))
+            tail_names.append(name)
+        relay = RetainEOFSuffix()
+        dest = base / "retained-eof"; dest.mkdir()
+        errors = pump([str(LRZSZ/"sz"), *tail_names], [str(PROBE), "receive", str(dest)],
+                      source, dest, timeout=120, relay=relay)
+        assert relay.retained > 0, "relay did not retain any EOF bytes"
+        for name, size in zip(tail_names, [1_133_600, 6274, 1719]):
+            assert sha(source/name) == sha(dest/name), name
+            assert f"TAIL_ACK offset={size}".encode() in errors[1], errors
+        assert len(list(dest.iterdir())) == len(tail_names), "duplicate EOF published duplicate files"
+        print("PASS retained-eof: all three reported sizes in one batch, SHA-256 identical, no duplicate saves", flush=True)
+        dest = base / "jumpserver-utf8"; dest.mkdir()
+        relay = JumpServerUTF8Relay()
+        errors = pump([str(LRZSZ/"sz"), *tail_names], [str(PROBE), "receive", str(dest)],
+                      source, dest, timeout=120, relay=relay)
+        assert relay.retained > 0, "KoKo relay did not retain any bytes"
+        for name in tail_names:
+            assert sha(source/name) == sha(dest/name), name
+        assert len(list(dest.iterdir())) == len(tail_names), "replay published duplicate files"
+        print("PASS JumpServer 3.10.10 UTF-8 relay: all three reported sizes in one batch, SHA-256 identical", flush=True)
         # Optional large-file run, using the same independent peers and streaming hash.
         if "INTEROP_LARGE_BYTES" in os.environ and "INTEROP_LARGE_MIB" in os.environ:
             raise ValueError("Set only one of INTEROP_LARGE_BYTES or INTEROP_LARGE_MIB")

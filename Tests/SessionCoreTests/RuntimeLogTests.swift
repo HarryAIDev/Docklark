@@ -28,7 +28,8 @@ final class RuntimeLogTests: XCTestCase {
         XCTAssertEqual(try entries(logger.snapshot()).count, 200)
         XCTAssertNil(logger.lastError)
         let directoryMode = try FileManager.default.attributesOfItem(atPath: root.path)[.posixPermissions] as? NSNumber
-        let fileMode = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("runtime.log").path)[.posixPermissions] as? NSNumber
+        let current = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.contains("_current") })
+        let fileMode = try FileManager.default.attributesOfItem(atPath: current.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(directoryMode?.intValue, 0o700); XCTAssertEqual(fileMode?.intValue, 0o600)
     }
     func testRotationIsBoundedAndLeavesUnrelatedFilesAlone() throws {

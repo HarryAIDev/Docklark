@@ -74,6 +74,14 @@ public final class ZModemTransfer {
     private var awaitingDecision = false
     private var finishStarted = Date.distantPast
     private var finishReplies = 0
+    private var receiveTailProbeAt = Date.distantPast
+    private var receiveTailProbes = 0
+    private var receivePacketProbes = 0
+    private var receivePacketProbeOffset: Int64?
+    private var receiveReplayOffset: Int64?
+    private var receiveOfferRepeats = 0
+    private var completedReceivePosition: UInt32?
+    private var duplicateEOFReplies = 0
     public var onWire: (([UInt8]) -> Void)?
     public var onTerminal: (([UInt8]) -> Void)?
     public var onEvent: ((ZTransferEvent) -> Void)?
@@ -121,6 +129,7 @@ public final class ZModemTransfer {
     public func connectionClosed() {
         sink?.cancel(); sink = nil; sources = []; buffer = []; payload = nil
         uploadSyncOffset = nil
+        resetReceiveTail()
         phase = .failed
     }
     public func tick(now: Date = Date()) {
@@ -132,6 +141,12 @@ public final class ZModemTransfer {
             return
         }
         guard phase != .failed else { return }
+        // Recovery requests themselves are not progress and cannot postpone a
+        // download's existing deadline, including a stalled partial subpacket.
+        if phase == .receiving, !awaitingDecision, now.timeIntervalSince(progressAt) > 45 {
+            fail(L10n.text("z_modem_transfer.zmodem_communication_timed_out_the_transfer_was_stopped_reconnect"), code: "protocol-timeout")
+            return
+        }
         if let start = uploadSyncOffset, phase == .sendAck, now.timeIntervalSince(retryAt) >= Self.retryInterval {
             let reason = L10n.text("z_modem_transfer.upload_sync_ack_timeout")
             guard registerRetry(reason, code: "upload-sync-timeout") else { return }
@@ -141,7 +156,12 @@ public final class ZModemTransfer {
             return
         }
         if recoveryPending, now.timeIntervalSince(retryAt) >= Self.retryInterval {
-            requestRecovery(L10n.text("z_modem_transfer.timed_out_waiting_for_retransmission"), code: "retry-timeout", now: now)
+            if !recovering, payload == .data, !buffer.isEmpty,
+               case .incomplete = ZCodec.parsePacketDetailed(buffer, format: format) {
+                requestPacketTail(now: now)
+            } else {
+                requestRecovery(L10n.text("z_modem_transfer.timed_out_waiting_for_retransmission"), code: "retry-timeout", now: now)
+            }
             return
         }
         // Payload completion and shell restoration are different phases. Once every
@@ -157,6 +177,27 @@ public final class ZModemTransfer {
             fail(L10n.text("z_modem_transfer.file_or_download_folder_selection_timed_out_reconnect_and"))
         } else if !awaitingDecision, now.timeIntervalSince(progressAt) > 45 {
             fail(L10n.text("z_modem_transfer.zmodem_communication_timed_out_the_transfer_was_stopped_reconnect"), code: "protocol-timeout")
+        } else if phase == .receiving, !recovering, !recoveryPending, !awaitingDecision, payload == nil,
+                  let sink, sink.received == sink.expectedSize,
+                  !buffer.isEmpty, buffer.count <= 128,
+                  now.timeIntervalSince(max(lastActivity, receiveTailProbeAt)) >= Self.retryInterval,
+                  case .incomplete = ZCodec.parseHeader(buffer) {
+            // KoKo 3.10.x can retain 1–3 binary header bytes in its UTF-8 splitter.
+            // lrzsz answers ZACK at the validated end offset by repeating ZEOF,
+            // flushing the retained suffix. Keep the prefix and validate the full
+            // header normally; an ACK is not permission to publish this file.
+            guard registerRetry(L10n.text("z_modem_transfer.requesting_file_end"), code: "receive-tail-stalled") else { return }
+            receiveTailProbeAt = now; receiveTailProbes += 1
+            stage(.waitingForFileEnd); diagnose("receive-tail-probe")
+            send(.ack, position: UInt32(sink.received))
+        } else if phase == .receiving, !recovering, !recoveryPending, !awaitingDecision, payload == .data,
+                  sink != nil, !buffer.isEmpty,
+                  now.timeIntervalSince(lastActivity) >= Self.retryInterval,
+                  case .incomplete = ZCodec.parsePacketDetailed(buffer, format: format) {
+            // The same UTF-8 buffering can retain a ZCRCW checksum while sz
+            // waits for ACK. Request the existing bounded retransmission path
+            // from the last CRC-validated write; never ACK unvalidated payload.
+            requestPacketTail(now: now)
         }
     }
     public func consume(_ input: [UInt8]) {
@@ -296,15 +337,44 @@ public final class ZModemTransfer {
             case .rqinit: sendRInit()
             case .sinit: payload = .attention
             case .file:
-                guard sink == nil else { fail(L10n.text("z_modem_transfer.a_new_file_arrived_before_the_previous_file_finished")); return }
+                if let sink {
+                    // An EOF retry can leave another ZRINIT in flight when sz
+                    // offers the next file. Accept only a repeated offer before
+                    // any data: handlePacket still requires identical metadata.
+                    guard sink.received == 0, lastStage == .transferring,
+                          receiveOfferRepeats < Self.retryLimit else {
+                        fail(L10n.text("z_modem_transfer.a_new_file_arrived_before_the_previous_file_finished")); return
+                    }
+                    receiveOfferRepeats += 1
+                } else { resetReceiveTail() }
                 payload = .info
             case .data:
                 guard let sink else { fail(L10n.text("z_modem_transfer.a_data_frame_arrived_before_the_download_was_accepted")); return }
-                guard Int64(h.position) == sink.received else {
-                    requestRecovery(L10n.text("z_modem_transfer.data_offset_mismatch"), code: "data-offset"); return
+                let start = Int64(h.position)
+                if start != sink.received {
+                    guard start < sink.received, sink.received - start <= TransferLimits.packetBytes,
+                          start == receivePacketProbeOffset || start == receiveReplayOffset else {
+                        requestRecovery(L10n.text("z_modem_transfer.data_offset_mismatch"), code: "data-offset"); return
+                    }
+                    // The delayed original checksum may have validated a packet
+                    // before its requested retransmission arrives. CRC-check the
+                    // bounded replay, but never write that prefix twice.
+                    receiveReplayOffset = start; receivePacketProbeOffset = nil
+                    diagnose("receive-packet-replay")
+                } else {
+                    receiveReplayOffset = nil; receivePacketProbeOffset = nil
                 }
                 payload = .data
             case .eof:
+                if sink == nil, offered == nil, completedReceivePosition == h.position {
+                    // Only the just-committed, probed file may replay its EOF. A
+                    // new ZFILE clears this allowance, even for an equal-sized file.
+                    guard duplicateEOFReplies < Self.retryLimit else {
+                        fail(L10n.text("z_modem_transfer.file_end_repeated_too_many_times"), code: "duplicate-eof-limit"); return
+                    }
+                    duplicateEOFReplies += 1
+                    diagnose("duplicate-eof"); sendRInit(); return
+                }
                 guard let sink else { fail(L10n.text("z_modem_transfer.no_download_file_is_awaiting_completion")); return }
                 guard Int64(h.position) == sink.received else {
                     requestRecovery(L10n.text("z_modem_transfer.end_of_file_offset_mismatch"), code: "eof-offset"); return
@@ -312,6 +382,7 @@ public final class ZModemTransfer {
                 stage(.confirmingFile)
                 do {
                     let saved = try sink.finish()
+                    completedReceivePosition = receiveTailProbes > 0 || receivePacketProbes > 0 ? h.position : nil
                     self.sink = nil; offered = nil; completedCount += 1
                     clearRecovery(); progressAt = Date()
                     onEvent?(.saved(saved.lastPathComponent)); sendRInit()
@@ -416,11 +487,18 @@ public final class ZModemTransfer {
             onEvent?(.offer(next))
         case .data:
             guard let sink else { fail(L10n.text("z_modem_transfer.file_data_arrived_without_user_approval")); return }
-            do { try sink.write(bytes) } catch { fail(error.localizedDescription, code: "download-write"); return }
-            if !bytes.isEmpty || sink.expectedSize == 0 { clearRecovery(); progressAt = Date() }
+            let start = receiveReplayOffset ?? sink.received
+            let replayed = min(bytes.count, Int(sink.received - start))
+            let fresh = replayed == 0 ? bytes : Array(bytes.dropFirst(replayed))
+            do { try sink.write(fresh) } catch { fail(error.localizedDescription, code: "download-write"); return }
+            let endPosition = start + Int64(bytes.count)
+            if receiveReplayOffset != nil { receiveReplayOffset = endPosition < sink.received ? endPosition : nil }
+            if !bytes.isEmpty || sink.expectedSize == 0 { clearRecovery() }
+            if !fresh.isEmpty || sink.expectedSize == 0 { progressAt = Date() }
             if !recoveryPending { stage(.transferring) }
             onEvent?(.progress(name: sink.name, bytes: sink.received, total: sink.expectedSize))
-            if end.needsAck { send(.ack, position: UInt32(sink.received)) }
+            if end.needsAck { send(.ack, position: UInt32(endPosition)) }
+            if end.endsFrame, sink.received == sink.expectedSize { stage(.waitingForFileEnd) }
         }
     }
     private func sendNextFile() {
@@ -480,6 +558,7 @@ public final class ZModemTransfer {
         batchStarted = ProcessInfo.processInfo.systemUptime; batchRetries = 0
         batchDiscarded = 0; firstErrorCode = nil; failureCode = nil; uploadSyncOffset = nil
         progressAt = Date(); lastStage = nil; clearRecovery()
+        resetReceiveTail()
         onEvent?(.started(upload: upload)); diagnose("started")
     }
     private func stage(_ stage: ZTransferStage) {
@@ -492,7 +571,14 @@ public final class ZModemTransfer {
             offset: sink?.received ?? acknowledged, bufferedBytes: buffer.count,
             retry: batchRetries, elapsed: max(0, ProcessInfo.processInfo.systemUptime - batchStarted),
             firstErrorCode: firstErrorCode, failureCode: failureCode, discardedBytes: batchDiscarded,
-            recoveryDiscardedBytes: recoveryDiscarded))
+            recoveryDiscardedBytes: recoveryDiscarded, expectedSize: sink?.expectedSize ?? offered?.size,
+            waitingFor: phase == .receiving ? (payload.map { String(describing: $0) + "-packet" } ?? "header") : "none",
+            receiveTailProbes: receiveTailProbes))
+    }
+    private func resetReceiveTail() {
+        receiveTailProbeAt = .distantPast; receiveTailProbes = 0
+        receivePacketProbes = 0; receivePacketProbeOffset = nil; receiveReplayOffset = nil; receiveOfferRepeats = 0
+        completedReceivePosition = nil; duplicateEOFReplies = 0
     }
     private func clearRecovery() {
         recovering = false; recoveryPending = false; recoveryDiscarded = 0; recoveryCANs = 0; retries = 0
@@ -513,6 +599,20 @@ public final class ZModemTransfer {
         }
         guard registerRetry(reason, code: code) else { return }
         recovering = true; recoveryPending = true; payload = nil; retryAt = now
+        receivePacketProbeOffset = nil; receiveReplayOffset = nil
+        stage(.recovering)
+        onEvent?(.retry(reason: reason, offset: sink.received, attempt: retries))
+        send(.rpos, position: UInt32(sink.received))
+    }
+    private func requestPacketTail(now: Date) {
+        guard let sink else { return }
+        let reason = L10n.text("z_modem_transfer.waiting_for_packet_tail")
+        guard registerRetry(reason, code: "receive-packet-stalled") else { return }
+        // Retain the partial packet so the delayed ORIGINAL checksum can still
+        // validate it. Discarding it on every request would repeat the same
+        // deadlock if KoKo also retains the retransmitted packet's checksum.
+        recoveryPending = true; retryAt = now
+        receivePacketProbes += 1; receivePacketProbeOffset = sink.received
         stage(.recovering)
         onEvent?(.retry(reason: reason, offset: sink.received, attempt: retries))
         send(.rpos, position: UInt32(sink.received))
@@ -578,6 +678,7 @@ public final class ZModemTransfer {
         fileIndex = -1; offerCount = 0; totalBatchBytes = 0; completedCount = 0; skippedCount = 0
         awaitingDecision = false; ignoredBytes = 0; uploadSyncOffset = nil; clearRecovery(); lastStage = nil
         diagnose("completed")
+        resetReceiveTail()
         onEvent?(.completed(files: files, skipped: skipped))
     }
     private func fail(_ message: String, code: String = "protocol-error") {
@@ -585,6 +686,7 @@ public final class ZModemTransfer {
         if firstErrorCode == nil { firstErrorCode = code }
         failureCode = code
         diagnose("failed")
+        resetReceiveTail()
         phase = .failed; payload = nil; buffer = []; sink?.cancel(); sink = nil; sources = []
         clearRecovery(); uploadSyncOffset = nil
         onWire?(ZCodec.cancel)

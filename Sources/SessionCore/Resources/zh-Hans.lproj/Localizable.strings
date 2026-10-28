@@ -1262,3 +1262,7 @@
 "connection_backup.export_finished" = "加密备份已导出";
 "connection_backup.working" = "正在处理连接备份，请稍候…";
 "connection_folders.invalid_colors" = "目录颜色必须引用已有目录并使用有效的 RGB 颜色。";
+"transfer_presentation.waiting_for_file_end" = "数据接收完毕，等待结束确认";
+"z_modem_transfer.requesting_file_end" = "正在请求远端补发文件结束帧";
+"z_modem_transfer.file_end_repeated_too_many_times" = "文件结束帧重复次数超出限制，传输已停止。";
+"z_modem_transfer.waiting_for_packet_tail" = "等待数据包校验尾部超时，正在请求重传";
