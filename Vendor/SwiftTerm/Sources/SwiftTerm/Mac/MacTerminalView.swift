@@ -481,6 +481,20 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 #endif
 
     var cellDimension: CellDimension!
+
+    /// Defaults to the traditional top-aligned grid for existing hosts.
+    public var verticalViewportAlignment: TerminalViewportAlignment = .top {
+        didSet {
+            guard oldValue != verticalViewportAlignment, terminal != nil else { return }
+            invalidateTerminalContents()
+            updateCursorPosition()
+        }
+    }
+
+    func viewportGeometryLocked() -> TerminalViewportGeometry {
+        TerminalViewportGeometry(terminal: terminal, viewHeight: bounds.height,
+                                 cellHeight: cellDimension.height, alignment: verticalViewportAlignment)
+    }
     var caretView: CaretView!
     var _fontSmoothing: Bool = true
     var _lineSpacing: CGFloat = 1.0
@@ -2644,6 +2658,12 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 
     /// Shows or hides a floating overlay that previews in-progress marked text
     /// (e.g. dictation hypotheses or IME composition) at the current cursor position.
+    func updateMarkedTextPositionIfNeeded() {
+        guard markedTextStorage != nil else { return }
+        updateMarkedTextOverlay()
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
     private func updateMarkedTextOverlay() {
         guard let markedTextStorage, markedTextStorage.length > 0 else {
             markedTextOverlay?.removeFromSuperview()
@@ -3271,9 +3291,10 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     open func characterIndex(for point: NSPoint) -> Int {
         let local = convert(point, from: nil)
         let col = Int(local.x / cellDimension.width)
-        let row = Int((bounds.height - local.y) / cellDimension.height)
         return withTerminal { terminal in
-            row * terminal.cols + col
+            let row = viewportGeometryLocked().screenRow(atY: local.y)
+            guard (0..<terminal.rows).contains(row) else { return NSNotFound }
+            return row * terminal.cols + col
         }
     }
     
@@ -3569,6 +3590,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     func calculateMouseHitLocked (at point: CGPoint) -> (grid: Position, pixels: Position)
     {
         terminal.terminalLock.preconditionLocked()
+        let geometry = viewportGeometryLocked()
         func toInt (_ p: NSPoint) -> Position {
             let scale = backingScaleFactor()
             let width = terminalPixelCount(
@@ -3585,13 +3607,13 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
                     scale: scale,
                     pixelCount: width),
                 row: terminalDevicePixelIndex(
-                    pointOffset: bounds.maxY - p.y,
+                    pointOffset: geometry.gridTop - p.y,
                     scale: scale,
                     pixelCount: height))
         }
         let displayBuffer = terminal.displayBuffer
         let col = Int (point.x / cellDimension.width)
-        let row = Int ((frame.height-point.y) / cellDimension.height)
+        let row = geometry.screenRow(atY: point.y)
         var colValue = min (max (0, col), terminal.cols-1)
         let bufferRow = row + displayBuffer.yDisp
         let maxRow = max (0, displayBuffer.lines.count - 1)
@@ -3997,7 +4019,16 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         autoScrollDelta = 0
         let screenRow = dragInfo.hit.row - dragInfo.displayYDisp
         if withTerminal({ _ in selection.active }) {
-            if screenRow <= 0 {
+            let geometry = withTerminal { _ in viewportGeometryLocked() }
+            if geometry.isBottomAligned {
+                // Exposed history has negative screen-row indices but is still
+                // inside the view. Only crossing the actual edge should scroll.
+                if point.y >= bounds.maxY {
+                    autoScrollDelta = -calcScrollingVelocity(delta: Int((point.y - bounds.maxY) / geometry.cellHeight))
+                } else if point.y < bounds.minY {
+                    autoScrollDelta = calcScrollingVelocity(delta: Int((bounds.minY - point.y) / geometry.cellHeight))
+                }
+            } else if screenRow <= 0 {
                 autoScrollDelta = calcScrollingVelocity(delta: screenRow * -1) * -1
             } else if screenRow >= dragInfo.displayRows {
                 autoScrollDelta = calcScrollingVelocity(delta: screenRow - dragInfo.displayRows)
@@ -4061,7 +4092,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let baselineOffset = self.baselineOffset
         let baseline = NSPoint(
             x: CGFloat(wordAndScreenRow.word.start.col) * cellDimension.width,
-            y: frame.height - CGFloat(wordAndScreenRow.screenRow + 1) * cellDimension.height
+            y: withTerminal { _ in viewportGeometryLocked().rowOrigin(screenRow: wordAndScreenRow.screenRow) }
                 + baselineOffset)
         showDefinition(for: definition, at: baseline)
     }

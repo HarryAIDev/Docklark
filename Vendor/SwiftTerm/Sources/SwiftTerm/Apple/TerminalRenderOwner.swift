@@ -589,15 +589,14 @@ final class TerminalRenderOwner: Sendable {
                         dependencies.upperBound - buffer.yDisp)
                 }
 
-                if buffer.yDisp != buffer.yBase {
+                if buffer.yDisp != buffer.yBase || session.snapshot.appearanceChanged || session.snapshot.geometryChanged {
                     region = request.viewState.viewBounds
                 } else {
                     let cellHeight = request.viewState.cellDimension.height
                     let width = request.viewState.viewBounds.width
                     var dirtyRegion = CGRect(
                         x: 0,
-                        y: request.viewState.viewFrameHeight -
-                            (cellHeight + CGFloat(redrawEnd) * cellHeight),
+                        y: session.snapshot.viewportGeometry.rowOrigin(screenRow: redrawEnd),
                         width: width,
                         height: CGFloat(redrawEnd - redrawStart + 1) * cellHeight)
                     if redrawEnd == terminal.rows - 1 {
@@ -609,6 +608,9 @@ final class TerminalRenderOwner: Sendable {
                         dirtyRegion = CGRect(
                             x: 0, y: newY, width: width,
                             height: dirtyRegion.maxY - newY)
+                    }
+                    if redrawStart == 0, session.snapshot.viewportGeometry.historyRowsToDraw > 0 {
+                        dirtyRegion.size.height = request.viewState.viewBounds.maxY - dirtyRegion.minY
                     }
                     region = dirtyRegion
                 }
@@ -625,7 +627,7 @@ final class TerminalRenderOwner: Sendable {
                     cursor: session.snapshot.cursor,
                     cursorRowCount: session.snapshot.rowCount,
                     scrollPosition: capturedScrollPosition)
-            } else if session.snapshot.appearanceChanged {
+            } else if session.snapshot.appearanceChanged || session.snapshot.geometryChanged {
                 let region = request.viewState.viewBounds
                 session.snapshot.cgRegion = region
                 session.snapshot.rangeChanged = nil
@@ -653,6 +655,7 @@ final class TerminalRenderOwner: Sendable {
                     scrollPosition: capturedScrollPosition)
             }
             result.mainEffects.resizedTo = resizedTo
+            session.snapshot.geometryChanged = false
 #if os(macOS)
             result.scroller = scrollerState
 #endif
@@ -662,6 +665,17 @@ final class TerminalRenderOwner: Sendable {
         guard update != nil else { return nil }
         session.snapshot.completePendingBidi()
         update?.cursor = session.snapshot.cursor
+#if os(macOS)
+        if let cursor = session.snapshot.cursor, cursor.screenRow >= 0,
+           cursor.screenRow < session.snapshot.rowCount {
+            let cell = request.viewState.cellDimension
+            let multiplier: CGFloat = cursor.renderMode == .single ? 1 : 2
+            update?.mainEffects.inputCursor = FrameInputCursor(
+                frame: CGRect(x: cell.width * multiplier * CGFloat(cursor.visualCol), y: cursor.rowOrigin,
+                              width: cell.width * multiplier * CGFloat(cursor.columnWidth), height: cell.height),
+                viewBounds: request.viewState.viewBounds, cellDimension: cell)
+        }
+#endif
         let blinkRows = Self.blinkRows(in: session.snapshot)
         mailbox.publishBlinkRows(blinkRows)
         update?.blinkRows = blinkRows
@@ -807,7 +821,7 @@ final class TerminalRenderOwner: Sendable {
             }
             let selectedRows: [Int]
             if let context = snapshot.renderContext {
-                selectedRows = (snapshot.firstRow..<(snapshot.firstRow + snapshot.rowCount))
+                selectedRows = (snapshot.firstRow..<(snapshot.firstRow + snapshot.rows.count))
                     .filter { context.selection.columns(forRow: $0) != nil }
             } else {
                 selectedRows = []

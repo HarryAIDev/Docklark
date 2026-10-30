@@ -53,6 +53,7 @@ final class DocklarkTerminalView: TerminalView {
 
     override init(frame: NSRect) {
         super.init(frame: frame, options: TerminalOptions(scrollback: TerminalHistorySettings.shared.lines, reflowCursorLine: false))
+        verticalViewportAlignment = .bottomWhenFollowingOutput
         shiftAlwaysSelectsText = true
         colorSettings.register(self)
         TerminalTypographySettings.shared.register(self)

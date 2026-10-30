@@ -128,6 +128,7 @@ struct CaretRenderData {
 struct SnapshotCursor {
     var absoluteRow: Int
     var screenRow: Int
+    var rowOrigin: CGFloat
     var logicalCol: Int
     var visualCol: Int
     var columnWidth: Int
@@ -301,6 +302,10 @@ final class TerminalSnapshot {
     var y = 0
     var cols = 0
     var rowCount = 0
+    var viewportGeometry = TerminalViewportGeometry(viewHeight: 0, cellHeight: 1, rows: 0)
+    // Cursor placement can refresh the snapshot before a render tick. Retain
+    // geometry invalidation until frame preparation has scheduled the repaint.
+    var geometryChanged = false
     var linesCount = 0
     var linesTop = 0
     var totalLinesTrimmed = 0
@@ -380,12 +385,17 @@ final class TerminalSnapshot {
             textBlinkVisible: viewState.textBlinkVisible)
         let styleChanged = previousStyle?.hasSameValue(as: newStyle) != true ||
             previousAnsiColors != terminal.ansiColors
+        let nextGeometry = TerminalViewportGeometry(
+            terminal: terminal, viewHeight: viewState.viewBounds.height,
+            cellHeight: viewState.cellDimension.height, alignment: viewState.verticalViewportAlignment)
         appearanceChanged = styleChanged
+        geometryChanged = geometryChanged || nextGeometry != viewportGeometry
+        viewportGeometry = nextGeometry
         let bidiFont = ObjectIdentifier(viewState.fonts.normal)
         let bidiInputsChanged = previousBidiHostPolicy != viewState.bidiHostPolicy ||
             previousBidiFont != bidiFont
 
-        firstRow = buffer.yDisp
+        firstRow = buffer.yDisp - viewportGeometry.historyRowsToDraw
         yDisp = buffer.yDisp
         yBase = buffer.yBase
         x = buffer.x
@@ -403,7 +413,7 @@ final class TerminalSnapshot {
         style = newStyle
         ansiColors = terminal.ansiColors
 
-        let visibleCount = max(0, min(buffer.rows, buffer.lines.count - firstRow))
+        let visibleCount = max(0, min(buffer.yDisp + buffer.rows, buffer.lines.count) - firstRow)
         while rows.count > visibleCount {
             rowPool.append(rows.removeLast())
         }
@@ -533,6 +543,7 @@ final class TerminalSnapshot {
             cursor = SnapshotCursor(
                 absoluteRow: absoluteCursorRow,
                 screenRow: absoluteCursorRow - buffer.yDisp,
+                rowOrigin: viewportGeometry.rowOrigin(screenRow: absoluteCursorRow - buffer.yDisp),
                 logicalCol: cursorCol,
                 visualCol: visualCol,
                 columnWidth: max(1, Int(cell.width)),

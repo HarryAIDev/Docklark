@@ -527,6 +527,7 @@ struct FrameViewState: Sendable {
     let cellDimension: TerminalView.CellDimension
     let viewBounds: CGRect
     let viewFrameHeight: CGFloat
+    let verticalViewportAlignment: TerminalViewportAlignment
     let renderingScale: CGFloat
     let cellPixelWidth: Int
     let cellPixelHeight: Int
@@ -561,10 +562,12 @@ struct FrameViewState: Sendable {
         viewBounds = view.bounds
         viewFrameHeight = view.frame.height
 #if os(macOS)
+        verticalViewportAlignment = view.verticalViewportAlignment
         renderingScale = view.metalRenderingScaleFactor()
         fontSmoothing = view.fontSmoothing
         cursorHasFocus = !view.caretViewTracksFocus || view.hasFocus
 #else
+        verticalViewportAlignment = .top
         renderingScale = view.backingScaleFactor()
         fontSmoothing = true
         cursorHasFocus = !view.caretViewTracksFocus || view.isFirstResponder
@@ -597,6 +600,14 @@ struct FrameTerminalSize: Sendable, Equatable {
     }
 }
 
+#if os(macOS)
+struct FrameInputCursor: Sendable {
+    let frame: CGRect
+    let viewBounds: CGRect
+    let cellDimension: TerminalView.CellDimension
+}
+#endif
+
 /// The complete render-to-main message for one frame.
 ///
 /// It contains only checked-Sendable values. Cursor render data stays with
@@ -609,6 +620,7 @@ struct MainFrameEffects: Sendable {
     var resizedTo: FrameTerminalSize? = nil
 #if os(macOS)
     var scroller: TerminalView.ScrollerState? = nil
+    var inputCursor: FrameInputCursor? = nil
 #endif
 }
 
@@ -627,6 +639,7 @@ struct SnapshotRenderContext {
     let fonts: FrameFontSet
     let cellDimension: TerminalView.CellDimension
     let viewBounds: CGRect
+    let viewportGeometry: TerminalViewportGeometry
     let renderingScale: CGFloat
     let imageScale: CGFloat
     let metalBufferingMode: MetalBufferingMode
@@ -660,7 +673,7 @@ struct SnapshotRenderContext {
     init (viewState: FrameViewState, snapshot: TerminalSnapshot) {
         self.init(viewState: viewState, style: snapshot.style,
                   nativeColors: snapshot.nativeColors(for: viewState.appearance),
-                  cols: snapshot.cols)
+                  cols: snapshot.cols, viewportGeometry: snapshot.viewportGeometry)
     }
 
     init (viewState: FrameViewState, style: SnapshotStyle, ansiColors: [Color],
@@ -681,10 +694,13 @@ struct SnapshotRenderContext {
     }
 
     private init (viewState: FrameViewState, style: SnapshotStyle,
-                  nativeColors: SnapshotNativeColors, cols: Int) {
+                  nativeColors: SnapshotNativeColors, cols: Int,
+                  viewportGeometry: TerminalViewportGeometry? = nil) {
         fonts = viewState.fonts
         cellDimension = viewState.cellDimension
         viewBounds = viewState.viewBounds
+        self.viewportGeometry = viewportGeometry ?? TerminalViewportGeometry(
+            viewHeight: viewState.viewBounds.height, cellHeight: viewState.cellDimension.height, rows: 0)
         renderingScale = viewState.renderingScale
         fontSmoothing = viewState.fontSmoothing
         cursorHasFocus = viewState.cursorHasFocus
@@ -3121,9 +3137,10 @@ extension TerminalView {
         #else
         // On Mac, we are drawing the terminal buffer
         let cellHeight = cellDimension.height
-        let boundsMaxY = bounds.maxY
-        let firstRow = snapshot.yDisp+Int ((boundsMaxY-dirtyRect.maxY)/cellHeight)
-        let lastRow = snapshot.yDisp+Int((boundsMaxY-dirtyRect.minY)/cellHeight)
+        let geometry = renderContext.viewportGeometry
+        let firstRow = max(snapshot.firstRow, snapshot.yDisp + geometry.screenRow(atY: dirtyRect.maxY))
+        let lastRow = min(snapshot.firstRow + snapshot.rows.count - 1,
+                          snapshot.yDisp + geometry.screenRow(atY: dirtyRect.minY))
         #endif
 
         let kittyRenderSnapshot = snapshot.kitty.renderSnapshot
@@ -3232,6 +3249,7 @@ extension TerminalView {
         context.clear(dirtyRect)
         #endif
 
+        guard firstRow <= lastRow else { return }
         for row in firstRow...lastRow {
             if row < 0 {
                 continue
@@ -3241,7 +3259,11 @@ extension TerminalView {
             }
             let renderMode = snapshotRow.line.renderMode
             let lineOffset = calcLineOffset(forRow: row)
+            #if os(macOS)
+            let lineOrigin = CGPoint(x: 0, y: geometry.rowOrigin(screenRow: row - snapshot.yDisp))
+            #else
             let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset)
+            #endif
 
             switch renderMode {
             case .single:
@@ -3654,14 +3676,7 @@ extension TerminalView {
             }
         }
         
-#if os(macOS)
-        // Fills gaps at the end with the default terminal background
-        let box = CGRect (x: 0, y: 0, width: bounds.width, height: bounds.height.truncatingRemainder(dividingBy: cellHeight))
-        if dirtyRect.intersects(box) {
-            renderContext.effectiveBackgroundColor.setFill()
-            context.fill ([box])
-        }
-#elseif false
+#if false
         // Currently the caller on iOS is clearing the entire dirty region due to the ordering of
         // font change sizes, but once we fix that, we should remove the clearing of the dirty
         // region in the calling code, and enable this code instead.
@@ -3846,6 +3861,16 @@ extension TerminalView {
         if let scroller = effects.scroller {
             applyScrollerState(scroller)
         }
+#if canImport(MetalKit)
+        if renderOwner.hasMetalRenderer, let cursor = effects.inputCursor,
+           cursor.viewBounds == bounds, cursor.cellDimension == cellDimension,
+           caretView.frame != cursor.frame {
+            // The GPU draws the caret, but AppKit still needs its point frame
+            // for marked text and the IME candidate window.
+            caretView.frame = cursor.frame
+            updateMarkedTextPositionIfNeeded()
+        }
+#endif
 #endif
         updateTextBlinkLifecycle(blinkRows: effects.blinkRows)
 
@@ -3953,8 +3978,7 @@ extension TerminalView {
         let offset = cellDimension.height * CGFloat(cursor.absoluteRow)
         let lineOrigin = CGPoint(x: 0, y: offset)
         #else
-        let offset = cellDimension.height * CGFloat(cursor.screenRow + 1)
-        let lineOrigin = CGPoint(x: 0, y: frame.height - offset)
+        let lineOrigin = CGPoint(x: 0, y: cursor.rowOrigin)
         #endif
         caretView.frame.origin = CGPoint(
             x: lineOrigin.x + cellDimension.width * doublePosition * CGFloat(cursor.visualCol),
@@ -3962,6 +3986,9 @@ extension TerminalView {
         caretView.frame.size.width = cellDimension.width * doublePosition *
             CGFloat(cursor.columnWidth)
         caretView.setText(cursor.renderData)
+#if os(macOS)
+        updateMarkedTextPositionIfNeeded()
+#endif
     }
     
     /// Queues a frame without waiting for the next display-link callback.

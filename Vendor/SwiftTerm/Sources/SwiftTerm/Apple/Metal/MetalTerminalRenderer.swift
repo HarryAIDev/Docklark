@@ -458,6 +458,7 @@ struct CacheSignature: Hashable {
     let cellHeight: Double
     let viewWidth: Double
     let viewHeight: Double
+    let gridTop: Double
     let yDisp: Int
     let rows: Int
     let cols: Int
@@ -1476,6 +1477,7 @@ final class MetalTerminalRenderer {
                                        cellHeight: Double(cellHeight),
                                        viewWidth: Double(context.viewBounds.width),
                                        viewHeight: Double(context.viewBounds.height),
+                                       gridTop: Double(context.viewportGeometry.gridTop),
                                        yDisp: visibleDisp,
                                        rows: snapshot.rowCount,
                                        cols: snapshot.cols,
@@ -1646,7 +1648,7 @@ final class MetalTerminalRenderer {
         }
         let firstRow = snapshot.firstRow
         let lastRow = min(snapshot.linesCount - 1,
-                          firstRow + min(snapshot.rowCount, snapshot.rows.count) - 1)
+                          firstRow + snapshot.rows.count - 1)
         guard firstRow <= lastRow else { return nil }
         return (firstRow, lastRow, snapshot.yDisp)
     }
@@ -1674,8 +1676,7 @@ final class MetalTerminalRenderer {
 
         let line = row.line
         let renderMode = line.renderMode
-        let lineOffset = cellHeight * CGFloat(absoluteRow - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: context.viewBounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: context.viewportGeometry.rowOrigin(screenRow: absoluteRow - yDisp))
         let rowBase = lineOrigin.y + cellHeight
         let attrInterval = Profiling.begin(.rowAttributedString)
         let lineInfo = textBuilder.buildAttributedString(row: row,
@@ -3360,8 +3361,7 @@ final class MetalTerminalRenderer {
         if hasFocus && isBlinkStyle(cursorStyle) && !blinkOn {
             return ([], [], [])
         }
-        let lineOffset = cellHeight * CGFloat(cursorRow - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: context.viewBounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: context.viewportGeometry.rowOrigin(screenRow: cursorRow - yDisp))
         let lineOriginPx = CGPoint(x: lineOrigin.x * scale, y: lineOrigin.y * scale)
         let cellWidthPx = cellWidth * scale
         let cellHeightPx = cellHeight * scale
