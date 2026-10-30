@@ -41,4 +41,20 @@ DOCKLARK_UI_LANGUAGE=zh-Hans XSHELL_UI_EVIDENCE="$PWD/build/verification-termina
 
 实际 SSH／JumpServer、实体鼠标及中文输入法候选窗仍需安装新版本后验收：满屏输出下缓慢拉伸窗口和上下分屏，检查最后一行持续贴底、顶部历史逐步露出、拖选和搜索位置正确；再上翻历史、进入 vim/top 并退出，确认阅读位置与程序布局正常。
 
-本轮不打包 DMG、不替换已安装应用；自动化、本机回环与离线截图不等同于用户远端环境验收。
+终端实现轮次未打包 DMG、未替换已安装应用；自动化、本机回环与离线截图不等同于用户远端环境验收。后续打包门禁问题见下节。
+
+## 后台监控测试导致打包停止（同日后续）
+
+用户运行打包脚本后，`SessionMonitoringServiceTests.testRealLoopbackSSHCollectsWhileWindowIsHidden` 再次在等待 3 个有效样本时超时。脚本正确停在 XCTest 门禁，尚未执行 Release 编译和 DMG 组装。
+
+保留原 8 秒总等待并增加诊断后，独立复现得到：第 1 个样本在 2.10 秒到达，第 2 个在 5.08 秒到达；8 秒截止时已有 2 个有效样本，`collecting=true`、`collectionError=nil`。macOS 使用 `top -l 2 -s 1` 等系统命令采样；1 秒设置是调度周期，正在执行的请求会跳过后续 tick，因此不能要求 3 次串行采集都在 8 秒内结束。
+
+修复仅调整该测试的等待逻辑：以单次请求 8 秒上限、一个调度周期和 1 秒回调余量组成每个新样本的等待预算，使用单调时钟；只有有效样本增加才重置预算。采样报错、历史意外减少或持续没有进展都会失败。仍验证至少 3 个真实样本、隐藏窗口持续采集、CPU／网络结果、传输期间继续采样及关闭后释放后台活动。运行时采集、超时和打包门禁保持原样。
+
+4 项监控服务测试通过，故障用例又连续复测 2 次通过；三次观察到第 3 个样本分别在 8.03、5.95、6.93 秒到达。诊断与复测日志位于 `build/monitor-packaging-{repro,timing,fixed,repeat-2,repeat-3}.log`。
+
+完整打包验证使用本机完整 Git 历史的隔离副本 `.build/monitor-package-validation-rdd04_b8`，在该副本提交相同测试修复；主仓库保留未提交修改。验证提交为 `fd41d7e3c94f42a7d62662a7bd50280e48c79dfd`，版本为 `0.2.101_2026.10.30`、build 111。打包记录：`build/monitor-packaging-validation.log`。
+
+该副本执行原始 `bash scripts/build-and-run.sh --build-only` 全流程成功：XCTest 共 1118 项，1108 项通过、10 项按既有条件跳过、零失败；AppKit 的故障监控用例再次通过。Release 编译、本地签名、DMG 完整性、安装器布局和 SHA-256 校验均通过，未跳过测试门禁。重新只读挂载最终镜像后核对了版本、build、Bundle ID、提交标记和签名。
+
+验证包与校验文件保存在 `dist/verification-fd41d7e3/`。该包对应隔离验证提交；主仓库中的测试修复提交后，可继续使用原打包命令生成对应主仓库提交的正式产物。本次未替换 `/Applications/Docklark.app`。

@@ -59,6 +59,35 @@ final class SessionMonitoringServiceTests: XCTestCase {
         DOCKLARK_EXT_END
         """.utf8)
     }
+
+    private func waitForSamples(_ requiredCount: Int, service: SessionMonitoringService,
+                                fixture: TerminalFixture, interval: Int) async throws -> ResourceMonitorPresentation {
+        let clock = ContinuousClock(), started = clock.now
+        // A probe has its own 8 s process deadline. The 1 s preference is a
+        // scheduling cadence, not its duration: Darwin's top takes two samples,
+        // and refreshNow deliberately skips ticks while a request is in flight.
+        // Bound each new sample by that deadline plus a tick and callback margin.
+        let sampleBudget = Duration.seconds(8 + Double(interval) + 1)
+        var deadline = clock.now + sampleBudget
+        var lastCount = service.presentation(for: fixture.session).history.points.filter { $0.memory != nil }.count
+        while true {
+            let value = service.presentation(for: fixture.session)
+            let count = value.history.points.filter { $0.memory != nil }.count
+            if let error = value.collectionError {
+                throw ConfigurationError("Background monitor failed after \(count)/\(requiredCount) samples: \(error)")
+            }
+            guard count >= lastCount else { throw ConfigurationError("Background monitor unexpectedly lost sample history") }
+            if count > lastCount {
+                print("Background monitor: samples=\(count), elapsed=\(started.duration(to: clock.now))")
+                lastCount = count; deadline = clock.now + sampleBudget
+            }
+            if count >= requiredCount { return value }
+            guard clock.now < deadline else {
+                throw ConfigurationError("Background monitor made no progress: samples=\(count)/\(requiredCount), collecting=\(service.monitor(for: fixture.session).isCollecting), state=\(fixture.session.state)")
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
     func testBackgroundAuthenticationHiddenWindowAndTransferKeepSameSampler() async throws {
         let f = try fixture(), (service, _, requests) = try service()
         service.register(f.session)
@@ -172,8 +201,7 @@ final class SessionMonitoringServiceTests: XCTestCase {
         service.register(f.session)
         try await connect(f, forceCommand: false)
         XCTAssertFalse(f.window.isVisible)
-        try await f.wait { service.presentation(for: f.session).history.points.filter { $0.memory != nil }.count >= 3 }
-        let value = service.presentation(for: f.session)
+        let value = try await waitForSamples(3, service: service, fixture: f, interval: preferences.interval)
         XCTAssertEqual(value.sample?.platform, .macOS)
         XCTAssertNotNil(value.cpuPercent)
         XCTAssertFalse(value.isStale)
@@ -183,7 +211,7 @@ final class SessionMonitoringServiceTests: XCTestCase {
         let header = ZCodec.header(ZHeader(.rqinit)).map { String(format: "\\%03o", $0) }.joined()
         f.type("stty raw -echo; printf '\(header)'; sleep 10\r")
         try await f.wait { f.session.isTransferring }
-        try await f.wait { service.presentation(for: f.session).history.points.filter { $0.memory != nil }.count > count }
+        _ = try await waitForSamples(count + 1, service: service, fixture: f, interval: preferences.interval)
         XCTAssertTrue(f.session.isTransferring)
         XCTAssertFalse(service.presentation(for: f.session).isStale)
         f.session.close(); XCTAssertFalse(service.hasBackgroundActivity)
