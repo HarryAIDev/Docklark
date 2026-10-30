@@ -269,10 +269,11 @@
 "docklark_terminal_view.disconnect" = "Disconnect";
 "docklark_terminal_view.paste" = "Paste";
 "docklark_terminal_view.paste_multiple_lines_into" = "Paste Multiple Lines into “%1$@”?";
+"docklark_terminal_view.paste_preview" = "Paste preview (scroll to view all text)";
 "docklark_terminal_view.retry_local_shell" = "Retry Local Shell";
 "docklark_terminal_view.terminal" = "Terminal";
 "docklark_terminal_view.text_not_pasted" = "Text Not Pasted";
-"docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands" = "This text contains newlines and may execute multiple commands. It will be pasted into this terminal only, without appending Enter.\n\n%1$@";
+"docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands" = "This text contains newlines and may execute multiple commands. It will be pasted into this terminal only, without appending Enter.";
 "docklark_terminal_view.upload_files_to_current_directory" = "Upload Files to Current Directory…";
 "folder.default" = "Default";
 "language.menu" = "Language";

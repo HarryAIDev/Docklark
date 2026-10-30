@@ -163,8 +163,7 @@ final class DocklarkTerminalView: TerminalView {
         let ticket = inputTargetToken()
         do {
             if try TerminalPastePolicy.needsConfirmation(text) {
-                let permitted = approveMultilinePaste?(text) ?? confirm(L10n.text("docklark_terminal_view.paste_multiple_lines_into", "\(sessionLabel())"),
-                    L10n.text("docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands", "\(text.prefix(600))"), accept: L10n.text("docklark_terminal_view.paste"))
+                let permitted = approveMultilinePaste?(text) ?? TerminalPasteConfirmation.confirm(text, sessionLabel: sessionLabel())
                 guard permitted else { return }
             }
             guard canPaste(), inputTargetToken() == ticket else { return }

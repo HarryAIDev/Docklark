@@ -79,15 +79,16 @@ final class InteractionTests: XCTestCase {
         let restore = preserveClipboard(); defer { restore() }
         let term = terminal(); var pasted: [String] = []
         term.canPaste = { true }; term.onPasteText = { pasted.append($0) }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString("pwd\nwhoami", forType: .string)
+        let text = String(repeating: "echo '中文🙂'\n", count: 100) + "whoami"
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
         term.approveMultilinePaste = { _ in false }; term.paste(term); XCTAssertTrue(pasted.isEmpty)
         term.approveMultilinePaste = { _ in term.canPaste = { false }; return true }
         term.paste(term); XCTAssertTrue(pasted.isEmpty)
-        term.canPaste = { true }; term.approveMultilinePaste = { _ in true }; term.paste(term)
-        XCTAssertEqual(pasted, ["pwd\nwhoami"])
+        term.canPaste = { true }; term.approveMultilinePaste = { XCTAssertEqual($0, text); return true }; term.paste(term)
+        XCTAssertEqual(pasted, [text])
         var ticket = UUID(); term.inputTargetToken = { ticket }
         term.approveMultilinePaste = { _ in ticket = UUID(); return true }
-        term.paste(term); XCTAssertEqual(pasted, ["pwd\nwhoami"]) // Same tab, different connection.
+        term.paste(term); XCTAssertEqual(pasted, [text]) // Same tab, different connection.
     }
     func testContextMenuIsBoundToItsOwnTerminalAndTransferGuards() {
         let first = terminal(), second = terminal(); var calls: [String] = []

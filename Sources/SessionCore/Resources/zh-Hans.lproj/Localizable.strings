@@ -269,10 +269,11 @@
 "docklark_terminal_view.disconnect" = "断开连接";
 "docklark_terminal_view.paste" = "确认粘贴";
 "docklark_terminal_view.paste_multiple_lines_into" = "粘贴多行文本到“%1$@”？";
+"docklark_terminal_view.paste_preview" = "粘贴内容预览（可滚动查看完整文本）";
 "docklark_terminal_view.retry_local_shell" = "重试本地终端";
 "docklark_terminal_view.terminal" = "终端";
 "docklark_terminal_view.text_not_pasted" = "未粘贴";
-"docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands" = "文本含换行，可能执行多条命令。只粘贴到本终端，不追加回车。\n\n%1$@";
+"docklark_terminal_view.this_text_contains_newlines_and_may_execute_multiple_commands" = "文本含换行，可能执行多条命令。只粘贴到本终端，不追加回车。";
 "docklark_terminal_view.upload_files_to_current_directory" = "上传文件到当前目录…";
 "folder.default" = "默认";
 "language.menu" = "语言";
