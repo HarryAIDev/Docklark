@@ -52,7 +52,14 @@ final class TerminalFixture {
     func local() async throws {
         session.startLocalShell(); try await wait { output.contains("DOCKLARK_READY>") }
     }
-    func startServer(forceCommand: Bool = true, sftp: Bool = false) throws -> Int {
+    func waitForInteractiveShell() async throws {
+        let prefix = "DOCKLARK_SHELL_", suffix = UUID().uuidString + "> "
+        // Split the literal so terminal echo cannot satisfy the readiness check.
+        // SSH's LocalCommand callback may arrive before the remote shell starts.
+        type("PROMPT=\(SessionBridge.shellQuote(prefix))\(SessionBridge.shellQuote(suffix)); RPROMPT=''\r")
+        try await wait { output.contains(prefix + suffix) }
+    }
+    func startServer(forceCommand: Bool = true, sftp: Bool = false, shellStartupDelay: TimeInterval = 0) throws -> Int {
         for name in ["host", "identity"] {
             let keygen = Process(); keygen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
             keygen.arguments = ["-q", "-t", "ed25519", "-N", "", "-f", directory.appendingPathComponent(name).path]
@@ -74,6 +81,7 @@ final class TerminalFixture {
         // Release the reservation before sshd binds. These files and keys are
         // disposable and never touch the user's ssh config or known_hosts.
         Darwin.close(fd)
+        let remoteShell = shellStartupDelay > 0 ? "/bin/sleep \(shellStartupDelay); exec /bin/zsh -f" : "/bin/zsh -f"
         let config = """
         Port \(port)
         ListenAddress 127.0.0.1
@@ -86,7 +94,7 @@ final class TerminalFixture {
         KbdInteractiveAuthentication no
         LogLevel ERROR
         \(sftp ? "Subsystem sftp internal-sftp" : "")
-        \(forceCommand ? "ForceCommand /bin/zsh -f" : "")
+        \(forceCommand ? "ForceCommand \(remoteShell)" : "")
         """
         let path = directory.appendingPathComponent("sshd_config")
         try config.write(to: path, atomically: true, encoding: .utf8)
@@ -152,9 +160,11 @@ final class TerminalLifecycleTests: XCTestCase {
         for remote in [false, true] {
             let f = try fixture(); try await f.local()
             if remote {
-                let port = try f.startServer(); try await Task.sleep(for: .milliseconds(200))
+                // Exercise the gap between SSH authentication and an interactive shell.
+                let port = try f.startServer(shellStartupDelay: 0.5); try await Task.sleep(for: .milliseconds(200))
                 f.type(f.connectCommand(port: port)); try await f.wait { f.session.state == .connected }
             }
+            try await f.waitForInteractiveShell()
             for (name, flags) in [("control", NSEvent.ModifierFlags.control), ("command", .command)] {
                 let canceled = f.directory.appendingPathComponent("cancelled-\(name)")
                 let result = f.directory.appendingPathComponent("result-\(name)")
