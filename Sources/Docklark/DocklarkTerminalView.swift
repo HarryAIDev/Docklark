@@ -70,6 +70,7 @@ final class DocklarkTerminalView: TerminalView {
         applyTerminalAppearance()
     }
     func applyTerminalAppearance() {
+        setPrefersLightAlternateScreen(colorSettings.prefersLightFullScreenColors)
         let palette = colorSettings.resolved(id: temporaryPaletteID ?? paletteIDOverride, legacy: colorSchemeOverride,
             darkInterface: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         let previous = appliedPalette; appliedPalette = palette

@@ -702,10 +702,22 @@ open class Terminal {
     /// Whether the running application subscribed to unsolicited color-scheme updates with `CSI ? 2031 h`.
     public private(set) var colorSchemeUpdatesEnabled: Bool = false
 
-    /// The light/dark preference represented by the current terminal palette, as reported to applications that
-    /// query it (`CSI ? 996 n`). Defaults to `.dark`; hosts should call `updateColorScheme(_:)` once the initial
-    /// palette is installed so a light terminal never reports the wrong preference.
+    /// The light/dark preference of the installed palette.
     public private(set) var colorScheme: TerminalColorScheme = .dark
+
+    /// A host preference for applications that choose syntax colors by querying the terminal.
+    /// It changes replies in the alternate screen only, never the palette used for drawing.
+    var prefersLightAlternateScreen = false {
+        didSet {
+            if oldValue != prefersLightAlternateScreen && isCurrentBufferAlternate {
+                notifyColorScheme()
+            }
+        }
+    }
+
+    private var reportsLightAlternateScreen: Bool {
+        prefersLightAlternateScreen && isCurrentBufferAlternate
+    }
     
     private var charset: [UInt8:String]? = nil
     private var gCharsets: [[UInt8:String]?] = [CharSets.defaultCharset, nil, nil, nil]
@@ -1268,7 +1280,7 @@ open class Terminal {
         normalBuffer.setupTabStops(tabStopWidth: tabStopWidth)
     }
     
-    private func activateNormalBuffer(clearAlt: Bool) {
+    private func activateNormalBuffer(clearAlt: Bool, notifyColorChange: Bool = true) {
         if buffer === normalBuffer {
             return
         }
@@ -1293,6 +1305,7 @@ open class Terminal {
         _buffer = normalBuffer
         kittyGraphicsState.activeIsAlternate = false
         kittyGraphicsDidActivateScreen()
+        if notifyColorChange && prefersLightAlternateScreen { notifyColorScheme() }
     }
     
     private func activateAltBuffer(fillAttr: Attribute?) {
@@ -1311,6 +1324,7 @@ open class Terminal {
         kittyGraphicsState.activeIsAlternate = true
         clearKittyImages(in: altBuffer, isAlternateBuffer: true)
         kittyGraphicsDidActivateScreen()
+        if prefersLightAlternateScreen { notifyColorScheme() }
     }
 
     private func resizeNormalBufferToCurrentGridIfNeeded() {
@@ -1350,7 +1364,7 @@ open class Terminal {
         if isReset {
             clearProgramStatus()
             resetNormalBuffer()
-            activateNormalBuffer(clearAlt: false)
+            activateNormalBuffer(clearAlt: false, notifyColorChange: false)
             resetSemanticPromptState(clearingScreenMarks: true)
         } else {
             normalBuffer.resize(newCols: cols, newRows: rows)
@@ -3904,11 +3918,13 @@ open class Terminal {
     }
     
     func reportColor (oscCode: Int, color: Color) {
-        sendResponse(cc.OSC, "\(oscCode);\(color.formatAsXcolor ())", cc.ST)
+        let reported = oscCode == 11 && reportsLightAlternateScreen
+            ? Color(red: .max, green: .max, blue: .max) : color
+        sendResponse(cc.OSC, "\(oscCode);\(reported.formatAsXcolor ())", cc.ST)
     }
 
     private func reportColorScheme () {
-        let value = colorScheme == .dark ? 1 : 2
+        let value = reportsLightAlternateScreen || colorScheme == .light ? 2 : 1
         sendResponse(cc.CSI, "?997;\(value)n")
     }
 
@@ -5789,7 +5805,7 @@ open class Terminal {
     public func resetConnectionState() {
         parser.reset(self)
         sendFocus = false
-        activateNormalBuffer(clearAlt: true)
+        activateNormalBuffer(clearAlt: true, notifyColorChange: false)
         options.cols = cols; options.rows = rows
         setup(isReset: false)
         keyboardModeNormal = KeyboardModeState()

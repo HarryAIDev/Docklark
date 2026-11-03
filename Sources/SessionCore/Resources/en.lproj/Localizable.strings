@@ -674,6 +674,8 @@
 "ssh_session.upload_to" = "Upload to “%1$@”?";
 "ssh_session.waiting_for_ssh_authentication" = "Waiting for SSH authentication";
 "terminal_color_settings.manage_color_schemes" = "Manage Color Schemes…";
+"terminal_color_settings.light_full_screen" = "Prefer light highlighting in Vim and other full-screen apps";
+"terminal_color_settings.light_full_screen_help" = "Applies to all sessions. Full-screen apps that query the background receive a light color. The terminal keeps the current theme’s background.";
 "terminal_key_routing.keypad_mode" = "Keypad Mode";
 "terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values" = "Color schemes must contain 16 ANSI colors with values from #000000 to #FFFFFF.";
 "terminal_palette.invalid_color_scheme_name_or_id" = "Invalid color scheme name or ID.";

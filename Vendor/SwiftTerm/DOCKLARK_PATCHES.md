@@ -19,6 +19,8 @@
 
 打包脚本收集本目录 LICENSE；版本脚本将整个 Vendor 目录作为构建输入检查，拒绝未提交的依赖修改。
 
+Docklark 的可选浅色高亮偏好由 `TerminalView.setPrefersLightAlternateScreen(_:)` 传入。仅在备用屏幕中改写 OSC 11 的查询回复（含 OSC 10 的连续查询）和 CSI 996 / 2031 的明暗报告。普通屏幕、实际调色板和远端设色操作仍使用原来的处理。协议和实际 Vim 回归位于宿主 `FullScreenColorTests`。
+
 2026-10-14 的实现边界及验证记录见 `docs/terminal-interrupt-and-live-search.md`。独立缓冲区模型测试不是 macOS 原生渲染验收。
 
 ## 2026-10-15：普通缓冲区尺寸重排

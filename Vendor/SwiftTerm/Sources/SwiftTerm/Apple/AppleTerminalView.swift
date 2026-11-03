@@ -1733,6 +1733,11 @@ extension TerminalView {
         renderOwner.notifyColorScheme()
     }
 
+    /// Report a light background to alternate-screen applications without changing displayed colors.
+    public func setPrefersLightAlternateScreen(_ preferred: Bool) {
+        withTerminal { $0.prefersLightAlternateScreen = preferred }
+    }
+
     /// Returns the closest primary semantic-prompt row above the viewport.
     public nonisolated func previousSemanticPromptRow() -> Int? {
         renderOwner.semanticPromptRow(searchingUpward: true)

@@ -13,6 +13,14 @@ final class TerminalColorSettings: NSObject {
     private let menus = NSHashTable<NSMenu>.weakObjects()
     private let terminals = NSHashTable<DocklarkTerminalView>.weakObjects()
     private var manager: TerminalPaletteManagerController?
+    var prefersLightFullScreenColors: Bool {
+        get { defaults.bool(forKey: "Docklark.PreferLightFullScreenColors") }
+        set {
+            guard newValue != prefersLightFullScreenColors else { return }
+            defaults.set(newValue, forKey: "Docklark.PreferLightFullScreenColors")
+            broadcast()
+        }
+    }
     var palettes: [TerminalPalette] { TerminalPalette.builtIns + customPalettes }
     var choices: [(id: String, title: String)] {
         palettes.map { ($0.id, $0.displayName) } + [(TerminalPalette.systemID, L10n.text("common.match_appearance"))]
@@ -85,10 +93,17 @@ final class TerminalColorSettings: NSObject {
             item.state = selectedID == choice.id ? .on : .off; menu.addItem(item)
         }
         menu.addItem(.separator())
+        let fullScreen = NSMenuItem(title: L10n.text("terminal_color_settings.light_full_screen"),
+            action: #selector(toggleFullScreenColors), keyEquivalent: "")
+        fullScreen.target = self
+        fullScreen.state = prefersLightFullScreenColors ? .on : .off
+        fullScreen.toolTip = L10n.text("terminal_color_settings.light_full_screen_help")
+        menu.addItem(fullScreen)
         let manage = NSMenuItem(title: L10n.text("terminal_color_settings.manage_color_schemes"), action: #selector(showManager), keyEquivalent: "")
         manage.target = self; manage.isEnabled = store != nil; menu.addItem(manage)
     }
     @objc private func selectScheme(_ item: NSMenuItem) { if let id = item.representedObject as? String { apply(id: id) } }
+    @objc private func toggleFullScreenColors() { prefersLightFullScreenColors.toggle() }
     @objc func showManager() {
         guard store != nil else { return }
         if manager == nil { manager = TerminalPaletteManagerController(settings: self) }

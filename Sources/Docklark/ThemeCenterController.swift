@@ -65,6 +65,8 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
     private var fontButton: NSButton?
     private let followInterface = ToolHoverButton(
         checkboxWithTitle: toolText("终端跟随界面", "Match interface"), target: nil, action: nil)
+    private let fullScreenColors = ToolHoverButton(
+        checkboxWithTitle: L10n.text("terminal_color_settings.light_full_screen"), target: nil, action: nil)
     private let cards = ToolDocumentStack()
     private let preview = PalettePreviewTerminal(frame: NSRect(x: 0, y: 0, width: 650, height: 130))
     private var selected: TerminalPalette
@@ -116,6 +118,9 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         fontScope.action = #selector(updateFontControls)
         followInterface.target = self
         followInterface.action = #selector(followAppearance)
+        fullScreenColors.target = self
+        fullScreenColors.action = #selector(changeFullScreenColors)
+        fullScreenColors.toolTip = L10n.text("terminal_color_settings.light_full_screen_help")
         let typography = ToolActionButton(toolText("字体…", "Font…")) { [weak self] in self?.chooseFont() }
         fontButton = typography
         let background = ToolActionButton(toolText("透明与模糊…", "Transparency and blur…")) {
@@ -148,7 +153,7 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         actions.spacing = 6
         let options = NSStackView(views: [followInterface, fontScope, typography, background, appearance])
         options.spacing = 6
-        let root = NSStackView(views: [header, preview, actions, options, scroll])
+        let root = NSStackView(views: [header, preview, actions, options, fullScreenColors, scroll])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 12
@@ -165,6 +170,7 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
     func controlTextDidChange(_ obj: Notification) { reload() }
     @objc func reload() {
         updateFontControls()
+        fullScreenColors.state = colors.prefersLightFullScreenColors ? .on : .off
         followInterface.state = selected.id == TerminalPalette.systemID ? .on : .off
         cards.arrangedSubviews.forEach {
             cards.removeArrangedSubview($0)
@@ -194,6 +200,9 @@ final class ThemeCenterController: NSViewController, NSSearchFieldDelegate {
         }
         if matches.isEmpty { cards.addArrangedSubview(label(toolText("没有匹配的主题", "No matching themes"))) }
         TerminalPaletteAppearance.apply(selected, to: preview)
+    }
+    @objc private func changeFullScreenColors() {
+        colors.prefersLightFullScreenColors = fullScreenColors.state == .on
     }
     @objc private func followAppearance() {
         if followInterface.state == .on {

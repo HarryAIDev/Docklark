@@ -117,6 +117,48 @@ final class TerminalAppearanceTests: XCTestCase {
         workspace.window?.appearance = NSAppearance(named: .aqua); try await settle(workspace.window)
         XCTAssertEqual(session.terminal.nativeBackgroundColor.rgbValue, 0xFFFFFF)
     }
+    func testFullScreenColorSettingPersistsAndUpdatesExistingTerminalsWithoutReinstallingPalette() async throws {
+        let preferences = defaults()
+        let colors = TerminalColorSettings(defaults: preferences)
+        let terminal = DocklarkTerminalView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+        terminal.colorSettings = colors
+        terminal.temporaryPaletteID = "builtin.soft-dark"
+        let background = terminal.nativeBackgroundColor.rgbValue
+        let center = ThemeCenterController(colors: colors, sessionProvider: { nil })
+        let window = NSWindow(contentViewController: center)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let title = L10n.text("terminal_color_settings.light_full_screen")
+        let button = try XCTUnwrap(descendants(center.view).compactMap { $0 as? NSButton }.first { $0.title == title })
+        XCTAssertEqual(button.state, .off)
+        terminal.feed(text: "\u{1b}]4;1;#123456\u{7}")
+        button.performClick(nil)
+        XCTAssertTrue(terminal.withTerminal { $0.prefersLightAlternateScreen })
+        XCTAssertTrue(TerminalColorSettings(defaults: preferences).prefersLightFullScreenColors)
+        XCTAssertEqual(terminal.nativeBackgroundColor.rgbValue, background)
+        XCTAssertEqual(terminal.withTerminal { $0.paletteColor(index: 1)?.red }, 0x1212)
+        if let directory = UITestEvidence.directory {
+            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+            window.title = L10n.text("common.terminal_color_scheme")
+            window.makeKeyAndOrderFront(nil)
+            try await settle(window)
+            let screenshot = Process()
+            screenshot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            screenshot.arguments = ["-x", "-o", "-l", String(window.windowNumber),
+                URL(fileURLWithPath: directory).appendingPathComponent("vim-light-highlights-setting.png").path]
+            try screenshot.run()
+            screenshot.waitUntilExit()
+            XCTAssertEqual(screenshot.terminationStatus, 0)
+        }
+        let menu = colors.makeMenu()
+        let index = menu.indexOfItem(withTitle: title)
+        guard index >= 0 else { return XCTFail("Missing full-screen color preference in the menu") }
+        XCTAssertEqual(try XCTUnwrap(menu.item(at: index)).state, .on)
+        menu.performActionForItem(at: index)
+        XCTAssertEqual(button.state, .off)
+        XCTAssertFalse(terminal.withTerminal { $0.prefersLightAlternateScreen })
+    }
+
     func testDraftCancelSaveAndDeletionGuards() throws {
         let fixture = try fixture(), settings = fixture.1
         let controller = TerminalPaletteManagerController(settings: settings)

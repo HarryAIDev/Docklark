@@ -674,6 +674,8 @@
 "ssh_session.upload_to" = "上传到“%1$@”？";
 "ssh_session.waiting_for_ssh_authentication" = "等待 SSH 认证完成";
 "terminal_color_settings.manage_color_schemes" = "管理配色方案…";
+"terminal_color_settings.light_full_screen" = "Vim 等全屏程序优先使用浅色高亮";
+"terminal_color_settings.light_full_screen_help" = "对所有会话生效。全屏程序查询背景色时会收到浅色回复，终端仍显示当前主题的背景。";
 "terminal_key_routing.keypad_mode" = "小键盘模式";
 "terminal_palette.color_schemes_must_contain_16_ansi_colors_with_values" = "配色方案必须包含 16 个 ANSI 颜色，颜色范围为 #000000～#FFFFFF。";
 "terminal_palette.invalid_color_scheme_name_or_id" = "配色方案名称或 ID 无效。";
