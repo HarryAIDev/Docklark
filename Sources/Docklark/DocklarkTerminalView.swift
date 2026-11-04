@@ -148,7 +148,7 @@ final class DocklarkTerminalView: TerminalView {
         if canStartLocal() { item(L10n.text("docklark_terminal_view.retry_local_shell"), #selector(startLocalAction), true) }
         menu.addItem(.separator())
         item(L10n.text("common.copy"), #selector(copy(_:)), !(getSelection() ?? "").isEmpty, key: "c")
-        item(L10n.text("common.paste"), #selector(paste(_:)), canPaste() && NSPasteboard.general.string(forType: .string) != nil, key: "v")
+        item(L10n.text("common.paste"), #selector(paste(_:)), canPasteFromClipboard, key: "v")
         item(L10n.text("common.select_all"), #selector(selectAllAction), true)
         item(L10n.text("docklark_terminal_view.clear_selection"), #selector(clearSelectionAction), selectionActive)
         menu.addItem(.separator())
@@ -236,8 +236,11 @@ final class DocklarkTerminalView: TerminalView {
         if keyboardEnhancementFlags.isEmpty { send([3]) }
         else { super.keyDown(with: event) }
     }
+    private var canPasteFromClipboard: Bool {
+        canPaste() && NSPasteboard.general.availableType(from: [.string]) != nil
+    }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(paste(_:)) { return canPaste() }
+        if item.action == #selector(paste(_:)) { return canPasteFromClipboard }
         return super.validateUserInterfaceItem(item)
     }
     @objc private func reconnectAction() { if canReconnect() { onReconnect?() } }

@@ -482,7 +482,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         else { focusSelected() }
     }
     func stopSession() { sessions.forEach { $0.close() } }
-    func windowDidBecomeKey(_ notification: Notification) { onFocused?(); CommandTargetHighlights.activate(commandController); markVisibleSessionsRead() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        onFocused?(); CommandTargetHighlights.activate(commandController); markVisibleSessionsRead(); commandToolbar?.refresh()
+    }
+    func windowDidResignKey(_ notification: Notification) { commandToolbar?.refresh() }
     func windowDidDeminiaturize(_ notification: Notification) { markVisibleSessionsRead() }
     func windowDidChangeOcclusionState(_ notification: Notification) { markVisibleSessionsRead() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {

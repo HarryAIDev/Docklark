@@ -6,14 +6,13 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
     private let menus: WorkspaceMenuController
     private let scope: WorkspaceMenuScope
     private var commands: [(WorkspaceToolbarButton, NSMenuItem)] = []
+    private var tools: [(NSButton, (SessionWindowController) -> Bool)] = []
     private var completeViews: [(NSView, Bool)] = []
     private var compact = false
     private var themePopover: NSPopover?
     private var refreshTimer: Timer?
     private weak var workspace: SessionWindowController?
-    private weak var inspectorButton: WorkspaceToolbarButton?
-    private weak var filesButton: WorkspaceToolbarButton?
-    private weak var connectionsButton: WorkspaceToolbarButton?
+    private var panelVisibility: [NSButton: KeyPath<WorkspaceToolPanels, Bool>] = [:]
     private weak var layoutButton: WorkspaceMenuButton?
     init(menus: WorkspaceMenuController, workspace: SessionWindowController) {
         self.menus = menus; scope = WorkspaceMenuScope(system: false, owner: workspace)
@@ -26,19 +25,29 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         compact = UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") as? Bool ?? true
         if UserDefaults.standard.object(forKey: "Docklark.CompactToolbar") == nil { UserDefaults.standard.set(compact, forKey: "Docklark.CompactToolbar") }
         var views: [NSView] = []
-        func tool(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> WorkspaceToolbarButton {
+        func addTool(_ button: NSButton, width: CGFloat = 28, enabledWhen: @escaping (SessionWindowController) -> Bool = { _ in true }) {
+            size(button, width: width)
+            tools.append((button, enabledWhen))
+        }
+        func tool(_ title: String, symbol: String, id: String, enabledWhen: @escaping (SessionWindowController) -> Bool = { _ in true },
+                  action: @escaping () -> Void) -> WorkspaceToolbarButton {
             let button = WorkspaceToolbarButton(frame: .zero); button.title = ""; button.toolTip = title; button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            button.imagePosition = .imageOnly; button.isBordered = false; button.handler = action; button.identifier = NSUserInterfaceItemIdentifier(id); button.setAccessibilityLabel(title)
-            size(button)
+            button.imagePosition = .imageOnly; button.isBordered = false; button.identifier = NSUserInterfaceItemIdentifier(id); button.setAccessibilityLabel(title)
+            button.handler = { [weak self] in
+                guard let workspace = self?.workspace, workspace.acceptsSessionMoves, enabledWhen(workspace) else { return }
+                action(); self?.refresh()
+            }
+            addTool(button, enabledWhen: enabledWhen)
             return button
         }
         let center = tool(toolText("工具中心", "Tool center"), symbol: "square.grid.2x2", id: "Docklark.Toolbar.tools") { [weak workspace] in
             guard let workspace else { return }; ToolCenterCoordinator.shared.show(store: workspace.store, workspace: workspace)
         }
         let connections = tool(toolText("连接侧栏", "Connections sidebar"), symbol: "sidebar.left", id: "Docklark.Toolbar.connectionSidebar") { [weak workspace] in workspace?.toolPanels.toggleConnectionSidebar() }
-        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled", id: "Docklark.Toolbar.filesPanel") { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
+        let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled",
+                         id: "Docklark.Toolbar.filesPanel", enabledWhen: { $0.toolPanels.canToggleFiles }) { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
         let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
-        inspectorButton = inspector; filesButton = files; connectionsButton = connections
+        panelVisibility = [connections: \.connectionSidebarVisible, files: \.filesVisible, inspector: \.inspectorVisible]
         let switcher = tool(toolText("快速切换 · ⇧⌘P", "Quick switcher · ⇧⌘P"), symbol: "command", id: "Docklark.Toolbar.quickSwitch") { [weak workspace] in workspace?.showQuickSwitcher() }
         let settings = tool(toolText("工作台设置与自动化", "Workbench settings & automation"), symbol: "gearshape", id: "Docklark.Toolbar.workbenchSettings") { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } }
         for button in [center, connections, files, inspector, switcher, settings] { views.append(button); completeViews.append((button, true)) }
@@ -52,7 +61,7 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         layout.identifier = .init("Docklark.Toolbar.layout"); layout.setAccessibilityLabel(toolText("工作区布局", "Workspace layout"))
         layout.font = .systemFont(ofSize: 12)
         if let cell = layout.cell as? NSPopUpButtonCell { cell.imagePosition = .imageOnly; cell.altersStateOfSelectedItem = false }
-        size(layout, width: 36); layoutButton = layout
+        addTool(layout, width: 36); layoutButton = layout
         layoutMenu.autoenablesItems = false; layoutMenu.delegate = self; populateLayoutMenu(layoutMenu)
         views.append(layout); completeViews.append((layout, true))
 
@@ -107,7 +116,8 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
                     }
                     button.toolTip = kind.title; button.setAccessibilityLabel(kind.title)
                     button.identifier = NSUserInterfaceItemIdentifier("Docklark.Toolbar." + kind.rawValue)
-                    size(button, width: 36); views.append(button); completeViews.append((button, false))
+                    addTool(button, width: 36) { workspace in menus.toolbarMenuEnabled(kind, in: workspace) }
+                    views.append(button); completeViews.append((button, false))
                 case .separator: break
                 }
             }
@@ -121,7 +131,7 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         overflow.item(at: 0)?.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: more.toolTip)
         more.identifier = .init("Docklark.Toolbar.more")
         if let cell = more.cell as? NSPopUpButtonCell { cell.imagePosition = .imageOnly; cell.altersStateOfSelectedItem = false }
-        size(more, width: 34); views.append(more)
+        addTool(more, width: 34); views.append(more)
         let mode = WorkspaceMenuButton(frame: .zero, pullsDown: true); mode.isBordered = false
         let choices = NSMenu(); choices.addItem(withTitle: "", action: nil, keyEquivalent: "")
         choices.addItem(ActionMenuItem(toolText("简洁工具栏", "Compact toolbar")) { [weak self] in self?.setCompact(true) })
@@ -130,9 +140,10 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         if let cell = mode.cell as? NSPopUpButtonCell { cell.imagePosition = .imageOnly; cell.altersStateOfSelectedItem = false }
         choices.item(at: 0)?.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: mode.toolTip)
         mode.identifier = .init("Docklark.Toolbar.mode")
-        size(mode, width: 34); views.append(mode)
+        addTool(mode, width: 34); views.append(mode)
         bar.replace(views); pin(bar, to: self); applyMode()
         NotificationCenter.default.addObserver(self, selector: #selector(toolbarModeChanged), name: .init("Docklark.ToolbarModeChanged"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: RecentConnectionsStore.changed, object: workspace.recents)
         refresh()
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -178,24 +189,31 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         }
         if let refreshTimer { RunLoop.main.add(refreshTimer, forMode: .common) }
     }
-    func refresh() {
+    @objc func refresh() {
         let panels = workspace?.toolPanels
-        for (button, active) in [(connectionsButton, panels?.connectionSidebarVisible == true),
-                                 (inspectorButton, panels?.inspectorVisible == true), (filesButton, panels?.filesVisible == true)] {
-            button?.contentTintColor = active ? .controlAccentColor : .labelColor
-            button?.setAccessibilityValue(active ? toolText("已展开", "Expanded") : toolText("已收起", "Collapsed"))
+        let usableWorkspace = workspace.flatMap { $0.acceptsSessionMoves ? $0 : nil }
+        for (button, isAvailable) in tools {
+            let expanded = panelVisibility[button].map { panels?[keyPath: $0] == true }
+            Self.update(button, enabled: usableWorkspace.map(isAvailable) == true, active: expanded == true)
+            if let expanded { button.setAccessibilityValue(expanded ? toolText("已展开", "Expanded") : toolText("已收起", "Collapsed")) }
         }
         for (index, preset) in WorkspacePresentationPreset.allCases.enumerated() {
             layoutButton?.menu?.item(at: index + 1)?.state = panels?.preset == preset ? .on : .off
         }
         layoutButton?.toolTip = panels?.preset.title
         for (button, item) in commands {
-            button.isEnabled = menus.toolbarEnabled(item, scope: scope)
+            let enabled = menus.toolbarEnabled(item, scope: scope)
+            Self.update(button, enabled: enabled, active: item.state == .on)
             if item.identifier?.rawValue == "Docklark.Command.defaultFont" {
                 button.toolTip = item.title + "  ⌘0"; button.setAccessibilityLabel(item.title)
             }
-            button.contentTintColor = item.state == .on ? .controlAccentColor : .labelColor
         }
+    }
+    private static func update(_ button: NSButton, enabled: Bool, active: Bool = false) {
+        if button.isEnabled != enabled { button.isEnabled = enabled }
+        // Give available symbols full contrast and let AppKit draw its native disabled appearance.
+        let tint: NSColor? = enabled ? (active ? .controlAccentColor : .labelColor) : nil
+        if button.contentTintColor != tint { button.contentTintColor = tint }
     }
     func stop() { refreshTimer?.invalidate(); refreshTimer = nil }
 }
@@ -207,8 +225,11 @@ class WorkspaceToolbarButton: WorkspaceHoverButton {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { window?.makeKeyAndOrderFront(nil); super.mouseDown(with: event) }
-    @objc private func invoke() { handler?() }
+    override func mouseDown(with event: NSEvent) {
+        if isEnabled { window?.makeKeyAndOrderFront(nil) }
+        super.mouseDown(with: event)
+    }
+    @objc private func invoke() { if isEnabled { handler?() } }
 }
 
 @MainActor
@@ -221,6 +242,7 @@ final class WorkspaceMenuButton: WorkspaceHoverPopUpButton {
         if event.modifierFlags.contains(.control), let menu = contextMenuProvider?() {
             NSMenu.popUpContextMenu(menu, with: event, for: self); return
         }
-        window?.makeKeyAndOrderFront(nil); super.mouseDown(with: event)
+        if isEnabled { window?.makeKeyAndOrderFront(nil) }
+        super.mouseDown(with: event)
     }
 }

@@ -17,6 +17,100 @@ final class ToolbarAcceptanceTests: XCTestCase {
         addTeardownBlock { @MainActor in workspace.window?.close(); try? FileManager.default.removeItem(at: directory) }
         return (store, workspace, menus)
     }
+    private func button(_ name: String, in toolbar: WorkspaceToolbarView) throws -> NSButton {
+        try XCTUnwrap(descendants(toolbar).first { $0.identifier?.rawValue == "Docklark.Toolbar." + name } as? NSButton)
+    }
+    func testToolbarShowsAvailableActionsAtFullContrastAndDisablesUnavailableActions() throws {
+        let (store, workspace, menus) = try fixture()
+        menus.keyWindow = { [weak workspace] in workspace?.window }
+        let toolbar = try XCTUnwrap(workspace.commandToolbar)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            workspace.window?.appearance = NSAppearance(named: appearance)
+            toolbar.refresh()
+            for name in ["tools", "quickSwitch", "workbenchSettings", "connectionSidebar", "inspector", "layout",
+                         "newTab", "terminalColors", "appearance", "monitor", "more", "mode"] {
+                let control = try button(name, in: toolbar)
+                XCTAssertTrue(control.isEnabled, name)
+                XCTAssertTrue(control.isAccessibilityEnabled(), name)
+                XCTAssertEqual(control.contentTintColor, .labelColor, name)
+            }
+            for name in ["filesPanel", "fileTransfer", "find", "disconnect", "keyboard", "recents"] {
+                let control = try button(name, in: toolbar)
+                XCTAssertFalse(control.isEnabled, name)
+                XCTAssertFalse(control.isAccessibilityEnabled(), name)
+                XCTAssertNil(control.contentTintColor, name)
+            }
+        }
+        try button("find", in: toolbar).performClick(nil)
+        try button("filesPanel", in: toolbar).performClick(nil)
+        XCTAssertNil(workspace.searchController)
+        XCTAssertFalse(workspace.toolPanels.savedPanelVisibility.files)
+
+        let profile = ConnectionProfile(name: "Offline", host: "example.invalid", username: "demo")
+        workspace.open(profile, startImmediately: false)
+        for name in ["find", "keyboard"] {
+            let control = try button(name, in: toolbar)
+            XCTAssertTrue(control.isEnabled, name)
+            XCTAssertEqual(control.contentTintColor, .labelColor, name)
+        }
+        XCTAssertFalse(try button("filesPanel", in: toolbar).isEnabled)
+        XCTAssertFalse(try button("reconnect", in: toolbar).isEnabled)
+        workspace.recents.record(profile, catalog: store.value)
+        XCTAssertTrue(try button("recents", in: toolbar).isEnabled)
+        XCTAssertEqual(try button("recents", in: toolbar).contentTintColor, .labelColor)
+        try button("find", in: toolbar).performClick(nil)
+        XCTAssertEqual(workspace.searchController?.presentation, .inline)
+        workspace.addHomeTab()
+        XCTAssertFalse(try button("find", in: toolbar).isEnabled)
+        XCTAssertFalse(try button("keyboard", in: toolbar).isEnabled)
+    }
+    func testToolbarEditingButtonsFollowFocusedTerminalValidation() throws {
+        let (_, workspace, menus) = try fixture()
+        menus.keyWindow = { [weak workspace] in workspace?.window }
+        menus.responderTarget = { [weak workspace] _, _ in workspace?.window?.firstResponder }
+        workspace.open(ConnectionProfile(name: "Offline", host: "example.invalid", username: "demo"), startImmediately: false)
+        let toolbar = try XCTUnwrap(workspace.commandToolbar), terminal = try XCTUnwrap(workspace.selected?.terminal)
+        workspace.window?.makeKeyAndOrderFront(nil)
+        workspace.focusSelected()
+        terminal.feed(text: "sample selection")
+        let copy = try button("copy", in: toolbar), paste = try button("paste", in: toolbar)
+        toolbar.refresh()
+        XCTAssertFalse(copy.isEnabled)
+        XCTAssertFalse(paste.isEnabled)
+        terminal.selectAll()
+        toolbar.refresh()
+        XCTAssertTrue(workspace.window?.firstResponder === terminal)
+        XCTAssertTrue(copy.isEnabled)
+        XCTAssertEqual(copy.contentTintColor, .labelColor)
+        terminal.selectNone()
+        toolbar.refresh()
+        XCTAssertFalse(copy.isEnabled)
+    }
+    func testFilePanelButtonFollowsSSHLoginAndPanelVisibility() async throws {
+        let ssh = try TerminalFixture()
+        addTeardownBlock { await ssh.cleanup() }
+        let (_, workspace, _) = try fixture()
+        var layout = workspace.layout
+        layout.insert(ssh.session.id, in: layout.activePane)
+        workspace.applyMovedLayout(layout, receiving: .ssh(ssh.session))
+        let toolbar = try XCTUnwrap(workspace.commandToolbar), files = try button("filesPanel", in: toolbar)
+        try await ssh.local()
+        XCTAssertFalse(files.isEnabled)
+        let port = try ssh.startServer(forceCommand: false, sftp: true)
+        let pidFile = ssh.directory.appendingPathComponent("sshd.pid")
+        try await ssh.wait { FileManager.default.fileExists(atPath: pidFile.path) }
+        ssh.type(ssh.connectCommand(port: port))
+        try await ssh.wait { ssh.session.state == .connected && files.isEnabled }
+        XCTAssertEqual(files.contentTintColor, .labelColor)
+        files.performClick(nil)
+        XCTAssertTrue(workspace.toolPanels.filesVisible)
+        XCTAssertEqual(files.contentTintColor, .controlAccentColor)
+        files.performClick(nil)
+        XCTAssertFalse(workspace.toolPanels.filesVisible)
+        XCTAssertEqual(files.contentTintColor, .labelColor)
+        ssh.session.disconnect()
+        try await ssh.wait { !files.isEnabled }
+    }
     func testBothToolbarModesUseOnlyIconsAndRetainOnePairOfSplitActions() throws {
         let (_, workspace, menus) = try fixture(); _ = menus
         let old = UserDefaults.standard.object(forKey: "Docklark.CompactToolbar")

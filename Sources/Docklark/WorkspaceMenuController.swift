@@ -45,6 +45,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
     private let languageSettings = LanguageSettings()
     // Injectable without asking a headless test runner to own the macOS key window.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+    var responderTarget: (Selector, NSMenuItem) -> Any? = { NSApp.target(forAction: $0, to: nil, from: $1) }
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(appearance: AppearanceSettings, store: CatalogStore,
@@ -105,14 +106,22 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         let menu = WorkspaceCommandMenu(title: kind.title, contents: .submenu(kind), scope: scope, pullDown: true)
         menu.toolbarSymbol = symbol; menu.delegate = self; populate(menu); return menu
     }
+    func toolbarMenuEnabled(_ kind: WorkspaceMenuSubmenu, in workspace: SessionWindowController) -> Bool {
+        switch kind {
+        case .keyboard: return workspace.selected != nil
+        case .recents: return recentEntries(in: workspace).contains { resolveRecent($0, in: workspace) != nil }
+        default: return true
+        }
+    }
     func toolbarItem(_ command: WorkspaceMenuCommand, scope: WorkspaceMenuScope) -> NSMenuItem {
         commandItem(command, scope: scope)
     }
     func toolbarEnabled(_ item: NSMenuItem, scope: WorkspaceMenuScope) -> Bool {
         guard workspace(for: scope) != nil else { return false }
         if item.target == nil, let action = item.action {
-            guard let target = NSApp.target(forAction: action, to: nil, from: item) else { return false }
+            guard let target = responderTarget(action, item) else { return false }
             if let validator = target as? NSMenuItemValidation { return validator.validateMenuItem(item) }
+            if let validator = target as? NSUserInterfaceValidations { return validator.validateUserInterfaceItem(item) }
             return true
         }
         return validateMenuItem(item)
@@ -235,7 +244,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .newConnection: return workspace != nil && store.loadError == nil
         case .newTab: return workspace != nil || (binding.scope.isSystem && keyWindow() == nil)
         case .disconnect: return session?.canDisconnect == true
-        case .reconnect: return session != nil && session?.isClosing == false
+        case .reconnect: return workspace?.allowsConnections == true && session?.isClosing == false
         case .upload: return session?.canUpload == true
         case .fileTransfer:
             item.toolTip = session?.auxiliaryUnavailableReason ?? L10n.text("workspace_menu_controller.open_sftp_for_the_current_ssh_endpoint_independently_of")
@@ -417,7 +426,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
             else { placeholder(L10n.text("workspace_menu_controller.select_a_terminal_tab_first"), in: menu) }
         case .recents:
             guard let workspace else { placeholder(L10n.text("workspace_menu_controller.activate_a_workspace_window_first"), in: menu); return }
-            for entry in workspace.recents.value.entries.prefix(20) {
+            for entry in recentEntries(in: workspace) {
                 guard let profile = resolveRecent(entry, in: workspace) else { continue }
                 addAction(WorkspaceMenuRules.displayTitle(profile.name), to: menu) { [weak self] in
                     guard let self, let workspace = self.workspace(for: scope),
@@ -426,7 +435,7 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
                     workspace.open(current)
                 }
             }
-            if menu.items.isEmpty { placeholder(L10n.text("workspace_menu_controller.no_recent_connections"), in: menu) }
+            if menu.items.count == (menu.pullDown ? 1 : 0) { placeholder(L10n.text("workspace_menu_controller.no_recent_connections"), in: menu) }
         case .openTabs:
             guard let workspace else { placeholder(L10n.text("workspace_menu_controller.activate_a_workspace_window_first"), in: menu); return }
             for (index, id) in workspace.layout.tabs.enumerated() {
@@ -462,6 +471,9 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         case .monitor: populateMonitor(menu)
         case .logLevel: moveItems(from: RuntimeLogMenu.make(), to: menu)
         }
+    }
+    private func recentEntries(in workspace: SessionWindowController) -> ArraySlice<RecentConnection> {
+        workspace.recents.value.entries.prefix(20)
     }
     private func resolveRecent(_ entry: RecentConnection, in workspace: SessionWindowController) -> ConnectionProfile? {
         switch entry {

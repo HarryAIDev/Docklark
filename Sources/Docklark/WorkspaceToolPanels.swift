@@ -31,6 +31,7 @@ final class WorkspaceToolPanels: NSViewController {
     var connectionSidebarVisible: Bool { connectionSidebar?.isCollapsed == false }
     var inspectorVisible: Bool { inspectorItem != nil || inspectorWindow?.window?.isVisible == true }
     var filesVisible: Bool { filesItem != nil }
+    var canToggleFiles: Bool { filesVisible || workspace?.selected.map(canShowFiles) == true }
     var savedPanelVisibility: (sidebar: Bool, resources: Bool, files: Bool) { (wantsSidebar, wantsInspector, wantsFiles) }
     func restorePanelVisibility(sidebar: Bool?, resources: Bool?, files: Bool?) {
         if let sidebar, wantsSidebar != sidebar { toggleConnectionSidebar() }
@@ -125,6 +126,7 @@ final class WorkspaceToolPanels: NSViewController {
         }
     }
     func toggleFiles() {
+        guard canToggleFiles else { return }
         if filesVisible { wantsFiles = false; hideFiles(); return }
         wantsFiles = true; reconcile()
         if !filesVisible, let session = workspace?.selected {
