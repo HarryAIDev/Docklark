@@ -114,6 +114,8 @@ public struct RemoteMetricsSample: Equatable, Sendable {
     public var blockDevices: [BlockDeviceCounters] = []
     public var perCoreTicks: [String: [UInt64]] = [:]
     public var temperatureCelsius: Double? = nil
+    public var memoryFreeKiB: UInt64? = nil
+    public var memoryCacheKiB: UInt64? = nil
     public var memoryPercent: Double { 100 * Double(memoryUsedKiB) / Double(memoryTotalKiB) }
     public var swapPercent: Double? { swapTotalKiB == 0 ? nil : 100 * Double(swapUsedKiB) / Double(swapTotalKiB) }
 
@@ -188,6 +190,12 @@ public struct RemoteMetricsSample: Equatable, Sendable {
         var sample = Self(hostname: hostname, bootTime: try integer("btime"), cpuTicks: cpu, cpuCount: Int(cores),
                     memoryTotalKiB: total, memoryUsedKiB: total - available, memoryIsEstimated: estimated,
                     swapTotalKiB: swap, swapUsedKiB: swap - swapFree, load: try loads.map(decimal), uptime: uptime)
+        if fields["MemFree:"] != nil {
+            let free = try memory("MemFree:"); sample.memoryFreeKiB = free <= total ? free : nil
+        }
+        let cache = try ["Buffers:", "Cached:", "SReclaimable:"].map { try memory($0, optional: true) }.reduce(0.0) { $0 + Double($1) }
+        let shared = try memory("Shmem:", optional: true)
+        if ["Buffers:", "Cached:", "SReclaimable:"].contains(where: { fields[$0] != nil }) { sample.memoryCacheKiB = UInt64(max(0, min(Double(total), cache - Double(shared)))) }
         sample.readExtensions(lines)
         return sample
     }

@@ -1,0 +1,97 @@
+import AppKit
+import XCTest
+import SessionCore
+@testable import Docklark
+
+private final class AgentFixtureTransport: AIHTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [URLRequest] = []
+    var bodies: [Data] { lock.withLock { requests.compactMap(\.httpBody) } }
+    func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
+        let count = lock.withLock { requests.append(request); return requests.count }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.response(status: 200, contentType: "application/json"))
+            let first = #"{"status":"completed","output":[{"type":"reasoning","id":"r","encrypted_content":"opaque-signed-state"},{"type":"function_call","call_id":"c","name":"get_disk_usage","arguments":"{}"}]}"#
+            let last = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"根据实际查询，磁盘正常。"}]}]}"#
+            continuation.yield(.data(Data((count == 1 ? first : last).utf8))); continuation.finish()
+        }
+    }
+}
+
+@MainActor
+final class AIAgentWorkflowTests: XCTestCase {
+    func testToolResultsAreReplayedAndModelsSwitchWithoutCredentialRotation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-workflow-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fake-secret"), makeDefault: true)
+        let saved = try XCTUnwrap(store.configuration.providers.first)
+        let transport = AgentFixtureTransport(), model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "entry-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: "entry-host", title: "test", context: "entry"))
+        try model.confirmDirectory("/tmp")
+        var count = 0
+        model.toolExecutor = { call, bound, root in
+            XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp"); XCTAssertEqual(call.name, "get_disk_usage"); count += 1
+            return .init(name: call.name, command: "df -Pk", directory: root, state: "完成", output: "ACTUAL_CAPACITY_RESULT")
+        }
+        XCTAssertTrue(model.send("查磁盘"))
+        model.selectModel(providerID: provider.id, model: "different")
+        XCTAssertEqual(model.provider?.model, "gpt-5-mini")
+        let deadline = Date().addingTimeInterval(5)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.isGenerating); XCTAssertEqual(count, 1)
+        XCTAssertEqual(model.active?.messages.last?.status, .complete)
+        let continuation = String(decoding: try XCTUnwrap(transport.bodies.last), as: UTF8.self)
+        XCTAssertTrue(continuation.contains("ACTUAL_CAPACITY_RESULT")); XCTAssertTrue(continuation.contains("opaque-signed-state"))
+        XCTAssertTrue(model.active?.messages.contains(where: { $0.toolRecord?.output == "ACTUAL_CAPACITY_RESULT" }) == true)
+        model.selectModel(providerID: provider.id, model: "another-chat-model")
+        XCTAssertEqual(model.provider?.model, "another-chat-model"); XCTAssertEqual(store.configuration.providers.first?.secretReference, saved.secretReference)
+        XCTAssertEqual(model.active?.selectedModel, "another-chat-model")
+        model.retryLastQuestion(); XCTAssertFalse(model.isGenerating); XCTAssertTrue(model.notice.contains("执行记录"))
+        await model.flush()
+        let restored = try await store.history.load(XCTUnwrap(model.activeID))
+        XCTAssertEqual(restored.selectedModel, "another-chat-model"); XCTAssertNotNil(restored.messages.first(where: { $0.toolRecord != nil }))
+    }
+    func testReconnectClearsConfirmedDirectoryAndStaleTargetCannotExecute() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-reconnect-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AIAssistantModel(store: AIStore(directory: directory, vault: TestAIVault()))
+        let workspace = SessionWindowController(store: CatalogStore(url: directory.appendingPathComponent("catalog.json")), allowsConnections: false, recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+        defer { workspace.window?.close() }
+        let target = AITerminalTarget(workspaceID: workspace.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: "host")
+        model.follow(.init(target: target, profileID: nil, endpoint: "host", title: "test", context: "")); try model.confirmDirectory("/tmp")
+        let reconnected = AITerminalTarget(workspaceID: target.workspaceID, sessionID: target.sessionID, generation: UUID(), endpoint: "host")
+        model.follow(.init(target: reconnected, profileID: nil, endpoint: "host", title: "test", context: ""))
+        XCTAssertNil(model.confirmedDirectory)
+        do { _ = try await AIRemoteExecutor(workspace: workspace).execute(.init(id: "c", name: "get_environment", arguments: "{}"), target: target, directory: "/tmp"); XCTFail("Stale session must be denied") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("会话")) }
+    }
+}
+
+extension AIAgentWorkflowTests {
+    func testStructuredResourceSnapshotUsesRawUnitsAndIncludesStaleState() throws {
+        let fixture = Data("""
+        DOCKLARK_METRICS_V1
+        host test
+        cpu 1 2 3 4
+        btime 1
+        MemTotal: 1000 kB
+        MemFree: 100 kB
+        MemAvailable: 400 kB
+        SwapTotal: 0 kB
+        SwapFree: 0 kB
+        load 1 2 3
+        uptime 100
+        cores 1
+        DOCKLARK_METRICS_END
+        """.utf8)
+        var presentation = ResourceMonitorPresentation(); presentation.sample = try RemoteMetricsSample.parse(fixture)
+        presentation.isStale = true; presentation.updatedAt = Date(timeIntervalSince1970: 100)
+        let snapshot = presentation.aiSnapshot(endpoint: "test-host")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any])
+        XCTAssertEqual(json["memoryTotalKiB"] as? Int, 1000); XCTAssertEqual(json["stale"] as? Bool, true)
+        XCTAssertTrue(json["cpuPercent"] is NSNull); XCTAssertEqual(json["target"] as? String, "test-host")
+    }
+}

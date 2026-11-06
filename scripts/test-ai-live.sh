@@ -30,3 +30,6 @@ trap ai_live_cleanup EXIT
 printf 'Real OpenAI requests will be sent. The API key prompt has echo disabled.\nReport: %s\n' "$ai_live_report"
 "${ai_live_env[@]}" "$ai_live_xctest" \
   -XCTest DocklarkTests.AILiveAcceptanceTests/testRealOpenAIAvailabilityAndAssistantWorkflow "$ai_live_bin/DocklarkTests.xctest"
+
+"${ai_live_env[@]}" DOCKLARK_INSTALLED_AI_LIVE=1 "$ai_live_xctest" \
+  -XCTest DocklarkTests.AIInstalledAcceptanceTests/testInstalledOpenAIModelsAndNativeToolRoundtrip "$ai_live_bin/DocklarkTests.xctest"

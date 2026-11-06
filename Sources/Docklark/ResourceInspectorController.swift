@@ -28,6 +28,12 @@ final class ToolDocumentStack: NSStackView { override var isFlipped: Bool { true
 @MainActor
 final class ResourceInspectorController: NSViewController {
     var sessionProvider: () -> SSHSession?
+    var onAnalyze: ((String) -> Void)?
+    private let cpuDetails = NSTextField(wrappingLabelWithString: "—")
+    private let memoryDetails = NSTextField(wrappingLabelWithString: "—")
+    private let ioDetails = NSTextField(wrappingLabelWithString: "—")
+    private let coreUsage = CoreUsageView()
+    private let loadTrend = LoadTrendView()
     var onOpenProcesses: (() -> Void)?
     private let host = NSTextField(wrappingLabelWithString: "")
     private let state = NSTextField(wrappingLabelWithString: "")
@@ -110,11 +116,21 @@ final class ResourceInspectorController: NSViewController {
             processSection.addArrangedSubview(child)
             child.widthAnchor.constraint(equalTo: processSection.widthAnchor).isActive = true
         }
-        for item in [host, state, metrics, interface, network, label(toolText("磁盘", "Disks")), allMounts, disks, diskStatus,
-                     processToggle, processSection, historyToggle, historySection, detailsToggle, details, settings] as [NSView] {
-            stack.addArrangedSubview(item)
-            item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let analyze = ActionButton("让 AI 分析这份快照") { [weak self] in
+            guard let self, let session = sessionProvider() else { return }
+            onAnalyze?(monitoring.presentation(for: session).aiSnapshot(endpoint: session.monitoringEndpointLabel))
         }
+        analyze.identifier = .init("Docklark.Resources.Analyze")
+        for field in [cpuDetails, memoryDetails, ioDetails] { field.isSelectable = true; field.font = .systemFont(ofSize: 12) }
+        let cards: [NSView] = [
+            ResourceMetricCard("主机", symbol: "server.rack", views: [host, state, metrics, analyze]),
+            ResourceMetricCard("CPU 与负载", symbol: "cpu", views: [cpuDetails, coreUsage, loadTrend]),
+            ResourceMetricCard("内存", symbol: "memorychip", views: [memoryDetails]),
+            ResourceMetricCard("网络", symbol: "network", views: [interface, network]),
+            ResourceMetricCard("存储", symbol: "internaldrive", views: [allMounts, disks, diskStatus, ioDetails]),
+            ResourceMetricCard("进程", symbol: "list.bullet.rectangle", views: [processToggle, processSection]),
+            ResourceMetricCard("历史与统计口径", symbol: "chart.xyaxis.line", views: [historyToggle, historySection, detailsToggle, details]), settings]
+        for item in cards { stack.addArrangedSubview(item); item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         historySection.isHidden = true; details.isHidden = true; processSection.isHidden = true
         settings.onRefresh = { [weak self] in
             if let self, let s = self.sessionProvider() { self.monitoring.monitor(for: s).refreshNow() }
@@ -185,6 +201,7 @@ final class ResourceInspectorController: NSViewController {
         cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval); netTrend.samplingInterval = cpuTrend.samplingInterval
         guard let session else {
             host.stringValue = toolText("请选择已连接的 SSH 会话", "Select a connected SSH session")
+            cpuDetails.stringValue = "—"; memoryDetails.stringValue = "—"; ioDetails.stringValue = "—"; coreUsage.cores = []; loadTrend.points = []; loadTrend.isHidden = true
             state.stringValue = "—"; metrics.stringValue = "—"; network.stringValue = "—"; details.stringValue = "—"
             cpuTrend.points = []; netTrend.points = []; netTrend.interfaceName = nil
             interface.removeAllItems(); interface.isEnabled = false; renderDisks([]); diskStatus.stringValue = "—"
@@ -205,6 +222,7 @@ final class ResourceInspectorController: NSViewController {
         let minutes = [1.0, 5, 15][max(0, duration.selectedSegment)]
         cpuTrend.minutes = minutes; netTrend.minutes = minutes; cpuTrend.points = p.history.points
         guard let sample = p.sample else {
+            cpuDetails.stringValue = "采集中或不支持"; memoryDetails.stringValue = "—"; ioDetails.stringValue = "—"; coreUsage.cores = []; loadTrend.points = []; loadTrend.isHidden = true
             metrics.stringValue = "CPU — · RAM — · Swap —"; network.stringValue = "—"; details.stringValue = p.message
             interface.removeAllItems(); interface.isEnabled = false
             netTrend.points = []; netTrend.interfaceName = nil; renderDisks([]); diskStatus.stringValue = "—"
@@ -213,6 +231,26 @@ final class ResourceInspectorController: NSViewController {
         metrics.stringValue = "CPU " + MetricFormat.percent(p.cpuPercent) + "   RAM " + MetricFormat.percent(sample.memoryPercent)
             + "\n" + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
             + "\nSwap " + (sample.swapTotalKiB == 0 ? toolText("未启用", "Disabled") : MetricFormat.percent(sample.swapPercent))
+        cpuDetails.stringValue = "CPU " + MetricFormat.percent(p.cpuPercent) + " · " + String(sample.cpuCount) + " 核"
+            + "\n温度 " + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) } ?? "不支持")
+            + "\n负载 1/5/15m：" + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
+            + "\n" + (p.cpuBreakdown.map { "用户 / 系统 / IO 等待：" + $0.map { MetricFormat.percent($0) }.joined(separator: " / ") } ?? "等待 CPU 采样")
+            + "\n" + sample.uptimeLabel
+        coreUsage.cores = p.perCorePercent.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { ($0.key, $0.value) }
+        loadTrend.points = p.history.points; loadTrend.isHidden = p.history.points.allSatisfy { $0.load.isEmpty }
+        memoryDetails.stringValue = "已用 " + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
+            + "\n可用 " + MetricFormat.bytes((sample.memoryTotalKiB - sample.memoryUsedKiB) * 1024)
+            + "\n空闲 " + (sample.memoryFreeKiB.map { MetricFormat.bytes($0 * 1024) } ?? "不支持")
+            + " · 缓存 " + (sample.memoryCacheKiB.map { MetricFormat.bytes($0 * 1024) } ?? "不支持")
+            + "\nSwap " + MetricFormat.bytes(sample.swapUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.swapTotalKiB * 1024)
+            + "\n可用内存包含可回收缓存，数值不应相加。" + (sample.memoryIsEstimated ? " 当前为旧内核估算。" : "")
+        ioDetails.stringValue = p.blockRates.sorted { $0.key < $1.key }.map { name, rate in
+            let activity = p.diskActivity[name]
+            return name + " · 读 " + MetricFormat.rate(rate.received) + " · 写 " + MetricFormat.rate(rate.sent)
+                + "\nIOPS " + (activity.map { String(format: "%.1f", $0.operationsPerSecond) } ?? "不支持")
+                + " · 平均延迟 " + (activity?.averageMilliseconds.map { String(format: "%.2f ms", $0) } ?? "—")
+        }.joined(separator: "\n")
+        if ioDetails.stringValue.isEmpty { ioDetails.stringValue = "磁盘 IO：等待采样或不支持" }
         let chosen = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.endpointLabel) ?? sample.defaultInterface
         let names = sample.networkInterfaces.map(\.name)
         if Array(interface.itemTitles.dropFirst()) != names || interface.numberOfItems == 0 {
@@ -246,8 +284,8 @@ final class ResourceInspectorController: NSViewController {
         for disk in values {
             let warning = disk.usedPercent >= 90 || (disk.inodePercent ?? 0) >= 90
             let field = NSTextField(wrappingLabelWithString: (warning ? "⚠ " : "") + disk.mount + " · " + MetricFormat.percent(disk.usedPercent)
-                + "\n" + MetricFormat.bytes(disk.availableKiB * 1024) + toolText(" 可用 / ", " free / ") + MetricFormat.bytes(disk.totalKiB * 1024))
-            field.font = .systemFont(ofSize: 12); field.isSelectable = true; field.maximumNumberOfLines = 2
+                + "\n" + MetricFormat.bytes(disk.availableKiB * 1024) + toolText(" 可用 / ", " free / ") + MetricFormat.bytes(disk.totalKiB * 1024) + "\ninode " + MetricFormat.percent(disk.inodePercent))
+            field.font = .systemFont(ofSize: 12); field.isSelectable = true; field.maximumNumberOfLines = 3
             field.lineBreakMode = .byTruncatingMiddle; field.textColor = warning ? .systemOrange : .labelColor
             field.toolTip = disk.mount + "\n" + (disk.fileSystemType ?? disk.device) + " · inode " + MetricFormat.percent(disk.inodePercent)
             disks.addArrangedSubview(field); field.widthAnchor.constraint(equalTo: disks.widthAnchor).isActive = true

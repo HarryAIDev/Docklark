@@ -159,6 +159,7 @@ final class AIStore {
         stores[directory] = store; return store
     }
     let directory: URL
+    private(set) var modelLibrary = AIModelLibrary()
     let history: AIHistoryStore
     private let vault: any AISecretVault
     private let writable: () -> Bool
@@ -168,6 +169,7 @@ final class AIStore {
     private var url: URL { directory.appendingPathComponent("providers.json") }
     init(directory: URL, vault: any AISecretVault = AIKeychainVault.shared, writable: @escaping () -> Bool = { true }) {
         self.directory = directory; self.vault = vault; self.writable = writable
+        if let data = try? AIFileIO.read(directory.appendingPathComponent("models.json"), limit: 2 * 1024 * 1024), let library = try? JSONDecoder().decode(AIModelLibrary.self, from: data) { modelLibrary = library }
         history = AIHistoryStore(directory: directory.appendingPathComponent("History", isDirectory: true), vault: vault)
         do {
             if FileManager.default.fileExists(atPath: url.path) {
@@ -175,6 +177,29 @@ final class AIStore {
                 try configuration.validate()
             }
         } catch { configuration = AIConfigurationFile(); self.error = toolText("AI 配置无法读取，原文件已保留。", "AI configuration is unreadable; the original file is preserved.") }
+    }
+    func modelIDs(for provider: AIProviderConfiguration) -> [String] {
+        let id = provider.id.uuidString
+        return AIModelDescriptor.conversations((modelLibrary.models[id] ?? []) + (modelLibrary.recent[id] ?? []) + [provider.model]).map(\.id).filter { !$0.isEmpty }
+    }
+    private func saveModels(_ next: AIModelLibrary) throws {
+        guard writable(), error == nil else { throw AIError.storageUnavailable }
+        try AIFileIO.write(JSONEncoder().encode(next), to: directory.appendingPathComponent("models.json"))
+        modelLibrary = next; NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+    func cacheModels(_ models: [String], providerID: UUID) throws {
+        var next = modelLibrary; next.models[providerID.uuidString] = AIModelDescriptor.conversations(Array(models.prefix(10000))).map(\.id)
+        try saveModels(next)
+    }
+    func rememberModel(_ model: String, providerID: UUID) throws {
+        var next = modelLibrary; let id = providerID.uuidString
+        next.recent[id] = Array(([model] + (next.recent[id] ?? []).filter { $0 != model }).prefix(12)); try saveModels(next)
+    }
+    func favoriteModel(_ model: String, providerID: UUID) throws {
+        guard !model.isEmpty, model.utf8.count <= 256 else { throw AIError.invalidConfiguration }
+        var next = modelLibrary; let id = providerID.uuidString
+        if next.favorites[id]?.contains(model) == true { next.favorites[id]?.removeAll { $0 == model } }
+        else { next.favorites[id, default: []].append(model) }; try saveModels(next)
     }
     func credentials(for provider: AIProviderConfiguration) async throws -> AICredentials {
         do {

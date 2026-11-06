@@ -75,27 +75,36 @@ private final class AIHTTPOperation: NSObject, URLSessionDataDelegate, @unchecke
 public struct AIClient: Sendable {
     private let transport: any AIHTTPTransport
     public init(transport: any AIHTTPTransport = URLSessionAITransport()) { self.transport = transport }
-    public func stream(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String) -> AsyncThrowingStream<AIStreamEvent, Error> {
+    public func stream(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = []) -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: messages, system: system)
+                    let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: messages, system: system, tools: tools, exchanges: exchanges)
                     try Task.checkCancellation()
                     var decoder: AIResponseDecoder?
+                    var failureStatus: Int?, failureBody = Data()
                     for try await event in transport.events(for: request) {
                         try Task.checkCancellation()
                         switch event {
                         case .response(let status, let contentType):
-                            guard (200...299).contains(status) else { throw AIError.http(status) }
+                            if !(200...299).contains(status) { failureStatus = status; continue }
                             let type = contentType.lowercased()
                             let streams = type.contains("event-stream") || type.contains("ndjson") || (provider.streaming && !type.contains("application/json"))
-                            decoder = AIResponseDecoder(kind: provider.kind, streaming: streams)
+                            decoder = AIResponseDecoder(kind: provider.kind, streaming: streams, captureTools: !tools.isEmpty)
                         case .data(let data):
+                            if failureStatus != nil { failureBody.append(data.prefix(max(0, 8192 - failureBody.count))); continue }
                             guard decoder != nil else { throw AIError.invalidResponse }
                             for event in try decoder!.consume(data) { continuation.yield(event) }
                         }
                     }
                     try Task.checkCancellation()
+                    if let status = failureStatus {
+                        let object = (try? JSONSerialization.jsonObject(with: failureBody)) as? [String: Any]
+                        let error = object?["error"] as? [String: Any]
+                        let code = error?["code"] as? String ?? ""
+                        if ["insufficient_quota", "unsupported_parameter", "unsupported_value", "model_not_found"].contains(code) { throw AIError.service(status, code) }
+                        throw AIError.http(status)
+                    }
                     guard decoder != nil else { throw AIError.invalidResponse }
                     for event in try decoder!.finish() { continuation.yield(event) }
                     continuation.finish()

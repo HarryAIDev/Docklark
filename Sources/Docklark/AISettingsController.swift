@@ -10,6 +10,8 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private var ticket = UUID()
     private var isBusy = false
     let providerPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let vendorPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let advanced = NSStackView()
     let protocolPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let nameField = NSTextField()
     let baseField = NSTextField()
@@ -35,15 +37,17 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
 
     init(store: AIStore, client: AIClient = AIClient()) {
         self.store = store; self.client = client
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 800), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = toolText("AI 供应商与模型", "AI providers and models"); window.isReleasedWhenClosed = false
-        window.contentView = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 740, height: 800))
-        window.minSize = NSSize(width: 620, height: 520)
+        window.contentView = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 660, height: 560))
+        window.minSize = NSSize(width: 580, height: 440)
         super.init(window: window); window.delegate = self
         build(); reloadProviders(); load(nil); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     private func build() {
+        vendorPicker.addItems(withTitles: ["OpenAI", "Anthropic", "Gemini", "Ollama", "自定义兼容服务"])
+        vendorPicker.target = self; vendorPicker.action = #selector(vendorChanged)
         providerPicker.target = self; providerPicker.action = #selector(providerChanged)
         protocolPicker.addItems(withTitles: AIProtocolKind.allCases.map(\.title)); protocolPicker.target = self; protocolPicker.action = #selector(protocolChanged)
         authPicker.addItems(withTitles: [toolText("协议默认", "Protocol default"), "Bearer", "x-api-key", "x-goog-api-key", toolText("自定义 Header", "Custom header"), toolText("无需认证", "No authentication")])
@@ -58,7 +62,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         let remove = ActionButton(toolText("删除", "Delete")) { [weak self] in self?.remove() }
         let fetch = ActionButton(toolText("获取模型列表", "Fetch models")) { [weak self] in self?.fetchModels() }
         let test = ActionButton(toolText("测试连接", "Test connection")) { [weak self] in self?.testConnection() }
-        let save = ActionButton(toolText("保存", "Save")) { [weak self] in self?.save() }
+        let save = ActionButton(toolText("验证并保存", "Validate and save")) { [weak self] in self?.save() }
         save.identifier = .init("Docklark.AI.Settings.Save")
         buttons = [add, duplicate, remove, fetch, test, save]
         let top = NSStackView(views: [providerPicker, add, duplicate, remove]); top.spacing = 8
@@ -88,14 +92,24 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         ]
         let form = ToolDocumentStack(); form.orientation = .vertical; form.alignment = .leading; form.spacing = 10
         form.edgeInsets = NSEdgeInsets(top: 12, left: 4, bottom: 12, right: 4)
-        for (title, control) in rows {
+        advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 8
+        advanced.isHidden = true
+        let vendorLabel = NSTextField(labelWithString: "供应商")
+        form.addArrangedSubview(vendorLabel); form.addArrangedSubview(vendorPicker)
+        vendorPicker.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
+        for (title, control) in rows.sorted(by: { ($0.1 === keyField ? 0 : $0.1 === modelRow ? 1 : 2) < ($1.1 === keyField ? 0 : $1.1 === modelRow ? 1 : 2) }) {
             let name = NSTextField(labelWithString: title); name.font = .systemFont(ofSize: 11); name.textColor = .secondaryLabelColor
-            form.addArrangedSubview(name); form.addArrangedSubview(control)
-            control.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
+            let section: NSStackView = control === keyField || control === modelRow ? form : advanced
+            section.addArrangedSubview(name); section.addArrangedSubview(control)
+            control.widthAnchor.constraint(equalTo: section.widthAnchor, constant: section === form ? -8 : 0).isActive = true
             control.setAccessibilityLabel(title)
         }
-        for control in [streaming, allowHTTP, defaultButton] { form.addArrangedSubview(control) }
-        form.addArrangedSubview(endpointLabel)
+        for control in [streaming, allowHTTP] { advanced.addArrangedSubview(control) }
+        form.addArrangedSubview(defaultButton)
+        let disclosure = ActionButton("高级设置…") { [weak self] in self?.advanced.isHidden.toggle() }
+        form.addArrangedSubview(disclosure); form.addArrangedSubview(advanced)
+        advanced.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
+        advanced.addArrangedSubview(endpointLabel)
         endpointLabel.font = .systemFont(ofSize: 11); endpointLabel.textColor = .secondaryLabelColor
         endpointLabel.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
         let note = NSTextField(wrappingLabelWithString: toolText("请求直接发送到所配置端点；使用 macOS 系统代理。Key 和自定义请求头只保存在钥匙串。测试会发送一条简短消息，不包含终端内容。", "Requests go directly to the configured endpoint using the system proxy. Keys and extra headers stay in Keychain. Testing sends a short message without terminal context."))
@@ -108,7 +122,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         let root = NSStackView(views: [top, scroll, statusLabel, bottom]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 12
         for view in [top, scroll, statusLabel, bottom] { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         pin(root, to: window!.contentView!, inset: 16)
-        controls = [providerPicker, protocolPicker, nameField, baseField, endpointField, modelField, keyField, authPicker, authHeader, output, tokenField, budget, timeout, temperature, streaming, allowHTTP, defaultButton]
+        controls = [vendorPicker, providerPicker, protocolPicker, nameField, baseField, endpointField, modelField, keyField, authPicker, authHeader, output, tokenField, budget, timeout, temperature, streaming, allowHTTP, defaultButton]
         for field in [nameField, baseField, endpointField, authHeader, output, budget, timeout, temperature] { field.delegate = self }
     }
     private func reloadProviders(selected: UUID? = nil) {
@@ -126,6 +140,9 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         nameField.stringValue = draft.name; baseField.stringValue = draft.baseURL; endpointField.stringValue = draft.endpointOverride
         modelField.stringValue = draft.model; modelField.removeAllItems(); keyField.stringValue = ""; headers.string = "{}"
         protocolPicker.selectItem(at: AIProtocolKind.allCases.firstIndex(of: draft.kind)!)
+        let vendor = draft.baseURL == draft.kind.defaultBaseURL ? (draft.kind == .anthropic ? 1 : draft.kind == .gemini ? 2 : draft.kind == .ollama ? 3 : 0) : 4
+        vendorPicker.selectItem(at: vendor); advanced.isHidden = vendor != 4
+        keyField.isHidden = draft.kind == .ollama; keyField.placeholderString = "填入 API Key，然后获取模型列表"
         authPicker.selectItem(at: AIAuthentication.allCases.firstIndex(of: draft.authentication)!)
         authHeader.stringValue = draft.authenticationHeader; systemPrompt.string = draft.systemPrompt
         output.stringValue = String(draft.maxOutputTokens); budget.stringValue = String(draft.inputBudget)
@@ -146,6 +163,17 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
                 headers.string = String(decoding: data, as: UTF8.self); setBusy(false)
             } catch { guard ticket == current else { return }; statusLabel.stringValue = AIError.storageUnavailable.localizedDescription; setBusy(false); buttons.last?.isEnabled = false }
         }
+    }
+    @objc private func vendorChanged() {
+        let index = vendorPicker.indexOfSelectedItem
+        if index == 4 { advanced.isHidden = false; return }
+        let kind: AIProtocolKind = [.openAIResponses, .anthropic, .gemini, .ollama][index]
+        protocolPicker.selectItem(at: AIProtocolKind.allCases.firstIndex(of: kind)!)
+        baseField.stringValue = kind.defaultBaseURL; endpointField.stringValue = ""
+        nameField.stringValue = vendorPicker.titleOfSelectedItem ?? "AI"
+        modelField.stringValue = ""; keyField.stringValue = ""; headers.string = "{}"
+        authPicker.selectItem(at: 0); temperature.stringValue = ""; keyField.isHidden = kind == .ollama
+        updateEndpoint()
     }
     @objc private func protocolChanged() {
         let kind = AIProtocolKind.allCases[protocolPicker.indexOfSelectedItem]
@@ -206,10 +234,12 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     }
     private func save() {
         guard let (provider, credentials) = capture() else { return }; let makeDefault = defaultButton.state == .on
+        guard AIModelDescriptor(id: provider.model).isConversation else { statusLabel.stringValue = "请选择对话模型；图片、语音与嵌入模型不适用于此助手。"; return }
         run { [self] in
+            try await validateConnection(provider, credentials: credentials)
             try await store.save(provider, credentials: credentials, makeDefault: makeDefault)
             draft = store.configuration.providers.first { $0.id == provider.id } ?? provider; reloadProviders(selected: draft.id)
-            return toolText("已保存。", "Saved.")
+            return toolText("连接正常，已保存；在聊天输入区可以随时切换模型。", "Connected and saved; switch models from the chat composer.")
         }
     }
     private func remove() {
@@ -220,11 +250,28 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private func fetchModels() {
         guard let (provider, credentials) = capture(requireModel: false) else { return }
         run { [self] in
-            let models = try await client.models(provider: provider, credentials: credentials)
+            let models = AIModelDescriptor.conversations(try await client.models(provider: provider, credentials: credentials)).map(\.id)
+            try store.cacheModels(models, providerID: provider.id)
             let entered = modelField.stringValue
             modelField.removeAllItems(); modelField.addItems(withObjectValues: models); modelField.stringValue = entered
+            if entered.isEmpty, !models.isEmpty {
+                let chooser = NSComboBox(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+                chooser.addItems(withObjectValues: models); chooser.completes = true
+                chooser.stringValue = models.first(where: { $0 == "gpt-5-mini" }) ?? models[0]
+                let alert = NSAlert(); alert.messageText = "首次选择模型"; alert.informativeText = "搜索或选择一个模型。之后可在聊天中自由切换。"
+                alert.accessoryView = chooser; alert.addButton(withTitle: "选择"); alert.addButton(withTitle: "稍后")
+                if alert.runModal() == .alertFirstButtonReturn { modelField.stringValue = chooser.stringValue }
+            }
             return toolText("已获取 \(models.count) 个模型；也可手动填写模型 ID。", "Fetched \(models.count) models; manual model IDs are also supported.")
         }
+    }
+    private func validateConnection(_ provider: AIProviderConfiguration, credentials: AICredentials) async throws {
+        var test = provider; test.maxOutputTokens = min(test.maxOutputTokens, 1024)
+        var finished = false
+        for try await event in client.stream(provider: test, credentials: credentials, messages: [.init(role: .user, text: "Reply briefly with OK.")], system: "You are testing an API connection.") {
+            if case .finished(.stop) = event { finished = true }
+        }
+        guard finished else { throw AIError.incompleteResponse }
     }
     private func testConnection() {
         guard let (provider, credentials) = capture() else { return }

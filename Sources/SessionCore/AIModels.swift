@@ -45,7 +45,7 @@ public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendabl
     public var streaming = true
     public var chatTokenField = AIChatTokenField.maxTokens
     public var allowHTTP = false
-    public init(name: String = "OpenAI", kind: AIProtocolKind = .openAIChat) {
+    public init(name: String = "OpenAI", kind: AIProtocolKind = .openAIResponses) {
         self.name = name; self.kind = kind; baseURL = kind.defaultBaseURL
     }
     public func validate(requireModel: Bool = true) throws {
@@ -125,6 +125,7 @@ public struct AIMessage: Codable, Equatable, Identifiable, Sendable {
     public var providerName: String?
     public var model: String?
     public var usage: AIUsage?
+    public var toolRecord: AIToolRecord?
     public var createdAt = Date()
     public init(role: AIMessageRole, text: String, context: String = "", status: AIMessageStatus = .complete, target: AITerminalTarget? = nil) {
         self.role = role; self.text = text; self.context = context; self.status = status; self.target = target
@@ -140,10 +141,12 @@ public struct AIConversation: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var messages: [AIMessage] = []
     public var providerID: UUID?
+    public var selectedModel: String?
     public var updatedAt = Date()
     public init(profileID: UUID?, endpoint: String, title: String) { self.profileID = profileID; self.endpoint = endpoint; self.title = title }
     public func validate() throws {
-        guard version == 1, messages.count <= 2000, title.utf8.count <= 512, endpoint.utf8.count <= 4096,
+        guard version == 1, selectedModel.map({ $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) ?? true,
+              messages.count <= 2000, title.utf8.count <= 512, endpoint.utf8.count <= 4096,
               Set(messages.map(\.id)).count == messages.count,
               messages.allSatisfy({ $0.text.utf8.count <= 1048576 && $0.context.utf8.count <= 65536 })
         else { throw AIError.invalidHistory }
@@ -160,11 +163,12 @@ public struct AIUsage: Codable, Equatable, Sendable {
     }
 }
 public enum AIFinishReason: String, Sendable { case stop, length, blocked, toolCall }
-public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsage), finished(AIFinishReason) }
+public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsage), toolTurn(AIToolTurn), finished(AIFinishReason) }
 
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
     case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
+    case service(Int, String), toolDenied(String)
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
@@ -180,6 +184,14 @@ public enum AIError: Error, LocalizedError, Equatable, Sendable {
         case .http(let code): "AI 请求失败（HTTP \(code)）。401/403：认证；404：地址或模型；429：限流；5xx：服务异常 / AI HTTP error."
         case .network(let code): "AI 网络请求失败（\(code)），请检查地址、网络和系统代理 / AI network error."
         case .storageUnavailable: "无法安全读写 AI 数据或钥匙串；未覆盖原数据 / AI storage or Keychain is unavailable."
+        case .service(let status, let code):
+            switch code {
+            case "insufficient_quota": "账户额度不足，请检查 API 余额与项目预算。"
+            case "unsupported_parameter", "unsupported_value": "模型不支持当前参数，请在高级设置中清空温度等可选参数，或切换协议。"
+            case "model_not_found": "当前 Key 无权使用此模型，请刷新列表并选择其他模型。"
+            default: "AI 请求失败（HTTP \(status)，\(code)）。请检查模型权限、地址与协议。"
+            }
+        case .toolDenied(let reason): reason
         }
     }
 }

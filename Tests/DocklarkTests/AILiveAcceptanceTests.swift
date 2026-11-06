@@ -130,7 +130,7 @@ final class AILiveAcceptanceTests: XCTestCase {
             } catch { record(name, "FAIL", (error as? AIError)?.localizedDescription ?? "request failed") }
         }
         // Explicit advanced setting is also checked; it does not silently hide a broken default.
-        provider.chatTokenField = .maxCompletionTokens
+        provider.kind = .openAIChat; provider.chatTokenField = .maxCompletionTokens
         do {
             let first = try await exchange(client, provider: provider, credentials: credentials, messages: [.init(role: .user, text: "请只回复：连接正常")])
             let second = try await exchange(client, provider: provider, credentials: credentials, messages: [.init(role: .user, text: "请只回复：连接正常"), .init(role: .assistant, text: first), .init(role: .user, text: "请再只回复：多轮正常")])

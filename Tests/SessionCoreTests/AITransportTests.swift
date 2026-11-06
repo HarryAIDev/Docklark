@@ -42,7 +42,7 @@ final class AITransportTests: XCTestCase {
         return AIClient(transport: URLSessionAITransport(configuration: configuration))
     }
     private func provider(_ path: String) -> AIProviderConfiguration {
-        var provider = AIProviderConfiguration(); provider.model = "fake"; provider.endpointOverride = "https://ai-tests.invalid" + path
+        var provider = AIProviderConfiguration(kind: .openAIChat); provider.model = "fake"; provider.endpointOverride = "https://ai-tests.invalid" + path
         provider.authentication = .none; return provider
     }
     func testURLSessionDelegateDeliversSplitUTF8SSEAndCompletes() async throws {

@@ -203,6 +203,10 @@ final class WorkspaceToolPanels: NSViewController {
     }
     private func makeInspector(_ workspace: SessionWindowController) -> ResourceInspectorController {
         let controller = ResourceInspectorController(sessionProvider: { [weak workspace] in workspace?.selected })
+        controller.onAnalyze = { [weak self] snapshot in
+            guard let self else { return }; wantsAssistant = true; reconcile()
+            assistantController()?.offerResourceSnapshot(snapshot)
+        }
         controller.onOpenProcesses = { [weak workspace] in
             guard let workspace else { return }
             ToolCenterCoordinator.shared.show(store: workspace.store, page: .processes, workspace: workspace, session: workspace.selected)

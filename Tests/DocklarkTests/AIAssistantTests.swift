@@ -51,7 +51,7 @@ final class AIAssistantTests: XCTestCase {
     }
     private func store() throws -> AIStore { AIStore(directory: try directory(), vault: TestAIVault()) }
     private func configuredStore() async throws -> AIStore {
-        let store = try store(); var provider = AIProviderConfiguration(); provider.model = "fake-model"
+        let store = try store(); var provider = AIProviderConfiguration(kind: .openAIChat); provider.model = "fake-model"
         try await store.save(provider, credentials: .init(apiKey: "fake-private-api-key", headers: ["X-Secret": "fake-header-secret"]), makeDefault: true)
         return store
     }
@@ -81,14 +81,14 @@ final class AIAssistantTests: XCTestCase {
         let directory = try directory(), url = directory.appendingPathComponent("providers.json"), original = Data("not-json".utf8)
         try original.write(to: url)
         let store = AIStore(directory: directory, vault: TestAIVault()); XCTAssertNotNil(store.error)
-        var provider = AIProviderConfiguration(); provider.model = "fake"
+        var provider = AIProviderConfiguration(kind: .openAIChat); provider.model = "fake"
         do { try await store.save(provider, credentials: .init(apiKey: "fake"), makeDefault: true); XCTFail("Must remain read-only") } catch {}
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
     func testTerminationDrainWaitsForHistoryWritesAfterStoppingGeneration() async throws {
         let vault = PausingAIHistoryVault(), transport = ControlledAITransport()
         let store = AIStore(directory: try directory(), vault: vault)
-        var provider = AIProviderConfiguration(); provider.model = "fake"; provider.authentication = .none
+        var provider = AIProviderConfiguration(kind: .openAIChat); provider.model = "fake"; provider.authentication = .none
         try await store.save(provider, credentials: .init(), makeDefault: true)
         let model = AIAssistantModel(store: store, client: AIClient(transport: transport)); model.follow(environment("drain-host"))
         let id = try XCTUnwrap(model.activeID)

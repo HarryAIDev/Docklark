@@ -38,7 +38,7 @@ public enum AIWireProtocol {
     }
 
     public static func request(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String,
-                               models: Bool = false) throws -> URLRequest {
+                               models: Bool = false, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = []) throws -> URLRequest {
         try provider.validate(requireModel: !models); try credentials.validate()
         var request = URLRequest(url: try endpoint(provider, models: models), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: provider.timeout)
         request.httpMethod = models ? "GET" : "POST"
@@ -92,6 +92,7 @@ public enum AIWireProtocol {
                 var options = body["options"] as! [String: Any]; options["temperature"] = temperature; body["options"] = options
             } else { body["temperature"] = temperature }
         }
+        try AIToolWire.apply(to: &body, kind: provider.kind, tools: tools, exchanges: exchanges)
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
@@ -117,7 +118,11 @@ public struct AIResponseDecoder: Sendable {
     private var finishReason: AIFinishReason?
     private var hasText = false
     private var sawTerminalEvent = false
-    public init(kind: AIProtocolKind, streaming: Bool) { self.kind = kind; self.streaming = streaming }
+    private var tools: AIToolAccumulator?
+    public init(kind: AIProtocolKind, streaming: Bool, captureTools: Bool = false) {
+        self.kind = kind; self.streaming = streaming
+        if captureTools { tools = AIToolAccumulator(kind: kind) }
+    }
     public mutating func consume(_ data: Data) throws -> [AIStreamEvent] {
         received += data.count
         guard received <= 4 * 1024 * 1024 else { throw AIError.responseTooLarge }
@@ -142,7 +147,10 @@ public struct AIResponseDecoder: Sendable {
             }
             events += try flushEvent()
         } else { events += try decode(pending); pending = Data() }
-        guard let reason = finishReason else { throw AIError.incompleteResponse }
+        guard var reason = finishReason else { throw AIError.incompleteResponse }
+        if reason == .stop || reason == .toolCall, let turn = try tools?.finish() {
+            events.append(.toolTurn(turn)); reason = .toolCall
+        }
         if streaming && (kind == .anthropic || kind == .openAIChat), !sawTerminalEvent { throw AIError.incompleteResponse }
         guard hasText || reason != .stop else { throw AIError.invalidResponse }
         events.append(.finished(reason)); return events
@@ -179,6 +187,7 @@ public struct AIResponseDecoder: Sendable {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIError.invalidResponse }
         guard value["error"] == nil || value["error"] is NSNull else { throw AIError.invalidResponse }
         guard value["type"] as? String != "error" else { throw AIError.invalidResponse }
+        tools?.consume(value, streaming: streaming)
         var result: [AIStreamEvent] = []
         func text(_ string: String?) { if let string, !string.isEmpty { result.append(.text(string)) } }
         func usage(_ item: [String: Any]?, input: String, output: String) {
@@ -235,7 +244,7 @@ public struct AIResponseDecoder: Sendable {
             usage(value["usageMetadata"] as? [String: Any], input: "promptTokenCount", output: "candidatesTokenCount")
         case .ollama:
             let message = value["message"] as? [String: Any]; text(message?["content"] as? String)
-            if message?["tool_calls"] != nil { finishReason = .toolCall }
+            if let calls = message?["tool_calls"] as? [Any], !calls.isEmpty { finishReason = .toolCall }
             if value["done"] as? Bool == true {
                 if finishReason != .toolCall { reason(value["done_reason"] as? String ?? "stop") }
                 usage(value, input: "prompt_eval_count", output: "eval_count")

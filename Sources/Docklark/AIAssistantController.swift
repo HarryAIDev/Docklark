@@ -10,6 +10,11 @@ final class AIAssistantController: NSViewController {
     let targetLabel = NSTextField(wrappingLabelWithString: "")
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let contextLabel = NSTextField(wrappingLabelWithString: "")
+    private let modePicker = NSPopUpButton()
+    private var modelChooser: AIModelChooser?
+    private var remoteExecutor: AIRemoteExecutor?
+    private var pickerSignature = ""
+    private let starters = NSStackView()
     private let basics = NSButton(checkboxWithTitle: toolText("附带基础信息", "Include environment"), target: nil, action: nil)
     private let messages = ToolDocumentStack()
     private let scroll = NSScrollView()
@@ -30,6 +35,11 @@ final class AIAssistantController: NSViewController {
     init(workspace: SessionWindowController, store: AIStore? = nil, client: AIClient = AIClient()) {
         self.workspace = workspace; model = AIAssistantModel(store: store ?? AIStore.forCatalog(workspace.store), client: client)
         super.init(nibName: nil, bundle: nil)
+        let executor = AIRemoteExecutor(workspace: workspace); remoteExecutor = executor
+        model.toolExecutor = { [weak executor, weak workspace] call, target, directory in
+            guard let executor, workspace?.session(target.sessionID)?.canOpenSFTP == true else { throw AIError.toolDenied("请先连接 SSH；本地终端当前使用仅生成命令。") }
+            return try await executor.execute(call, target: target, directory: directory)
+        }
         build(); model.onChanged = { [weak self] in self?.refresh() }; refreshSession()
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: AIStore.changed, object: model.store)
     }
@@ -54,13 +64,21 @@ final class AIAssistantController: NSViewController {
         messages.translatesAutoresizingMaskIntoConstraints = false; messages.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         basics.state = .on
-        let selection = ActionButton(toolText("添加选区", "Selection")) { [weak self] in self?.attachSelection() }
-        let recent = ActionButton(toolText("最近输出", "Output")) { [weak self] in self?.attachOutput() }
-        let preview = ActionButton(toolText("预览", "Preview")) { [weak self] in self?.previewContext() }
-        let clear = ActionButton(toolText("移除", "Remove")) { [weak self] in
-            guard let self, let id = model.activeID else { return }; attachments[id] = nil; refresh()
+        let range = ActionButton("查询范围…") { [weak self] in self?.chooseDirectory() }
+        range.identifier = .init("Docklark.AI.Scope")
+        // Keep context actions available without four permanent buttons above the editor.
+        let contextMenu = ActionButton("＋") { [weak self] in
+            guard let self else { return }
+            let menu = NSMenu()
+            menu.addItem(ActionMenuItem(toolText("添加选区", "Add selection")) { [weak self] in self?.attachSelection() })
+            menu.addItem(ActionMenuItem(toolText("最近输出", "Recent output")) { [weak self] in self?.attachOutput() })
+            menu.addItem(ActionMenuItem(toolText("预览上下文", "Preview context")) { [weak self] in self?.previewContext() })
+            menu.addItem(ActionMenuItem(toolText("移除附件", "Remove attachment")) { [weak self] in guard let self, let id = model.activeID else { return }; attachments[id] = nil; refresh() })
+            let environment = ActionMenuItem(toolText("附带基础信息", "Include environment")) { [weak self] in guard let self else { return }; basics.state = basics.state == .on ? .off : .on }
+            environment.state = basics.state; menu.addItem(environment)
+            menu.popUp(positioning: nil, at: NSPoint(x: 12, y: 100), in: view)
         }
-        let contextRow = NSStackView(views: [selection, recent, preview, clear]); contextRow.spacing = 6
+        contextMenu.setAccessibilityLabel(toolText("添加与预览上下文", "Attach and preview context"))
         contextLabel.font = .systemFont(ofSize: 11); contextLabel.textColor = .secondaryLabelColor
         input.isRichText = false; input.font = .systemFont(ofSize: 13); input.allowsUndo = true
         input.isAutomaticQuoteSubstitutionEnabled = false; input.isAutomaticDashSubstitutionEnabled = false
@@ -69,7 +87,7 @@ final class AIAssistantController: NSViewController {
         input.onSubmit = { [weak self] in self?.send() }
         input.onCancel = { [weak self] in guard let self, self.model.isGenerating else { return false }; self.model.stop(); return true }
         input.setAccessibilityLabel(toolText("向 AI 提问", "Ask AI")); input.identifier = .init("Docklark.AI.Input")
-        input.toolTip = toolText("Enter 发送；Shift+Enter 换行。AI 命令需填入底部命令框后手动发送。", "Enter sends; Shift+Enter inserts a newline. Generated commands must be staged and sent manually.")
+        input.toolTip = "Enter 发送；Shift+Enter 换行。只读查询自动执行，其他操作先确认。"
         let editor = NSScrollView(); editor.documentView = input; editor.hasVerticalScroller = true; editor.borderType = .bezelBorder
         editor.heightAnchor.constraint(equalToConstant: 84).isActive = true
         sendButton = ActionButton(toolText("发送", "Send")) { [weak self] in self?.send() }
@@ -78,16 +96,47 @@ final class AIAssistantController: NSViewController {
         sendButton.identifier = .init("Docklark.AI.Send"); stopButton.identifier = .init("Docklark.AI.Stop")
         let actions = NSStackView(views: [sendButton!, stopButton!, retryButton!]); actions.spacing = 8
         statusLabel.font = .systemFont(ofSize: 11); statusLabel.textColor = .secondaryLabelColor; statusLabel.maximumNumberOfLines = 4
-        let root = NSStackView(views: [titleRow, targetLabel, providerPicker, scroll, basics, contextRow, contextLabel, editor, actions, statusLabel])
+        modePicker.addItems(withTitles: ["只读自动 · 修改确认", "仅生成命令"])
+        modePicker.target = self; modePicker.action = #selector(modeChanged)
+        modePicker.identifier = .init("Docklark.AI.Mode")
+        let permissions = NSStackView(views: [contextMenu, modePicker, range]); permissions.spacing = 6
+        starters.orientation = .vertical; starters.alignment = .leading; starters.spacing = 4
+        for (title, prompt) in [("查看当前目录", "请列出已确认目录下的文件，并说明目录路径。"), ("检查磁盘", "请查询磁盘容量和可用空间，指出需要关注的挂载点。"), ("查看资源", "请查询当前连接入口主机的 CPU、内存和负载。"), ("解释选中内容", "请解释附件中的终端输出，给出下一步建议。"), ("分析日志", "请分析已确认目录中的日志；先列出日志文件再选择相关文件。") ] {
+            let button = ActionButton(title) { [weak self] in
+                guard let self else { return }; if title == "解释选中内容" { attachSelection() }
+                input.replaceDraft(with: prompt); input.window?.makeFirstResponder(input)
+            }; starters.addArrangedSubview(button)
+        }
+        let root = NSStackView(views: [titleRow, targetLabel, scroll, starters, contextLabel, editor, providerPicker, permissions, actions, statusLabel])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
-        for child in [titleRow, targetLabel, providerPicker, scroll, contextRow, contextLabel, editor, actions, statusLabel] {
+        for child in [titleRow, targetLabel, providerPicker, scroll, starters, permissions, contextLabel, editor, actions, statusLabel] {
             child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         }
         pin(root, to: view, inset: 12)
     }
     @objc private func configurationChanged() { refresh() }
+    @objc private func modeChanged() { model.agentMode = modePicker.indexOfSelectedItem == 0 ? .readOnly : .suggest }
     @objc private func providerChanged() {
-        if let id = providerPicker.selectedItem?.representedObject as? UUID { model.selectProvider(id) }
+        guard !model.isGenerating else { return }
+        if let choice = providerPicker.selectedItem?.representedObject as? String, let split = choice.firstIndex(of: "|"), let id = UUID(uuidString: String(choice[..<split])) {
+            model.selectModel(providerID: id, model: String(choice[choice.index(after: split)...]))
+        } else if providerPicker.selectedItem?.title == "搜索／管理模型…" {
+            let chooser = AIModelChooser(store: model.store, client: AIClient()); modelChooser = chooser
+            chooser.choose(provider: model.provider) { [weak self] id, name in self?.model.selectModel(providerID: id, model: name) }
+            modelChooser = nil; pickerSignature = ""; refresh()
+        } else { showSettings() }
+    }
+    private func chooseDirectory() {
+        guard !model.isGenerating, let target = model.environment?.target else { return }
+        let field = NSTextField(string: model.confirmedDirectory ?? "")
+        field.placeholderString = "例如 /root、/home/demo 或 /var/log"; field.frame.size = NSSize(width: 480, height: 28)
+        let alert = NSAlert(); alert.messageText = "确认 AI 查询目标与目录"
+        alert.informativeText = target.endpoint + "\n查询通过此 SSH 登录入口执行，不跟随终端里的二次 SSH 或容器。请输入允许读取文件的绝对目录；这不改变终端目录。"
+        alert.accessoryView = field; alert.addButton(withTitle: "使用此范围"); alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn, target == model.environment?.target {
+            do { try model.confirmDirectory(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            catch { model.setNotice(error.localizedDescription) }
+        }
     }
     func refreshSession() { guard !ended, let workspace else { return }; model.follow(.capture(workspace)) }
     private func refresh() {
@@ -100,18 +149,31 @@ final class AIAssistantController: NSViewController {
         }
         targetLabel.stringValue = (model.environment?.title ?? "") + "\n" + (model.environment?.endpoint ?? toolText("未关联终端", "No terminal"))
         targetLabel.toolTip = toolText("这里显示连接入口；堡垒机、二次 SSH 或容器环境可能不同。", "This is the connection entry; a nested SSH, bastion or container may have a different environment.")
-        let previousID = model.provider?.id
-        providerPicker.removeAllItems()
-        for provider in model.store.configuration.providers {
-            let item = NSMenuItem(title: provider.name + " · " + provider.model, action: nil, keyEquivalent: "")
-            item.representedObject = provider.id; providerPicker.menu?.addItem(item)
+        let signature = (model.provider.map { $0.id.uuidString + $0.model } ?? "") + model.store.configuration.providers.map { $0.id.uuidString + $0.name + model.store.modelIDs(for: $0).joined() }.joined()
+        if signature != pickerSignature || providerPicker.numberOfItems == 0 {
+            pickerSignature = signature; providerPicker.removeAllItems()
+            for provider in model.store.configuration.providers {
+                let ids = model.store.modelIDs(for: provider)
+                let recent = model.store.modelLibrary.recent[provider.id.uuidString] ?? []
+                let favorite = model.store.modelLibrary.favorites[provider.id.uuidString] ?? []
+                let selected = model.provider?.id == provider.id ? [model.provider!.model] : []
+                var seen = Set<String>()
+                for name in (selected + favorite + recent + [provider.model] + Array(ids.prefix(10))).filter({ seen.insert($0).inserted && !$0.isEmpty }) {
+                    let info = AIModelDescriptor(id: name)
+                    let item = NSMenuItem(title: (favorite.contains(name) ? "★ " : "") + provider.name + " · " + name + (info.toolSupport == nil ? " · 未验证" : ""), action: nil, keyEquivalent: "")
+                    item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
+                    if model.provider?.id == provider.id && model.provider?.model == name { providerPicker.select(item) }
+                }
+            }
+            if model.store.configuration.providers.isEmpty { providerPicker.addItem(withTitle: "添加供应商…") }
+            else { providerPicker.menu?.addItem(.separator()); providerPicker.addItem(withTitle: "搜索／管理模型…") }
         }
-        if let item = providerPicker.itemArray.first(where: { $0.representedObject as? UUID == previousID }) { providerPicker.select(item) }
-        else { providerPicker.addItem(withTitle: toolText("请在设置中添加模型", "Add a model in Settings")); providerPicker.selectItem(at: providerPicker.numberOfItems - 1) }
+        starters.isHidden = model.active?.messages.isEmpty != true
+        modePicker.isEnabled = !model.isGenerating
         providerPicker.isEnabled = !model.isGenerating; sendButton.isEnabled = !model.isGenerating
         stopButton.isEnabled = model.isGenerating; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
         let content = model.activeID.flatMap { attachments[$0] } ?? ""
-        contextLabel.stringValue = content.isEmpty ? toolText("终端输出不会自动发送。", "Terminal output is not sent automatically.") : toolText("已附加 \(content.utf8.count) 字节 · 可预览／移除", "Attached \(content.utf8.count) bytes · preview or remove")
+        contextLabel.stringValue = (model.confirmedDirectory.map { "查询目录：" + $0 } ?? "文件查询前请设置查询范围。") + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
         statusLabel.stringValue = model.notice
         let wasAtBottom = scroll.documentVisibleRect.maxY >= messages.bounds.height - 40
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }
@@ -124,7 +186,7 @@ final class AIAssistantController: NSViewController {
         for (index, message) in displayed.enumerated() {
             if let row = rows[message.id] { row.update(message) }
             else {
-                let row = AIMessageRow(message: message, stage: { [weak self] text, source in self?.stage(text, source: source) }, save: { [weak self] in self?.saveCommand($0) })
+                let row = AIMessageRow(message: message, stage: { [weak self] text, source in self?.stage(text, source: source) }, save: { [weak self] in self?.saveCommand($0) }, execute: { [weak self] text, source in self?.executeCommand(text, source: source) })
                 rows[message.id] = row; messages.insertArrangedSubview(row, at: index + 1)
                 row.widthAnchor.constraint(equalTo: messages.widthAnchor, constant: -8).isActive = true
             }
@@ -194,6 +256,17 @@ final class AIAssistantController: NSViewController {
         }
         _ = workspace.commandController.stageAICommand(text, target: target)
     }
+    private func executeCommand(_ command: String, source: AIMessage) {
+        guard !model.isGenerating else { return }
+        if model.confirmedDirectory == nil { chooseDirectory() }
+        guard let directory = model.confirmedDirectory, let target = model.environment?.target else { return }
+        model.executeCommand(command, target: target, directory: directory)
+    }
+    func offerResourceSnapshot(_ snapshot: String) {
+        refreshSession(); appendContext(snapshot, label: "资源快照（带采集时间）")
+        input.replaceDraft(with: "请根据这份资源快照解释主机状态，区分已知数据与推测，并给出建议。")
+        input.window?.makeFirstResponder(input)
+    }
     private func saveCommand(_ text: String) {
         guard let workspace else { return }
         let command = QuickCommand(name: String(text.split(separator: "\n").first?.prefix(60) ?? "AI"), text: text, mode: .preview)
@@ -250,54 +323,51 @@ final class AIAssistantController: NSViewController {
 
 @MainActor
 private final class AIMessageRow: NSView {
-    private let header = NSTextField(labelWithString: "")
-    private let body = NSTextField(wrappingLabelWithString: "")
-    private let actions = NSStackView()
+    private let root = NSStackView()
     private var message: AIMessage?
     private let stage: (String, AIMessage) -> Void
     private let save: (String) -> Void
-    init(message: AIMessage, stage: @escaping (String, AIMessage) -> Void, save: @escaping (String) -> Void) {
-        self.stage = stage; self.save = save
-        super.init(frame: .zero)
-        header.font = .systemFont(ofSize: 11, weight: .semibold); header.textColor = .secondaryLabelColor
-        body.isSelectable = true; body.font = .systemFont(ofSize: 13); body.maximumNumberOfLines = 0
-        actions.orientation = .vertical; actions.alignment = .leading; actions.spacing = 6
-        let root = NSStackView(views: [header, body, actions]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 6
-        for view in [header, body, actions] { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        pin(root, to: self); update(message)
+    private let execute: (String, AIMessage) -> Void
+    init(message: AIMessage, stage: @escaping (String, AIMessage) -> Void, save: @escaping (String) -> Void, execute: @escaping (String, AIMessage) -> Void) {
+        self.stage = stage; self.save = save; self.execute = execute; super.init(frame: .zero)
+        root.orientation = .vertical; root.alignment = .leading; root.spacing = 6; pin(root, to: self); update(message)
     }
-    required init?(coder: NSCoder) { fatalError("Use init(message:stage:save:)") }
+    required init?(coder: NSCoder) { fatalError("Use init") }
+    private func add(_ view: NSView) { root.addArrangedSubview(view); view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
     func update(_ message: AIMessage) {
         guard self.message != message else { return }; self.message = message
-        let state: String
-        switch message.status {
-        case .complete: state = ""
-        case .streaming: state = toolText(" · 生成中", " · Generating")
-        case .interrupted: state = toolText(" · 已停止", " · Stopped")
-        case .failed: state = toolText(" · 未完成", " · Failed")
-        case .truncated: state = toolText(" · 回答不完整", " · Incomplete")
+        root.arrangedSubviews.forEach { root.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let name = message.role == .user ? "你" : (message.providerName ?? "AI") + " · " + (message.model ?? "")
+        let title = NSTextField(labelWithString: name + (message.status == .complete ? "" : " · " + (message.status == .streaming ? "处理中" : message.status == .interrupted ? "已停止" : message.status == .failed ? "未完成" : "回答不完整")))
+        title.font = .systemFont(ofSize: 11, weight: .semibold); title.textColor = .secondaryLabelColor; add(title)
+        if let record = message.toolRecord {
+            let summary = NSTextField(wrappingLabelWithString: record.name + " · " + record.state + " · " + record.date.formatted(date: .omitted, time: .shortened) + "\n" + (message.target?.endpoint ?? "") + "\n目录：" + record.directory + (record.command.isEmpty ? "" : "\n" + record.command))
+            summary.font = .monospacedSystemFont(ofSize: 11, weight: .regular); summary.isSelectable = true; add(summary)
+            let output = NSTextField(wrappingLabelWithString: record.output); output.isSelectable = true; output.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            output.isHidden = true
+            let toggle = ActionButton("展开／收起原始结果") { output.isHidden.toggle() }; add(toggle); add(output)
+            root.detachesHiddenViews = true; return
         }
-        header.stringValue = (message.role == .user ? toolText("你", "You") : (message.providerName ?? "AI") + " · " + (message.model ?? "")) + state
-        if let usage = message.usage { header.toolTip = "Token: \(usage.inputTokens.map(String.init) ?? "—") / \(usage.outputTokens.map(String.init) ?? "—")" }
-        body.attributedStringValue = AIMarkdownRenderer.render(AIContextPolicy.bounded(message.text.isEmpty ? "…" : message.text, maximumBytes: 65536))
-        for child in actions.arrangedSubviews { actions.removeArrangedSubview(child); child.removeFromSuperview() }
-        if !message.context.isEmpty {
-            let attached = NSTextField(labelWithString: toolText("已包含上下文 · \(message.context.utf8.count) 字节", "Context included · \(message.context.utf8.count) bytes"))
-            attached.font = .systemFont(ofSize: 10); attached.textColor = .secondaryLabelColor; actions.addArrangedSubview(attached)
-        }
-        let copyAll = ActionButton(toolText("复制回答", "Copy message")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string) }
-        actions.addArrangedSubview(copyAll)
-        for (index, block) in AICommandPolicy.blocks(in: message).prefix(32).enumerated() {
-            let copy = ActionButton(toolText("复制代码 \(index + 1)", "Copy code \(index + 1)")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(block.text, forType: .string) }
-            var buttons: [NSView] = [copy]
-            if block.isShell, (try? AICommandPolicy.validate(block.text)) != nil {
-                let insert = ActionButton(toolText("填入命令框", "Stage command")) { [weak self] in self?.stage(block.text, message) }
-                insert.identifier = .init("Docklark.AI.StageCommand")
-                let save = ActionButton(toolText("存为快捷命令", "Save command")) { [weak self] in self?.save(block.text) }
-                buttons += [insert, save]
+        for part in AIMessagePart.parse(AIContextPolicy.bounded(message.text.isEmpty ? "…" : message.text, maximumBytes: 65536)) {
+            switch part {
+            case .text(let text):
+                let body = NSTextField(wrappingLabelWithString: ""); body.isSelectable = true; body.attributedStringValue = AIMarkdownRenderer.render(text); add(body)
+            case .code(let block):
+                let code = NSTextField(wrappingLabelWithString: block.text); code.isSelectable = true; code.font = .monospacedSystemFont(ofSize: 12, weight: .regular); add(code)
+                guard message.status == .complete, message.role == .assistant else { continue }
+                let copy = ActionButton("复制代码") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(block.text, forType: .string) }
+                var buttons: [NSView] = [copy]
+                if block.isShell, (try? AICommandPolicy.validate(block.text)) != nil {
+                    let insert = ActionButton("填入命令框") { [weak self] in self?.stage(block.text, message) }; insert.identifier = .init("Docklark.AI.StageCommand")
+                    let run = ActionButton("执行…") { [weak self] in self?.execute(block.text, message) }; run.identifier = .init("Docklark.AI.ExecuteCommand")
+                    buttons += [insert, run]
+                }
+                let actions = NSStackView(views: buttons); actions.spacing = 4; add(actions)
+                if block.isShell { add(ActionButton("存为快捷命令") { [weak self] in self?.save(block.text) }) }
             }
-            let row = NSStackView(views: buttons); row.spacing = 5; actions.addArrangedSubview(row)
         }
+        if !message.context.isEmpty { add(NSTextField(labelWithString: "已包含上下文 · \(message.context.utf8.count) 字节")) }
+        add(ActionButton("复制回答") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string) })
     }
 }
 

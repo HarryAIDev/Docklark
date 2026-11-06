@@ -41,6 +41,7 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public var filesystemError: String?
     public var cpuBreakdown: [Double]?
     public var perCorePercent: [String: Double] = [:]
+    public var diskActivity: [String: DiskActivity] = [:]
     public var blockRates: [String: NetworkRate] = [:]
     public var history = MetricsHistory()
     public var isStale = false
@@ -172,6 +173,7 @@ public final class ResourceMonitor {
                 self.presentation.networkRates = sample.networkRates(since: self.previous)
                 self.presentation.cpuBreakdown = sample.cpuBreakdown(since: self.previous)
                 self.presentation.perCorePercent = [:]; self.presentation.blockRates = [:]
+                self.presentation.diskActivity = sample.diskActivity(since: self.previous)
                 if let old = self.previous, old.bootTime == sample.bootTime, old.hostname == sample.hostname, sample.uptime > old.uptime {
                     for (name, ticks) in sample.perCoreTicks {
                         if let before = old.perCoreTicks[name], before.count == ticks.count, ticks.count >= 5,
@@ -194,7 +196,7 @@ public final class ResourceMonitor {
                     self.presentation.networkHistory[interface.name] = history
                 }
                 let rate = sample.defaultInterface.flatMap { self.presentation.networkRates[$0] }
-                self.presentation.history.append(.init(date: collectedAt, cpu: self.presentation.cpuPercent, memory: sample.memoryPercent, received: rate?.received, sent: rate?.sent))
+                self.presentation.history.append(.init(date: collectedAt, cpu: self.presentation.cpuPercent, memory: sample.memoryPercent, received: rate?.received, sent: rate?.sent, load: sample.load))
                 self.previous = sample; self.presentation.sample = sample
                 self.presentation.updatedAt = collectedAt; self.presentation.isStale = false; self.presentation.collectionError = nil
                 self.presentation.message = L10n.text("resource_monitor.monitoring_host", "\(sample.hostname)")

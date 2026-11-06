@@ -58,6 +58,31 @@ public struct BlockDeviceCounters: Equatable, Sendable {
     public let name: String
     public let readBytes: UInt64
     public let writtenBytes: UInt64
+    public var readOperations: UInt64? = nil
+    public var writeOperations: UInt64? = nil
+    public var readMilliseconds: UInt64? = nil
+    public var writeMilliseconds: UInt64? = nil
+}
+public struct DiskActivity: Equatable, Sendable {
+    public var operationsPerSecond: Double
+    public var averageMilliseconds: Double?
+}
+extension RemoteMetricsSample {
+    public func diskActivity(since previous: Self?) -> [String: DiskActivity] {
+        guard let previous, hostname == previous.hostname, bootTime == previous.bootTime, platform == previous.platform, uptime > previous.uptime else { return [:] }
+        var result: [String: DiskActivity] = [:]
+        for device in blockDevices {
+            guard let old = previous.blockDevices.first(where: { $0.name == device.name }),
+                  let reads = device.readOperations, let oldReads = old.readOperations, reads >= oldReads,
+                  let writes = device.writeOperations, let oldWrites = old.writeOperations, writes >= oldWrites,
+                  let readTime = device.readMilliseconds, let oldReadTime = old.readMilliseconds, readTime >= oldReadTime,
+                  let writeTime = device.writeMilliseconds, let oldWriteTime = old.writeMilliseconds, writeTime >= oldWriteTime else { continue }
+            let operations = Double(reads - oldReads) + Double(writes - oldWrites)
+            let milliseconds = Double(readTime - oldReadTime) + Double(writeTime - oldWriteTime)
+            result[device.name] = .init(operationsPerSecond: operations / (uptime - previous.uptime), averageMilliseconds: operations > 0 ? milliseconds / operations : nil)
+        }
+        return result
+    }
 }
 public struct MetricsHistoryPoint: Equatable, Sendable {
     public let date: Date
@@ -65,7 +90,9 @@ public struct MetricsHistoryPoint: Equatable, Sendable {
     public let memory: Double?
     public let received: Double?
     public let sent: Double?
-    public init(date: Date, cpu: Double?, memory: Double?, received: Double?, sent: Double?) {
+    public var load: [Double] = []
+    public init(date: Date, cpu: Double?, memory: Double?, received: Double?, sent: Double?, load: [Double] = []) {
+        self.load = load
         self.date = date
         self.cpu = cpu
         self.memory = memory
@@ -146,10 +173,12 @@ extension RemoteMetricsSample {
                         device: f[1], mount: f[6], totalKiB: total, availableKiB: min(total, free),
                         usedPercent: percent,
                         inodePercent: Double(f[5]).flatMap { $0.isFinite && (0...100).contains($0) ? $0 : nil }))
-            } else if key == "block", f.count == 4, blockDevices.count < 128,
+            } else if key == "block", (f.count == 4 || f.count == 8), blockDevices.count < 128,
                 let read = UInt64(f[2]), let write = UInt64(f[3])
             {
-                blockDevices.append(.init(name: f[1], readBytes: read, writtenBytes: write))
+                var device = BlockDeviceCounters(name: f[1], readBytes: read, writtenBytes: write)
+                if f.count == 8 { device.readOperations = UInt64(f[4]); device.writeOperations = UInt64(f[5]); device.readMilliseconds = UInt64(f[6]); device.writeMilliseconds = UInt64(f[7]) }
+                blockDevices.append(device)
             } else if key == "core", f.count >= 6, perCoreTicks.count < 256 {
                 let ticks = f.dropFirst(2).compactMap(UInt64.init)
                 if ticks.count == f.count - 2 { perCoreTicks[f[1]] = Array(ticks.prefix(8)) }
@@ -206,7 +235,7 @@ public enum ExtendedMetricsCommand {
             break
           done
         fi
-        awk '$3 !~ /^(loop|ram|sr|fd)/ && count++<128 {printf "block\t%s\t%.0f\t%.0f\n",$3,$6*512,$10*512}' /proc/diskstats 2>/dev/null
+        awk '$3 !~ /^(loop|ram|sr|fd)/ && count++<128 {printf "block\t%s\t%.0f\t%.0f\t%s\t%s\t%s\t%s\n",$3,$6*512,$10*512,$4,$8,$7,$11}' /proc/diskstats 2>/dev/null
         printf 'DOCKLARK_EXT_END\n'
         """#
     public static let darwin = #"""
