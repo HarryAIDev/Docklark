@@ -162,7 +162,7 @@ final class AIAssistantModel {
             guard let self, runTickets[id] == token else { return }
             stop(id); notices[id] = "本轮已达到 2 分钟上限，请查看已有结果后继续。"; onChanged?()
         }
-        notices[id] = toolText("正在连接模型…", "Connecting to the model…"); onChanged?()
+        notices[id] = toolText("正在读取钥匙串；如系统弹窗，请允许 Docklark…", "Reading Keychain; allow Docklark if macOS asks…"); onChanged?()
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             do {

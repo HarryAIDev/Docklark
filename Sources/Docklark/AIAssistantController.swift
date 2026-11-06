@@ -121,9 +121,13 @@ final class AIAssistantController: NSViewController {
         if let choice = providerPicker.selectedItem?.representedObject as? String, let split = choice.firstIndex(of: "|"), let id = UUID(uuidString: String(choice[..<split])) {
             model.selectModel(providerID: id, model: String(choice[choice.index(after: split)...]))
         } else if providerPicker.selectedItem?.title == "搜索／管理模型…" {
+            guard let window = view.window, modelChooser == nil else { return }
             let chooser = AIModelChooser(store: model.store, client: AIClient()); modelChooser = chooser
-            chooser.choose(provider: model.provider) { [weak self] id, name in self?.model.selectModel(providerID: id, model: name) }
-            modelChooser = nil; pickerSignature = ""; refresh()
+            chooser.choose(provider: model.provider, window: window) { [weak self] choice in
+                guard let self, !ended else { return }
+                if let (id, name) = choice { model.selectModel(providerID: id, model: name) }
+                modelChooser = nil; pickerSignature = ""; refresh()
+            }
         } else { showSettings() }
     }
     private func chooseDirectory() {
@@ -180,7 +184,7 @@ final class AIAssistantController: NSViewController {
         let remaining = max(0, (model.active?.messages.count ?? 0) - displayedMessageLimit)
         earlierButton.isHidden = remaining == 0
         earlierButton.title = toolText("显示较早消息（剩余 \(remaining) 条）", "Show earlier messages (\(remaining) remaining)")
-        let displayed = Array((model.active?.messages ?? []).suffix(displayedMessageLimit))
+        let displayed = Array((model.active?.messages ?? []).suffix(displayedMessageLimit)).filter { !($0.role == .assistant && $0.status == .complete && $0.text.isEmpty && $0.toolRecord == nil) }
         let ids = Set(displayed.map(\.id))
         for (id, row) in rows where !ids.contains(id) { messages.removeArrangedSubview(row); row.removeFromSuperview(); rows.removeValue(forKey: id) }
         for (index, message) in displayed.enumerated() {
@@ -315,7 +319,7 @@ final class AIAssistantController: NSViewController {
         Task { [weak self] in do { try await self?.model.deleteActive() } catch { self?.model.setNotice(AIError.storageUnavailable.localizedDescription) } }
     }
     func stop() {
-        ended = true; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); model.stopAll(); model.onChanged = nil
+        ended = true; modelChooser?.close(); modelChooser = nil; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); model.stopAll(); model.onChanged = nil
         input.isEditable = false; sendButton.isEnabled = false; stopButton.isEnabled = false; retryButton.isEnabled = false
         providerPicker.isEnabled = false; NotificationCenter.default.removeObserver(self)
     }

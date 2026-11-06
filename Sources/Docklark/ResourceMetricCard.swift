@@ -12,6 +12,7 @@ final class ResourceMetricCard: NSBox {
         for view in views { view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
         let disclosure = ActionButton(title) { content.isHidden.toggle() }
         disclosure.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil); disclosure.imagePosition = .imageLeading
+        disclosure.toolTip = toolText("点击折叠或展开此卡片", "Click to collapse or expand this card")
         disclosure.bezelStyle = .recessed; disclosure.font = .systemFont(ofSize: 12, weight: .semibold)
         let stack = NSStackView(views: [disclosure, content]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8; stack.detachesHiddenViews = true
         content.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true

@@ -260,6 +260,8 @@ final class ResourceInspectorController: NSViewController {
         interface.isEnabled = !names.isEmpty
         let net = sample.networkInterfaces.first { $0.name == chosen }, rate = chosen.flatMap { p.networkRates[$0] }
         network.stringValue = "↓ " + MetricFormat.rate(rate?.received) + "   ↑ " + MetricFormat.rate(rate?.sent)
+            + (net.map { "\n累计接收 " + MetricFormat.bytes($0.received) + "\n累计发送 " + MetricFormat.bytes($0.sent)
+                + ($0.addresses.isEmpty ? "" : "\n" + $0.addresses.joined(separator: "\n")) } ?? "")
         netTrend.interfaceName = chosen; netTrend.points = chosen.flatMap { p.networkHistory[$0]?.points } ?? []
         let filesystems = sample.filesystems.filter { allMounts.state == .on || !$0.isAuxiliary }
         renderDisks(filesystems)

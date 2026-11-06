@@ -153,6 +153,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         reloadProviders(selected: id); updateEndpoint(); statusLabel.stringValue = store.error ?? ""
         guard id != nil else { setBusy(false); return }
         let provider = draft; setBusy(true)
+        statusLabel.stringValue = toolText("正在读取钥匙串；如系统弹窗，请允许 Docklark…", "Reading Keychain; allow Docklark if macOS asks…")
         operation = Task { [weak self] in
             guard let self else { return }
             do {
@@ -160,7 +161,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
                 guard ticket == current, !Task.isCancelled else { return }
                 keyField.stringValue = secrets.apiKey
                 let data = try JSONSerialization.data(withJSONObject: secrets.headers, options: [.prettyPrinted, .sortedKeys])
-                headers.string = String(decoding: data, as: UTF8.self); setBusy(false)
+                headers.string = String(decoding: data, as: UTF8.self); statusLabel.stringValue = ""; setBusy(false)
             } catch { guard ticket == current else { return }; statusLabel.stringValue = AIError.storageUnavailable.localizedDescription; setBusy(false); buttons.last?.isEnabled = false }
         }
     }
