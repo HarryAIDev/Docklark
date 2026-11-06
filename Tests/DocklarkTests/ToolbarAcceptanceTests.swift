@@ -27,7 +27,7 @@ final class ToolbarAcceptanceTests: XCTestCase {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             workspace.window?.appearance = NSAppearance(named: appearance)
             toolbar.refresh()
-            for name in ["tools", "quickSwitch", "workbenchSettings", "connectionSidebar", "inspector", "layout",
+            for name in ["tools", "quickSwitch", "workbenchSettings", "connectionSidebar", "inspector", "ai", "layout",
                          "newTab", "terminalColors", "appearance", "monitor", "more", "mode"] {
                 let control = try button(name, in: toolbar)
                 XCTAssertTrue(control.isEnabled, name)

@@ -1,0 +1,247 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public enum AIWireProtocol {
+    public static func endpoint(_ provider: AIProviderConfiguration, models: Bool = false) throws -> URL {
+        if !models, !provider.endpointOverride.isEmpty { return try provider.checkedURL(provider.endpointOverride) }
+        var components = URLComponents(url: try provider.checkedURL(provider.baseURL), resolvingAgainstBaseURL: false)!
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        // Accept a pasted full endpoint without duplicating its suffix.
+        for suffix in ["/chat/completions", "/responses", "/messages", "/chat", "/tags", "/models"] where path.hasSuffix(suffix) {
+            path.removeLast(suffix.count); break
+        }
+        if provider.kind == .gemini, let range = path.range(of: "/models/") { path = String(path[..<range.lowerBound]) }
+        let suffix: String
+        if models { suffix = provider.kind == .ollama ? "/tags" : "/models" }
+        else {
+            switch provider.kind {
+            case .openAIChat: suffix = "/chat/completions"
+            case .openAIResponses: suffix = "/responses"
+            case .anthropic: suffix = "/messages"
+            case .ollama: suffix = "/chat"
+            case .gemini:
+                let name = provider.model.hasPrefix("models/") ? String(provider.model.dropFirst(7)) : provider.model
+                let safe = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? ""
+                suffix = "/models/" + safe + (provider.streaming ? ":streamGenerateContent" : ":generateContent")
+            }
+        }
+        components.percentEncodedPath = path + suffix
+        if provider.kind == .gemini {
+            var items = components.queryItems ?? []; items.removeAll { $0.name == "alt" }
+            if provider.streaming && !models { items.append(.init(name: "alt", value: "sse")) }
+            components.queryItems = items.isEmpty ? nil : items
+        }
+        guard let url = components.url else { throw AIError.invalidEndpoint }; return url
+    }
+
+    public static func request(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String,
+                               models: Bool = false) throws -> URLRequest {
+        try provider.validate(requireModel: !models); try credentials.validate()
+        var request = URLRequest(url: try endpoint(provider, models: models), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: provider.timeout)
+        request.httpMethod = models ? "GET" : "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(models || !provider.streaming ? "application/json" : provider.kind == .ollama ? "application/x-ndjson" : "text/event-stream", forHTTPHeaderField: "Accept")
+        let auth: AIAuthentication = provider.authentication == .automatic ? {
+            switch provider.kind { case .anthropic: .apiKey; case .gemini: .googleKey; case .ollama: .none; default: .bearer }
+        }() : provider.authentication
+        let header: String?
+        switch auth {
+        case .automatic, .none: header = nil
+        case .bearer: header = "Authorization"
+        case .apiKey: header = "x-api-key"
+        case .googleKey: header = "x-goog-api-key"
+        case .custom: header = provider.authenticationHeader
+        }
+        if let header {
+            guard !credentials.apiKey.isEmpty else { throw AIError.missingKey }
+            request.setValue((auth == .bearer ? "Bearer " : "") + credentials.apiKey, forHTTPHeaderField: header)
+        }
+        if provider.kind == .anthropic { request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version") }
+        for (name, value) in credentials.headers { request.setValue(value, forHTTPHeaderField: name) }
+        if models { return request }
+        let turns: [[String: Any]] = messages.map { ["role": $0.role.rawValue, "content": $0.requestText] }
+        var body: [String: Any] = ["model": provider.model, "stream": provider.streaming]
+        switch provider.kind {
+        case .openAIChat:
+            body["messages"] = [["role": "system", "content": system]] + turns
+            // Official OpenAI accepts max_completion_tokens, including modern reasoning models
+            // which reject the legacy max_tokens default. Keep explicit gateway compatibility.
+            let tokenField: AIChatTokenField = request.url?.host?.lowercased() == "api.openai.com" ? .maxCompletionTokens : provider.chatTokenField
+            body[tokenField.rawValue] = provider.maxOutputTokens
+            // Optional usage flags are intentionally omitted: many compatible gateways reject them.
+        case .openAIResponses:
+            body["input"] = turns; body["instructions"] = system
+            body["max_output_tokens"] = provider.maxOutputTokens; body["store"] = false
+        case .anthropic:
+            body["messages"] = turns; body["system"] = system; body["max_tokens"] = provider.maxOutputTokens
+        case .gemini:
+            body = ["systemInstruction": ["parts": [["text": system]]],
+                    "contents": messages.map { ["role": $0.role == .assistant ? "model" : "user", "parts": [["text": $0.requestText]]] },
+                    "generationConfig": ["maxOutputTokens": provider.maxOutputTokens]]
+        case .ollama:
+            body["messages"] = [["role": "system", "content": system]] + turns
+            body["options"] = ["num_predict": provider.maxOutputTokens]
+        }
+        if let temperature = provider.temperature {
+            if provider.kind == .gemini {
+                var config = body["generationConfig"] as! [String: Any]; config["temperature"] = temperature; body["generationConfig"] = config
+            } else if provider.kind == .ollama {
+                var options = body["options"] as! [String: Any]; options["temperature"] = temperature; body["options"] = options
+            } else { body["temperature"] = temperature }
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    public static func models(from data: Data, kind: AIProtocolKind) throws -> [String] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = object[kind == .ollama || kind == .gemini ? "models" : "data"] as? [[String: Any]] else { throw AIError.invalidResponse }
+        return Array(Set(list.compactMap { item -> String? in
+            guard let value = (item["id"] ?? item["name"] ?? item["model"]) as? String, !value.isEmpty, value.utf8.count <= 256 else { return nil }
+            return kind == .gemini && value.hasPrefix("models/") ? String(value.dropFirst(7)) : value
+        })).sorted()
+    }
+}
+
+/// Byte framing precedes UTF-8 decoding so a network chunk can split any character or SSE line.
+public struct AIResponseDecoder: Sendable {
+    private let kind: AIProtocolKind
+    private let streaming: Bool
+    private var pending = Data()
+    private var eventData: [String] = []
+    private var eventBytes = 0
+    private var received = 0
+    private var finishReason: AIFinishReason?
+    private var hasText = false
+    private var sawTerminalEvent = false
+    public init(kind: AIProtocolKind, streaming: Bool) { self.kind = kind; self.streaming = streaming }
+    public mutating func consume(_ data: Data) throws -> [AIStreamEvent] {
+        received += data.count
+        guard received <= 4 * 1024 * 1024 else { throw AIError.responseTooLarge }
+        pending.append(data)
+        guard streaming else { return [] }
+        var events: [AIStreamEvent] = []
+        while let newline = pending.firstIndex(of: 10) {
+            var bytes = pending[..<newline]; if bytes.last == 13 { bytes = bytes.dropLast() }
+            guard let line = String(data: bytes, encoding: .utf8) else { throw AIError.invalidResponse }
+            pending.removeSubrange(...newline)
+            events += try consumeLine(line)
+        }
+        guard pending.count <= 1024 * 1024 else { throw AIError.responseTooLarge }
+        return events
+    }
+    public mutating func finish() throws -> [AIStreamEvent] {
+        var events: [AIStreamEvent] = []
+        if streaming {
+            if !pending.isEmpty {
+                guard let line = String(data: pending, encoding: .utf8) else { throw AIError.invalidResponse }
+                events += try consumeLine(line.trimmingCharacters(in: .newlines)); pending = Data()
+            }
+            events += try flushEvent()
+        } else { events += try decode(pending); pending = Data() }
+        guard let reason = finishReason else { throw AIError.incompleteResponse }
+        if streaming && (kind == .anthropic || kind == .openAIChat), !sawTerminalEvent { throw AIError.incompleteResponse }
+        guard hasText || reason != .stop else { throw AIError.invalidResponse }
+        events.append(.finished(reason)); return events
+    }
+    private mutating func consumeLine(_ line: String) throws -> [AIStreamEvent] {
+        if kind == .ollama {
+            return line.trimmingCharacters(in: .whitespaces).isEmpty ? [] : try decode(Data(line.utf8))
+        }
+        if line.isEmpty { return try flushEvent() }
+        if line.hasPrefix("data:") {
+            let value = line.dropFirst(5); let content = String(value.first == " " ? value.dropFirst() : value)
+            eventBytes += content.utf8.count
+            guard eventBytes <= 1024 * 1024 else { throw AIError.responseTooLarge }
+            eventData.append(content)
+        }
+        return [] // event names, comments and future fields are safe to ignore.
+    }
+    private mutating func flushEvent() throws -> [AIStreamEvent] {
+        guard !eventData.isEmpty else { return [] }
+        let text = eventData.joined(separator: "\n"); eventData = []; eventBytes = 0
+        if text == "[DONE]" { sawTerminalEvent = true; return [] }
+        return try decode(Data(text.utf8))
+    }
+    private mutating func reason(_ value: String?) {
+        guard let value else { return }
+        switch value.lowercased() {
+        case "stop", "end_turn", "stop_sequence", "completed": finishReason = .stop
+        case "length", "max_tokens", "max_output_tokens": finishReason = .length
+        case "tool_calls", "function_call", "tool_use": finishReason = .toolCall
+        default: finishReason = .blocked
+        }
+    }
+    private mutating func decode(_ data: Data) throws -> [AIStreamEvent] {
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIError.invalidResponse }
+        guard value["error"] == nil || value["error"] is NSNull else { throw AIError.invalidResponse }
+        guard value["type"] as? String != "error" else { throw AIError.invalidResponse }
+        var result: [AIStreamEvent] = []
+        func text(_ string: String?) { if let string, !string.isEmpty { result.append(.text(string)) } }
+        func usage(_ item: [String: Any]?, input: String, output: String) {
+            guard let item else { return }
+            let inputValue = (item[input] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            let outputValue = (item[output] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            guard inputValue != nil || outputValue != nil else { return }
+            result.append(.usage(.init(inputTokens: inputValue, outputTokens: outputValue)))
+        }
+        switch kind {
+        case .openAIChat:
+            for choice in (value["choices"] as? [[String: Any]] ?? []).prefix(1) {
+                let delta = choice[streaming ? "delta" : "message"] as? [String: Any]
+                text(delta?["content"] as? String)
+                if delta?["tool_calls"] != nil { finishReason = .toolCall }
+                reason(choice["finish_reason"] as? String)
+            }
+            usage(value["usage"] as? [String: Any], input: "prompt_tokens", output: "completion_tokens")
+        case .openAIResponses:
+            let type = value["type"] as? String ?? ""
+            if type == "response.output_text.delta" { text(value["delta"] as? String) }
+            if type == "response.failed" || type == "response.error" { throw AIError.invalidResponse }
+            let response = (value["response"] as? [String: Any]) ?? value
+            if !streaming {
+                for item in response["output"] as? [[String: Any]] ?? [] {
+                    if item["type"] as? String == "function_call" { finishReason = .toolCall }
+                    for block in item["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "output_text" { text(block["text"] as? String) }
+                }
+            }
+            if type == "response.completed" || (!streaming && response["status"] as? String == "completed") {
+                if finishReason != .toolCall { finishReason = .stop }
+            }
+            if type == "response.incomplete" || response["status"] as? String == "incomplete" {
+                reason((response["incomplete_details"] as? [String: Any])?["reason"] as? String ?? "length")
+            }
+            if type == "response.output_item.added", let item = value["item"] as? [String: Any], item["type"] as? String == "function_call" { finishReason = .toolCall }
+            usage(response["usage"] as? [String: Any], input: "input_tokens", output: "output_tokens")
+        case .anthropic:
+            let type = value["type"] as? String ?? ""
+            if type == "message_stop" { sawTerminalEvent = true }
+            if type == "content_block_delta", let delta = value["delta"] as? [String: Any], delta["type"] as? String == "text_delta" { text(delta["text"] as? String) }
+            if !streaming { for block in value["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "text" { text(block["text"] as? String) } }
+            let message = value["message"] as? [String: Any]
+            let delta = value["delta"] as? [String: Any]
+            reason((delta?["stop_reason"] ?? value["stop_reason"]) as? String)
+            usage((message?["usage"] ?? value["usage"]) as? [String: Any], input: "input_tokens", output: "output_tokens")
+        case .gemini:
+            for candidate in (value["candidates"] as? [[String: Any]] ?? []).prefix(1) {
+                let content = candidate["content"] as? [String: Any]
+                for part in content?["parts"] as? [[String: Any]] ?? [] where part["thought"] as? Bool != true { text(part["text"] as? String) }
+                reason(candidate["finishReason"] as? String)
+            }
+            if (value["promptFeedback"] as? [String: Any])?["blockReason"] != nil { finishReason = .blocked }
+            usage(value["usageMetadata"] as? [String: Any], input: "promptTokenCount", output: "candidatesTokenCount")
+        case .ollama:
+            let message = value["message"] as? [String: Any]; text(message?["content"] as? String)
+            if message?["tool_calls"] != nil { finishReason = .toolCall }
+            if value["done"] as? Bool == true {
+                if finishReason != .toolCall { reason(value["done_reason"] as? String ?? "stop") }
+                usage(value, input: "prompt_eval_count", output: "eval_count")
+            }
+        }
+        if result.contains(where: { if case .text = $0 { true } else { false } }) { hasText = true }
+        return result
+    }
+}

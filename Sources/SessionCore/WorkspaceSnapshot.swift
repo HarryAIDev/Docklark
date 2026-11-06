@@ -21,6 +21,8 @@ public struct WorkspaceWindowSnapshot: Codable, Equatable, Sendable {
     public var sidebarVisible: Bool? = nil
     public var resourcesVisible: Bool? = nil
     public var filesVisible: Bool? = nil
+    public var assistantVisible: Bool? = nil
+    public var assistantWidth: Double? = nil
     public init(root: WorkspaceNode, activePane: UUID, tabs: [WorkspaceTabSnapshot], frame: [Double], inspectorWidth: Double, filesHeight: Double, presentation: String) {
         self.root = root; self.activePane = activePane; self.tabs = tabs; self.frame = frame
         self.inspectorWidth = inspectorWidth; self.filesHeight = filesHeight; self.presentation = presentation

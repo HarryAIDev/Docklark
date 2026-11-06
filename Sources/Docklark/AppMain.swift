@@ -48,6 +48,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var connections: CatalogManagerController?
     private var commands: CatalogManagerController?
     private var quitPending = false
+    private var aiFlushPending = false
     private var snapshotTimer: Timer?
     private lazy var snapshots = WorkspaceSnapshotStore.forCatalog(store)
     private lazy var passwordMigration = PasswordMigrationController(store: store)
@@ -204,7 +205,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         saveWorkspaceState()
-        guard !store.isSavingCredentials, !passwordMigration.isRunning else {
+        guard !store.isSavingCredentials, !passwordMigration.isRunning, !AIStore.isSavingAnyConfiguration else {
             ApplicationRelaunch.shared.cancel()
             message(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save"))
             return .terminateCancel
@@ -213,20 +214,31 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         if !quitPending, !SFTPTextEditorController.confirmApplicationTermination() {
             ApplicationRelaunch.shared.cancel(); return .terminateCancel
         }
+        if quitPending { return .terminateLater }
         guard controllers.contains(where: { $0.hasRunningSession }) else {
             guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }
+            if controllers.contains(where: { $0.toolPanels?.assistant != nil }) || AIPersistenceTasks.hasPending {
+                quitPending = true; prepareAIShutdown(); controllers.forEach { $0.stopSession() }; return .terminateLater
+            }
             controllers.forEach { $0.stopSession() }; return .terminateNow
         }
-        if quitPending { return .terminateLater }
         guard confirm(L10n.text("app_main.quit_and_disconnect_all_workspaces"), L10n.text("app_main.this_app_s_ssh_sessions_and_file_transfers_will"), accept: L10n.text("app_main.disconnect_quit")) else {
             ApplicationRelaunch.shared.cancel(); return .terminateCancel
         }
         guard ApplicationRelaunch.shared.prepareForTermination() else { return .terminateCancel }
-        quitPending = true; controllers.forEach { $0.stopSession() }
+        quitPending = true; prepareAIShutdown(); controllers.forEach { $0.stopSession() }
         return .terminateLater
     }
+    private func prepareAIShutdown() {
+        aiFlushPending = true
+        controllers.forEach { $0.toolPanels?.assistant?.stop() }
+        Task { [weak self] in
+            await AIPersistenceTasks.flush()
+            guard let self else { return }; aiFlushPending = false; finishQuitIfReady()
+        }
+    }
     private func finishQuitIfReady() {
-        if quitPending && !controllers.contains(where: { $0.hasRunningSession }) { NSApp.reply(toApplicationShouldTerminate: true) }
+        if quitPending && !aiFlushPending && !controllers.contains(where: { $0.hasRunningSession }) { NSApp.reply(toApplicationShouldTerminate: true) }
     }
     private func buildMenu() {
         RuntimeDiagnostics.shared.sessions = { [weak self] in self?.controllers.flatMap { $0.sessions } ?? [] }

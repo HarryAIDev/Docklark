@@ -151,6 +151,14 @@ final class DocklarkTerminalView: TerminalView {
         item(L10n.text("common.paste"), #selector(paste(_:)), canPasteFromClipboard, key: "v")
         item(L10n.text("common.select_all"), #selector(selectAllAction), true)
         item(L10n.text("docklark_terminal_view.clear_selection"), #selector(clearSelectionAction), selectionActive)
+        if let text = getSelection(), !text.isEmpty, let workspace = window?.windowController as? SessionWindowController,
+           let session = workspace.sessions.first(where: { $0.terminal === self }) {
+            let target = AITerminalTarget(workspaceID: workspace.workspaceID, sessionID: session.id, generation: session.inputGeneration,
+                                          endpoint: session.state == .local ? "local:macOS" : session.monitoringEndpointLabel)
+            menu.addItem(ActionMenuItem(toolText("添加到 AI 助手…", "Ask AI about selection…")) { [weak workspace] in
+                workspace?.toolPanels?.showAssistant(selection: text, target: target)
+            })
+        }
         menu.addItem(.separator())
         item(L10n.text("common.find"), #selector(findAction), true, key: "f")
         item(L10n.text("terminal_improvements.reset"), #selector(resetAction), true)
@@ -382,7 +390,7 @@ final class DocklarkWindow: NSWindow {
                 }
                 target = terminal; origin = .terminal
             } else if controlC, let composer = firstResponder as? CommandComposerView, composer.canForwardInterrupt,
-                      let workspace = windowController as? SessionWindowController {
+                      let workspace = windowController as? SessionWindowController, composer === workspace.commandController.composer {
                 // Deliberately ignore the command broadcast scope.
                 target = workspace.selected?.terminal; origin = .composer
             } else { return false }

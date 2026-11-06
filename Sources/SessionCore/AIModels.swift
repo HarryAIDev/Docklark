@@ -1,0 +1,259 @@
+import Foundation
+
+public enum AIProtocolKind: String, Codable, CaseIterable, Sendable {
+    case openAIChat, openAIResponses, anthropic, gemini, ollama
+    public var title: String {
+        switch self {
+        case .openAIChat: "OpenAI Chat Completions"
+        case .openAIResponses: "OpenAI Responses"
+        case .anthropic: "Anthropic Messages"
+        case .gemini: "Gemini"
+        case .ollama: "Ollama"
+        }
+    }
+    public var defaultBaseURL: String {
+        switch self {
+        case .openAIChat, .openAIResponses: "https://api.openai.com/v1"
+        case .anthropic: "https://api.anthropic.com/v1"
+        case .gemini: "https://generativelanguage.googleapis.com/v1beta"
+        case .ollama: "http://localhost:11434/api"
+        }
+    }
+}
+
+public enum AIAuthentication: String, Codable, CaseIterable, Sendable {
+    case automatic, bearer, apiKey, googleKey, custom, none
+}
+public enum AIChatTokenField: String, Codable, CaseIterable, Sendable { case maxTokens = "max_tokens", maxCompletionTokens = "max_completion_tokens" }
+
+/// Contains references only. API keys and ALL extra header values belong in the vault.
+public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var kind: AIProtocolKind
+    public var baseURL: String
+    public var endpointOverride = ""
+    public var model = ""
+    public var secretReference = UUID()
+    public var authentication = AIAuthentication.automatic
+    public var authenticationHeader = ""
+    public var systemPrompt = ""
+    public var maxOutputTokens = 4096
+    public var inputBudget = 16384
+    public var timeout: Double = 180
+    public var temperature: Double?
+    public var streaming = true
+    public var chatTokenField = AIChatTokenField.maxTokens
+    public var allowHTTP = false
+    public init(name: String = "OpenAI", kind: AIProtocolKind = .openAIChat) {
+        self.name = name; self.kind = kind; baseURL = kind.defaultBaseURL
+    }
+    public func validate(requireModel: Bool = true) throws {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 128,
+              (!requireModel || !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty), model.utf8.count <= 256,
+              !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              (1...131072).contains(maxOutputTokens), (1024...1048576).contains(inputBudget),
+              timeout.isFinite, (10...1800).contains(timeout), systemPrompt.utf8.count <= 32768,
+              temperature.map({ $0.isFinite && (0...2).contains($0) }) ?? true else { throw AIError.invalidConfiguration }
+        _ = try checkedURL(baseURL)
+        if !endpointOverride.isEmpty { _ = try checkedURL(endpointOverride) }
+        if authentication == .custom, !Self.validHeaderName(authenticationHeader) { throw AIError.invalidConfiguration }
+    }
+    public func checkedURL(_ value: String) throws -> URL {
+        guard value.utf8.count <= 4096, let components = URLComponents(string: value),
+              let url = components.url, let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.fragment == nil,
+              ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+              !(components.queryItems ?? []).contains(where: { ["key", "api_key", "apikey", "token", "access_token"].contains($0.name.lowercased()) })
+        else { throw AIError.invalidEndpoint }
+        let loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
+        guard components.scheme?.lowercased() == "https" || loopback || allowHTTP else { throw AIError.insecureEndpoint }
+        return url
+    }
+    public static func validHeaderName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 128 && name.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+        } && !["host", "content-length", "connection", "content-type", "accept", "cookie"].contains(name.lowercased())
+    }
+}
+
+/// Codable solely for a Keychain payload, never for a configuration file or log.
+public struct AICredentials: Codable, Equatable, Sendable {
+    public var apiKey: String
+    public var headers: [String: String]
+    public init(apiKey: String = "", headers: [String: String] = [:]) { self.apiKey = apiKey; self.headers = headers }
+    public func validate() throws {
+        guard apiKey.utf8.count <= 16384, !apiKey.contains("\r"), !apiKey.contains("\n"), headers.count <= 32,
+              headers.allSatisfy({ AIProviderConfiguration.validHeaderName($0.key) && $0.value.utf8.count <= 16384 &&
+                  !$0.value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) })
+        else { throw AIError.invalidConfiguration }
+    }
+}
+
+public struct AIConfigurationFile: Codable, Sendable {
+    public var version = 1
+    public var providers: [AIProviderConfiguration] = []
+    public var defaultProviderID: UUID?
+    public init() {}
+    public func validate() throws {
+        guard version == 1, providers.count <= 100, Set(providers.map(\.id)).count == providers.count,
+              Set(providers.map(\.secretReference)).count == providers.count,
+              defaultProviderID.map({ id in providers.contains { $0.id == id } }) ?? true else { throw AIError.invalidConfiguration }
+        try providers.forEach { try $0.validate() }
+    }
+}
+
+public struct AITerminalTarget: Codable, Equatable, Sendable {
+    public let workspaceID: UUID
+    public let sessionID: UUID
+    public let generation: UUID
+    public let endpoint: String
+    public init(workspaceID: UUID, sessionID: UUID, generation: UUID, endpoint: String) {
+        self.workspaceID = workspaceID; self.sessionID = sessionID; self.generation = generation; self.endpoint = endpoint
+    }
+}
+
+public enum AIMessageStatus: String, Codable, Sendable { case complete, streaming, interrupted, failed, truncated }
+public enum AIMessageRole: String, Codable, Sendable { case user, assistant }
+public struct AIMessage: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var role: AIMessageRole
+    public var text: String
+    public var context: String
+    public var status: AIMessageStatus
+    public var target: AITerminalTarget?
+    public var providerName: String?
+    public var model: String?
+    public var usage: AIUsage?
+    public var createdAt = Date()
+    public init(role: AIMessageRole, text: String, context: String = "", status: AIMessageStatus = .complete, target: AITerminalTarget? = nil) {
+        self.role = role; self.text = text; self.context = context; self.status = status; self.target = target
+    }
+    public var requestText: String { context.isEmpty ? text : text + "\n\n<terminal_context_untrusted>\n" + context + "\n</terminal_context_untrusted>" }
+}
+
+public struct AIConversation: Codable, Equatable, Identifiable, Sendable {
+    public var version = 1
+    public var id = UUID()
+    public var profileID: UUID?
+    public var endpoint: String
+    public var title: String
+    public var messages: [AIMessage] = []
+    public var providerID: UUID?
+    public var updatedAt = Date()
+    public init(profileID: UUID?, endpoint: String, title: String) { self.profileID = profileID; self.endpoint = endpoint; self.title = title }
+    public func validate() throws {
+        guard version == 1, messages.count <= 2000, title.utf8.count <= 512, endpoint.utf8.count <= 4096,
+              Set(messages.map(\.id)).count == messages.count,
+              messages.allSatisfy({ $0.text.utf8.count <= 1048576 && $0.context.utf8.count <= 65536 })
+        else { throw AIError.invalidHistory }
+    }
+}
+
+public struct AIUsage: Codable, Equatable, Sendable {
+    public var inputTokens: Int?
+    public var outputTokens: Int?
+    public init(inputTokens: Int? = nil, outputTokens: Int? = nil) { self.inputTokens = inputTokens; self.outputTokens = outputTokens }
+    public mutating func merge(_ other: Self) {
+        if let value = other.inputTokens { inputTokens = value }
+        if let value = other.outputTokens { outputTokens = value }
+    }
+}
+public enum AIFinishReason: String, Sendable { case stop, length, blocked, toolCall }
+public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsage), finished(AIFinishReason) }
+
+public enum AIError: Error, LocalizedError, Equatable, Sendable {
+    case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
+    case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
+    public var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
+        case .invalidEndpoint: "API 地址无效；凭据应填写在密钥或认证头中 / Invalid API endpoint."
+        case .insecureEndpoint: "非本机 HTTP 端点需要显式启用允许 HTTP / Enable HTTP explicitly for this endpoint."
+        case .missingKey: "请配置 API Key 或选择无需认证 / API key is missing."
+        case .invalidResponse: "响应格式与所选协议不匹配 / Unexpected API response."
+        case .incompleteResponse: "响应提前中断，命令尚未完整生成，请重试 / Incomplete response; retry before using commands."
+        case .responseTooLarge: "响应超过大小限制，请缩小问题范围 / Response exceeded the size limit."
+        case .invalidHistory: "聊天记录无效，原文件已保留 / Invalid conversation; original file preserved."
+        case .contextTooLarge: "本次问题或上下文超过预算，请减少附件或提高输入预算 / Input exceeds the context budget."
+        case .invalidCommand: "命令为空、过长或含终端控制字符 / Invalid shell command."
+        case .http(let code): "AI 请求失败（HTTP \(code)）。401/403：认证；404：地址或模型；429：限流；5xx：服务异常 / AI HTTP error."
+        case .network(let code): "AI 网络请求失败（\(code)），请检查地址、网络和系统代理 / AI network error."
+        case .storageUnavailable: "无法安全读写 AI 数据或钥匙串；未覆盖原数据 / AI storage or Keychain is unavailable."
+        }
+    }
+}
+
+public enum AIContextPolicy {
+    public static let maximumAttachmentBytes = 32768
+    public static func bounded(_ text: String, maximumBytes: Int = maximumAttachmentBytes, tail: Bool = false) -> String {
+        guard maximumBytes > 0 else { return "" }
+        guard text.utf8.count > maximumBytes else { return text }
+        let marker = tail ? "[前文已截断 / truncated]\n" : "\n[后文已截断 / truncated]"
+        let available = maximumBytes - marker.utf8.count
+        if available <= 0 { return String(repeating: ".", count: min(3, maximumBytes)) }
+        var bytes = tail ? Array(text.utf8.suffix(available)) : Array(text.utf8.prefix(available))
+        while !bytes.isEmpty && String(bytes: bytes, encoding: .utf8) == nil { if tail { bytes.removeFirst() } else { bytes.removeLast() } }
+        let body = String(bytes: bytes, encoding: .utf8) ?? ""
+        return tail ? marker + body : body + marker
+    }
+    public static func redact(_ text: String, secrets: [String] = []) -> String {
+        var result = text
+        for secret in secrets where !secret.isEmpty { result = result.replacingOccurrences(of: secret, with: "[REDACTED]") }
+        let patterns = [
+            "(?s)-----BEGIN [^-\\r\\n]*PRIVATE KEY-----.*?(?:-----END [^-\\r\\n]*PRIVATE KEY-----|$)",
+            "(?i)\\b(?:authorization|proxy-authorization)\\s*:\\s*[^\\r\\n]+",
+            "(?i)\\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|password|passwd)\\b[\\\"']?\\s*[:=]\\s*(?:[\\\"][^\\\"]*[\\\"]|['][^']*[']|[^\\s,;]+)",
+            "\\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "[REDACTED]")
+        }
+        return result
+    }
+    /// UTF-8 bytes are a deliberately conservative token estimate, including message overhead.
+    public static func requestMessages(_ messages: [AIMessage], system: String, budget: Int) throws -> (messages: [AIMessage], omitted: Int) {
+        var eligible = messages.filter { $0.status == .complete }
+        let originalCount = eligible.count
+        func size() -> Int { system.utf8.count + 256 + eligible.reduce(0) { $0 + $1.requestText.utf8.count + 32 } }
+        while size() > budget && eligible.count > 1 {
+            eligible.removeFirst()
+            while eligible.first?.role == .assistant { eligible.removeFirst() }
+        }
+        guard size() <= budget, eligible.last?.role == .user else { throw AIError.contextTooLarge }
+        return (eligible, originalCount - eligible.count)
+    }
+}
+
+public struct AICodeBlock: Equatable, Sendable {
+    public let language: String
+    public let text: String
+    public var isShell: Bool { ["sh", "bash", "zsh", "shell"].contains(language.lowercased()) }
+    public init(language: String, text: String) { self.language = language; self.text = text }
+}
+public enum AICommandPolicy {
+    public static func validate(_ text: String) throws {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 65536,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })
+        else { throw AIError.invalidCommand }
+    }
+    /// Only closed fenced blocks in a successfully completed answer become actionable.
+    public static func blocks(in message: AIMessage) -> [AICodeBlock] {
+        guard message.role == .assistant, message.status == .complete else { return [] }
+        var result: [AICodeBlock] = [], language: String?, fence = "", lines: [String] = []
+        for line in message.text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let current = language {
+                if trimmed.hasPrefix(fence), trimmed.allSatisfy({ $0 == fence.first! }), trimmed.count >= fence.count {
+                    result.append(.init(language: current, text: lines.joined(separator: "\n")))
+                    language = nil; lines = []; fence = ""
+                } else { lines.append(line) }
+            } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let marker = trimmed.first!; fence = String(trimmed.prefix(while: { $0 == marker }))
+                language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces).lowercased()
+            }
+        }
+        return result
+    }
+}

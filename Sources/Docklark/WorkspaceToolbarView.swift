@@ -47,10 +47,11 @@ final class WorkspaceToolbarView: NSView, NSMenuDelegate {
         let files = tool(toolText("显示／隐藏文件面板", "Toggle file panel"), symbol: "rectangle.bottomthird.inset.filled",
                          id: "Docklark.Toolbar.filesPanel", enabledWhen: { $0.toolPanels.canToggleFiles }) { [weak workspace] in workspace?.toolPanels?.toggleFiles() }
         let inspector = tool(toolText("显示／隐藏资源面板", "Toggle resource inspector"), symbol: "sidebar.right", id: "Docklark.Toolbar.inspector") { [weak workspace] in workspace?.toolPanels?.toggleInspector() }
-        panelVisibility = [connections: \.connectionSidebarVisible, files: \.filesVisible, inspector: \.inspectorVisible]
+        let assistant = tool(toolText("显示／隐藏 AI 助手", "Toggle AI assistant"), symbol: "sparkles", id: "Docklark.Toolbar.ai") { [weak workspace] in workspace?.toolPanels?.toggleAssistant() }
+        panelVisibility = [connections: \.connectionSidebarVisible, files: \.filesVisible, inspector: \.inspectorVisible, assistant: \.assistantVisible]
         let switcher = tool(toolText("快速切换 · ⇧⌘P", "Quick switcher · ⇧⌘P"), symbol: "command", id: "Docklark.Toolbar.quickSwitch") { [weak workspace] in workspace?.showQuickSwitcher() }
         let settings = tool(toolText("工作台设置与自动化", "Workbench settings & automation"), symbol: "gearshape", id: "Docklark.Toolbar.workbenchSettings") { [weak workspace] in if let workspace { WorkbenchSettingsController.show(workspace: workspace) } }
-        for button in [center, connections, files, inspector, switcher, settings] { views.append(button); completeViews.append((button, true)) }
+        for button in [center, connections, files, inspector, assistant, switcher, settings] { views.append(button); completeViews.append((button, true)) }
         let layout = WorkspaceMenuButton(frame: .zero, pullsDown: true); layout.isBordered = false
         let layoutMenu = NSMenu(); layoutMenu.addItem(withTitle: "", action: nil, keyEquivalent: "")
         layoutMenu.item(at: 0)?.image = NSImage(systemSymbolName: "rectangle.3.group", accessibilityDescription: nil)

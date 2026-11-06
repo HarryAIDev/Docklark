@@ -14,6 +14,7 @@ final class WorkspacePanelPreferences {
     private var transientPreset = WorkspacePresentationPreset.terminal
     private var transientWidth: CGFloat = 280
     private var transientHeight: CGFloat = 260
+    private var transientAssistantWidth: CGFloat = 420
     init(defaults: UserDefaults = .standard, persists: Bool = true) { self.defaults = defaults; self.persists = persists }
     var preset: WorkspacePresentationPreset {
         get { persists ? WorkspacePresentationPreset(rawValue: defaults.string(forKey: "Docklark.Panels.Preset") ?? "") ?? .terminal : transientPreset }
@@ -26,6 +27,10 @@ final class WorkspacePanelPreferences {
     var filesHeight: CGFloat {
         get { persists ? dimension("FilesHeight", fallback: 260, range: 220...900) : transientHeight }
         set { transientHeight = min(900, max(220, newValue)); if persists { defaults.set(Double(transientHeight), forKey: "Docklark.Panels.FilesHeight") } }
+    }
+    var assistantWidth: CGFloat {
+        get { persists ? dimension("AssistantWidth", fallback: 420, range: 360...720) : transientAssistantWidth }
+        set { transientAssistantWidth = min(720, max(360, newValue)); if persists { defaults.set(Double(transientAssistantWidth), forKey: "Docklark.Panels.AssistantWidth") } }
     }
     private func dimension(_ name: String, fallback: CGFloat, range: ClosedRange<CGFloat>) -> CGFloat {
         guard let value = defaults.object(forKey: "Docklark.Panels." + name) as? Double, value.isFinite else { return fallback }

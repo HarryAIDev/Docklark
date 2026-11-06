@@ -55,6 +55,7 @@ final class WorkspaceCommandController: NSObject {
     var workspaceProvider: () -> [SessionWindowController] = { SessionMoveCoordinator.shared.registeredWorkspaces }
     // Test injection avoids dismissing a real modal dialog from a test runner.
     var approveDelivery: ((String, String) -> Bool)?
+    var approveAIReplacement: (() -> Bool)?
     var reportMessage: (String, String) -> Void = { message($0, $1) }
 
     init(workspace: SessionWindowController, history: CommandHistoryStore = .shared) {
@@ -533,6 +534,34 @@ final class WorkspaceCommandController: NSObject {
         stagedRequest = request; composer.replaceDraft(with: command.text); stagedPlan = plan; stagedDanger = command.dangerous; lastPlan = plan
         historyEligible = false
         workspace?.focusComposer(); refresh()
+    }
+    /// AI only creates a literal draft. No quick-command focus routing, parameter expansion or PTY writes.
+    @discardableResult
+    func stageAICommand(_ text: String, target: AITerminalTarget) -> Bool {
+        func validTarget() -> Bool {
+            guard let workspace, workspace.workspaceID == target.workspaceID, workspace.acceptsCommandRouting,
+                  let session = workspace.selected, session.id == target.sessionID, session.inputGeneration == target.generation,
+                  session.ownerWindow === workspace.window, session.canSendCommands,
+                  workspace.window?.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+            return true
+        }
+        do { try AICommandPolicy.validate(text) }
+        catch { reportMessage(toolText("未填入命令", "Command not staged"), AIError.invalidCommand.localizedDescription); return false }
+        guard validTarget() else {
+            reportMessage(toolText("未填入命令", "Command not staged"), toolText("原会话已变化或不可用。请回到原终端，或明确重新绑定目标。", "The original session changed or is unavailable. Return to it or explicitly rebind the target.")); return false
+        }
+        if !composer.string.isEmpty {
+            let allowed = approveAIReplacement?() ?? confirm(toolText("替换命令草稿", "Replace command draft"),
+                toolText("现有输入内容将被替换，命令仅绑定到：", "The existing draft will be replaced. The command targets only: ") + target.endpoint,
+                accept: toolText("替换", "Replace"))
+            guard allowed, validTarget() else { return false }
+        }
+        let request = ScopeRequest(scope: .selectedSessions, selected: [target.sessionID])
+        guard validTarget(), let plan = makePlan(request), plan.canSend,
+              plan.recipients.count == 1, plan.recipients.first?.generation == target.generation else { return false }
+        assistance.close(); stagedRequest = request; stagedPlan = plan; lastPlan = plan; stagedDanger = false
+        historyEligible = true; composer.replaceDraft(with: text); workspace?.focusComposer(); refresh()
+        return true
     }
     struct DropTarget: Equatable {
         let windowID: UUID

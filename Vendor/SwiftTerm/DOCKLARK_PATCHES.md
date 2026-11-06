@@ -43,3 +43,9 @@ Docklark 的可选浅色高亮偏好由 `TerminalView.setPrefersLightAlternateSc
 - `TerminalRenderMailbox` 为尺寸请求分配递增序号；终端锁内拒绝过期提交，主线程拒绝过期通知。单独跟踪“已更新网格但尚未通知 PTY”，避免同单元格大小更新或结束手势时漏通知。
 - `PTYCursorResizeTests` 和 `ResizeCoalescingTests` 覆盖保留状态、历史转换、备用屏幕、延迟回调、最终尺寸及待通知状态；宿主回归比较满屏彩色提示符缩放前后的完整历史，并验证手势中执行命令。
 - 详细记录见 `docs/pty-resize-and-connected-tabs.md`。
+
+## 2026-11-06：AI 上下文的有界文本快照
+
+- `Apple/AppleTerminalView.swift`、`Apple/TerminalRenderOwner.swift` 增加 `recentOutputText(maximumLines:maximumBytes:)`。在终端锁内复制当前显示缓冲区的尾部文本，最多 200 行／32 KiB；读取工作量限于请求尾部及一屏尾随空行，不遍历整个滚动历史。
+- 保留行首缩进，按 UTF-8 字符边界截断，不暴露可变缓冲区，不触发输入、剪贴板或网络请求。只有用户在宿主 AI 面板主动添加输出时使用。
+- 宿主 `AIAssistantTests` 验证尾部范围、行数／字节限制，并联测独立右侧面板。AI 协议、密钥和历史逻辑均留在宿主工程，未加入 SwiftTerm。

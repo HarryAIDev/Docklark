@@ -1685,6 +1685,11 @@ extension TerminalView {
         renderOwner.visibleRowsText(rows)
     }
 
+    /// Copies a bounded tail of the displayed buffer without traversing the entire scrollback.
+    public nonisolated func recentOutputText(maximumLines: Int = 200, maximumBytes: Int = 32768) -> String {
+        renderOwner.recentOutputText(maximumLines: maximumLines, maximumBytes: maximumBytes)
+    }
+
     /// Returns copied terminal state for status displays and diagnostics.
     public nonisolated func terminalStateSnapshot() -> TerminalViewStateSnapshot {
         renderOwner.stateSnapshot()

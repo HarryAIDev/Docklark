@@ -362,6 +362,32 @@ final class TerminalRenderOwner: Sendable {
         }
     }
 
+    func recentOutputText(maximumLines: Int, maximumBytes: Int) -> String {
+        guard maximumLines > 0, maximumBytes > 0, let terminal = currentSession()?.terminal else { return "" }
+        let lineLimit = min(200, maximumLines), byteLimit = min(32768, maximumBytes)
+        return terminal.terminalLock.withLock {
+            let buffer = terminal.displayBuffer
+            let end = min(buffer.lines.count, buffer.yBase + terminal.rows)
+            guard end > 0 else { return "" }
+            var lines: [String] = [], size = 0
+            // Visit at most one screen of trailing blanks plus the requested tail.
+            for index in stride(from: end - 1, through: max(0, end - lineLimit - terminal.rows), by: -1) {
+                var line = terminal.translateBufferLineToString(buffer: buffer, line: index, start: 0, end: -1)
+                    .replacingOccurrences(of: "\u{0}", with: " ")
+                while line.last == " " || line.last == "\t" { line.removeLast() }
+                if lines.isEmpty && line.isEmpty { continue }
+                let available = byteLimit - size - (lines.isEmpty ? 0 : 1)
+                guard available > 0 else { break }
+                var bytes = Array(line.utf8.suffix(available))
+                while let first = bytes.first, first & 0xC0 == 0x80 { bytes.removeFirst() }
+                let clipped = String(bytes: bytes, encoding: .utf8) ?? ""
+                lines.append(clipped); size += clipped.utf8.count + (lines.count == 1 ? 0 : 1)
+                if lines.count == lineLimit || size >= byteLimit { break }
+            }
+            return lines.reversed().joined(separator: "\n")
+        }
+    }
+
     func setCursorStyle(_ style: CursorStyle) {
         guard let terminal = currentSession()?.terminal else { return }
         terminal.terminalLock.withLock {

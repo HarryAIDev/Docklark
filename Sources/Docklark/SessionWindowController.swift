@@ -629,6 +629,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
             frame: [frame.minX, frame.minY, frame.width, frame.height], inspectorWidth: panelPreferences.inspectorWidth,
             filesHeight: panelPreferences.filesHeight, presentation: panelPreferences.preset.rawValue)
         snapshot.sidebarVisible = toolPanels.savedPanelVisibility.sidebar; snapshot.resourcesVisible = toolPanels.savedPanelVisibility.resources; snapshot.filesVisible = toolPanels.savedPanelVisibility.files
+        snapshot.assistantVisible = toolPanels.savedPanelVisibility.assistant; snapshot.assistantWidth = Double(panelPreferences.assistantWidth)
         return snapshot
     }
     func restore(_ snapshot: WorkspaceWindowSnapshot) throws {
@@ -652,7 +653,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate {
         layout = try WorkspaceLayout(restoring: restoreNode(snapshot.root), activePane: snapshot.activePane)
         panelPreferences.inspectorWidth = snapshot.inspectorWidth; panelPreferences.filesHeight = snapshot.filesHeight
         toolPanels.applyPreset(WorkspacePresentationPreset(rawValue: snapshot.presentation) ?? .terminal)
-        toolPanels.restorePanelVisibility(sidebar: snapshot.sidebarVisible, resources: snapshot.resourcesVisible, files: snapshot.filesVisible)
+        if let width = snapshot.assistantWidth, width.isFinite { panelPreferences.assistantWidth = CGFloat(width) }
+        toolPanels.restorePanelVisibility(sidebar: snapshot.sidebarVisible, resources: snapshot.resourcesVisible, files: snapshot.filesVisible, assistant: snapshot.assistantVisible)
         rebuildLayout()
         if let screen = NSScreen.screens.max(by: { a, b in
             let frame = NSRect(x: snapshot.frame[0], y: snapshot.frame[1], width: snapshot.frame[2], height: snapshot.frame[3])
