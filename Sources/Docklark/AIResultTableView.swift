@@ -33,7 +33,6 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
             table.addTableColumn(column)
         }
         table.headerView?.frame.size.height = 30
-        scroll.contentView = AIAnswerClipView()
         scroll.documentView = table; scroll.hasVerticalScroller = false; scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
         height = scroll.heightAnchor.constraint(equalToConstant: CGFloat(result.rows.count) * 32 + 32); height.isActive = true
@@ -78,7 +77,6 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         let horizontal = columnWidth * CGFloat(result.headers.count) > width + 0.5 ? NSScroller.scrollerWidth(for: .small, scrollerStyle: .legacy) : 0
         height.constant = rowsHeight + 32 + horizontal
         table.reloadData()
-        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: 0)); scroll.reflectScrolledClipView(scroll.contentView)
     }
     private func copyMenu() {
         let menu = NSMenu()
@@ -107,13 +105,6 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
 @MainActor
 private final class AIAnswerTable: NSTableView {
     override func scrollWheel(with event: NSEvent) { enclosingScrollView?.scrollWheel(with: event) }
-}
-
-@MainActor
-private final class AIAnswerClipView: NSClipView {
-    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
-        var result = super.constrainBoundsRect(proposedBounds); result.origin.y = 0; return result
-    }
 }
 
 @MainActor

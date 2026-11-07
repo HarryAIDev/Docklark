@@ -29,13 +29,17 @@ final class AIExperienceRefreshTests: XCTestCase {
             XCTAssertGreaterThan(table.rect(ofRow: 0).height, table.rect(ofRow: 1).height)
             XCTAssertFalse(view.hasAmbiguousLayout)
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -80, wheel2: 0, wheel3: 0))
+            let oldOrigin = scroll.contentView.bounds.minY
             table.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg))); XCTAssertGreaterThan(outer.events, 0)
-            XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 0.1)
+            XCTAssertEqual(scroll.contentView.bounds.minY, oldOrigin, accuracy: 0.1)
         }
+        try await Task.sleep(for: .milliseconds(600))
+        outer.contentView.scroll(to: .zero); outer.reflectScrolledClipView(outer.contentView)
+        try await Task.sleep(for: .milliseconds(100))
+        let firstTable = try XCTUnwrap(descendants(view).compactMap { $0 as? NSTableView }.first)
+        let firstClip = try XCTUnwrap(firstTable.enclosingScrollView?.contentView)
+        XCTAssertEqual(firstClip.bounds.minY, -firstClip.contentInsets.top, accuracy: 0.1, "首行必须显示在固定表头之下")
         if let path = UITestEvidence.directory {
-            try await Task.sleep(for: .milliseconds(600))
-            outer.contentView.scroll(to: .zero); outer.reflectScrolledClipView(outer.contentView)
-            try await Task.sleep(for: .milliseconds(100))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
             let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             process.arguments = ["-x", "-o", "-l", String(window.windowNumber), path + "/answer-table-full-height.png"]
