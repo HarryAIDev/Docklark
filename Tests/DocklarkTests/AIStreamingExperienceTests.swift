@@ -123,6 +123,13 @@ final class AIStreamingExperienceTests: XCTestCase {
         XCTAssertEqual(vertical.visibleKnobRect.width, 3); XCTAssertEqual(horizontal.visibleKnobRect.height, 3)
         XCTAssertTrue(AIThinScroller.isCompatibleWithOverlayScrollers)
         XCTAssertTrue(scroll.verticalScroller is AIThinScroller)
+        if let bar = scroll.verticalScroller as? AIThinScroller {
+            bar.doubleValue = 0.5; bar.knobProportion = 0.3
+            let native = bar.rect(for: .knob)
+            XCTAssertFalse(native.isEmpty)
+            XCTAssertTrue(native.contains(bar.visibleKnobRect), "细条必须位于系统滑块的绘制裁剪区内，不能被裁掉")
+            XCTAssertEqual(bar.visibleKnobRect.intersection(native).width, 3)
+        }
     }
     func testTemporaryMarkdownHeightCorrectionDoesNotBounceFollowPositionBackwards() async throws {
         _ = NSApplication.shared

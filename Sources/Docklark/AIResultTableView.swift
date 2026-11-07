@@ -113,8 +113,7 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         measuredWidths = widths
         rowHeights = rendered.enumerated().map { index, cells in
             if !widthsChanged, !changedRows.contains(index), oldHeights.indices.contains(index) { return oldHeights[index] }
-            return
-            max(32, cells.enumerated().map { index, text in
+            return max(32, cells.enumerated().map { index, text in
                 let cellWidth = table.tableColumns.indices.contains(index) ? table.tableColumns[index].width : columnWidth
                 return ceil(text.boundingRect(with: NSSize(width: max(1, cellWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14
             }.max() ?? 32)

@@ -7,8 +7,10 @@ final class AIThinScroller: NSScroller {
     override class var isCompatibleWithOverlayScrollers: Bool { true }
     var visibleKnobRect: NSRect {
         let knob = rect(for: .knob)
-        if bounds.height >= bounds.width { return NSRect(x: bounds.maxX - 4, y: knob.minY, width: 3, height: knob.height) }
-        return NSRect(x: knob.minX, y: bounds.maxY - 4, width: knob.width, height: 3)
+        // Overlay parts have their own clipping bounds; stay inside the native
+        // knob instead of aligning against the wider mouse-tracking frame.
+        if bounds.height >= bounds.width { return NSRect(x: knob.midX - 1.5, y: knob.minY, width: 3, height: knob.height) }
+        return NSRect(x: knob.minX, y: knob.midY - 1.5, width: knob.width, height: 3)
     }
     override func drawKnob() {
         guard !visibleKnobRect.isEmpty else { return }
