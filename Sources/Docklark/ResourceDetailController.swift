@@ -144,7 +144,7 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
                 map.heightAnchor.constraint(equalToConstant: 270).isActive = true; add(map)
             }
             add(ActionButton("查询公网 IP 与位置") { [weak self] in self?.fetchIP() })
-            add(text("点击后从远端查询公网出口，再向 ipwho.is 查询位置。地理位置仅为 IP 库估计。"))
+            add(text("点击后从远端向 ipify 查询出口；不可用时使用 IPIP.NET 的 HTTPS 服务，再向 ipwho.is 查询地图位置。地理位置仅为 IP 库估计。"))
         case .processes: break
         }
     }
@@ -218,13 +218,15 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
         publicIP = "正在查询…"; ipDetails = "正在读取公网出口及位置…"; coordinate = nil; refresh()
         task = Task { [weak self] in
             guard let self else { return }
+            var fallbackSummary: String?
             do {
                 let data: Data = try await withCheckedThrowingContinuation { continuation in
-                    cancel = RemoteToolExecutor.run(target: target, command: "curl -fsS --max-time 5 https://api.ipify.org", timeout: 7, maximumBytes: 512) { continuation.resume(with: $0.mapError { $0 as Error }) }
+                    cancel = RemoteToolExecutor.run(target: target, command: "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; if ip=$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null); then printf '%s' \"$ip\"; else curl -fsS --max-time 4 https://myip.ipip.net; fi", timeout: 11, maximumBytes: 4096) { continuation.resume(with: $0.mapError { $0 as Error }) }
                 }
                 guard current, !Task.isCancelled else { return }
-                let ip = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !ip.isEmpty, ip.count < 64, ip.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == ":" }), let url = URL(string: "https://ipwho.is/" + ip) else { throw ResourceMonitorError.invalidSample }
+                let observation = try PublicIPObservation.decode(data), ip = observation.address
+                fallbackSummary = observation.locationSummary.map { "IPIP.NET 查询结果：\n" + $0 }
+                guard let url = URL(string: "https://ipwho.is/" + ip) else { throw ResourceMonitorError.invalidSample }
                 publicIP = ip
                 var request = URLRequest(url: url); request.timeoutInterval = 8
                 let (json, _) = try await URLSession.shared.data(for: request)
@@ -232,7 +234,7 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
                 guard current, !Task.isCancelled else { return }
                 ipDetails = ["国家：" + (object["country"] as? String ?? "未知"), "地区：" + (object["region"] as? String ?? "未知"), "城市：" + (object["city"] as? String ?? "未知"), "网络：" + ((object["connection"] as? [String: Any])?["isp"] as? String ?? "未知")].joined(separator: "\n")
                 if let lat = object["latitude"] as? Double, let lon = object["longitude"] as? Double, (-90...90).contains(lat), (-180...180).contains(lon) { coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon) }
-            } catch { if current { if publicIP == "正在查询…" { publicIP = "公网 IP 暂不可用" }; ipDetails = "查询不可用：" + error.localizedDescription } }
+            } catch { if current { if publicIP == "正在查询…" { publicIP = "公网 IP 暂不可用" }; ipDetails = fallbackSummary.map { $0 + "\n\n地图位置暂不可用：" + error.localizedDescription } ?? "查询不可用：" + error.localizedDescription } }
             cancel = nil; task = nil; refresh()
         }
     }

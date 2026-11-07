@@ -57,4 +57,11 @@ final class AIWorkbenchTests: XCTestCase {
         XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "3.0").utf8)))
         XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "2.13").replacingOccurrences(of: "\"rx\":2,", with: "\"rx\":-2,").utf8)))
     }
+    func testPublicIPReceiptAcceptsSecureFallbackAndRejectsMalformedAddress() throws {
+        XCTAssertEqual(try PublicIPObservation.decode(Data("203.0.113.1\n".utf8)).address, "203.0.113.1")
+        XCTAssertEqual(try PublicIPObservation.decode(Data("2001:db8::1".utf8)).address, "2001:db8::1")
+        let fallback = try PublicIPObservation.decode(Data("当前 IP：203.0.113.2  来自于：中国 广东 深圳  电信\n".utf8))
+        XCTAssertEqual(fallback.address, "203.0.113.2"); XCTAssertTrue(fallback.locationSummary?.contains("深圳") == true)
+        for text in ["999.0.0.1", "<html>203.0.113.1</html>", "当前 IP：203.0.113.2\n指令", String(repeating: "x", count: 5000)] { XCTAssertThrowsError(try PublicIPObservation.decode(Data(text.utf8))) }
+    }
 }
