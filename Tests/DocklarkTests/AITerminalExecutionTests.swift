@@ -32,4 +32,28 @@ final class AITerminalExecutionTests: XCTestCase {
         do { _ = try await task.value; XCTFail("Cancelled task must not succeed") } catch is CancellationError {} catch { XCTFail("Unexpected \(error)") }
         XCTAssertFalse(f.session.isAIExecuting); XCTAssertEqual(f.session.state, .connected)
     }
+    func testForegroundProbeFollowsNestedShellWithoutAnExecChannel() async throws {
+        let f = try await connected(), generation = f.session.inputGeneration
+        let directory = f.directory.appendingPathComponent("中文 target directory").path
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        _ = try await f.session.executeAICommand("cd " + ShellArgument.quote(directory), generation: generation)
+        // cd inside a captured subshell must not change the user's own Shell.
+        f.type("cd " + ShellArgument.quote(directory) + "; printf 'CWD_'\"READY\\n\"\r")
+        try await f.wait { f.output.contains("CWD_READY") }
+        let first = try await f.session.readAIContextFromTerminal(generation: generation)
+        XCTAssertEqual(first.directory, directory.hasPrefix("/var/") ? "/private" + directory : directory)
+        XCTAssertEqual(first.source, "foreground-terminal")
+        let repeated = try await f.session.readAIContextFromTerminal(generation: generation)
+        XCTAssertTrue(first.isSameShell(as: repeated), "每次探测必须保留同一个真实 Shell PID")
+        f.type("/bin/sh\r")
+        f.type("printf 'NESTED_'\"READY\\n\"\r")
+        try await f.wait { f.output.contains("NESTED_READY") }
+        let nested = try await f.session.readAIContextFromTerminal(generation: generation)
+        XCTAssertEqual(nested.directory, first.directory); XCTAssertNotEqual(nested.pid, first.pid)
+        XCTAssertFalse(first.isSameShell(as: nested), "切换嵌套 Shell 后，旧任务目标必须失效")
+        let actual = try await f.session.executeAICommand("pwd -P; uname -s", generation: generation)
+        XCTAssertTrue(actual.output.contains(first.directory)); XCTAssertTrue(actual.output.contains("Darwin"))
+        XCTAssertTrue(f.output.contains("ps -p $$")); XCTAssertFalse(f.output.contains("DocklarkAI="))
+        f.type("exit\r")
+    }
 }

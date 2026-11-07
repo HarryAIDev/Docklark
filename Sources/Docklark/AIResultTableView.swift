@@ -10,6 +10,8 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     private let scroll = AIAnswerScrollView()
     private var height: NSLayoutConstraint!
     private var fittedWidth: CGFloat = -1
+    private var fittedScrollerStyle: NSScroller.Style?
+    private var pendingHeight: CGFloat?
     private var fitting = false
     private var rowHeights: [CGFloat] = []
     private let rendered: [[NSAttributedString]]
@@ -33,7 +35,7 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
             table.addTableColumn(column)
         }
         table.headerView?.frame.size.height = 30
-        scroll.documentView = table; scroll.hasVerticalScroller = false; scroll.hasHorizontalScroller = true
+        scroll.documentView = table; scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
         height = scroll.heightAnchor.constraint(equalToConstant: CGFloat(result.rows.count) * 32 + 32); height.isActive = true
         let copy = ActionButton("复制表格") { [weak self] in self?.copyMenu() }
@@ -64,19 +66,44 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     override func layout() { super.layout(); fitColumns() }
     private func fitColumns() {
         let width = scroll.contentSize.width
-        guard !fitting, width > 0, abs(width - fittedWidth) > 0.5 else { return }
-        fitting = true; defer { fitting = false }; fittedWidth = width
-        let columnWidth = max(80, width / CGFloat(max(1, result.headers.count)))
-        for column in table.tableColumns { column.width = columnWidth }
-        rowHeights = rendered.map { cells in
-            max(32, cells.map { ceil($0.boundingRect(with: NSSize(width: max(1, columnWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14 }.max() ?? 32)
+        guard !fitting, width > 0,
+              abs(width - fittedWidth) > 0.1 || fittedScrollerStyle != scroll.scrollerStyle else { return }
+        fitting = true; defer { fitting = false }
+        fittedWidth = width; fittedScrollerStyle = scroll.scrollerStyle
+        let count = max(1, result.headers.count)
+        // NSTableColumn rounds fractional widths to points. Distribute whole
+        // points explicitly so rounding cannot create a spurious scrollbar.
+        let documentWidth = max(floor(width), 80 * CGFloat(count))
+        let columnWidth = floor(documentWidth / CGFloat(count))
+        for (index, column) in table.tableColumns.enumerated() {
+            column.width = index == count - 1 ? documentWidth - columnWidth * CGFloat(count - 1) : columnWidth
         }
+        let needsHorizontal = documentWidth > width
+        scroll.hasHorizontalScroller = needsHorizontal
+        rowHeights = rendered.map { cells in
+            max(32, cells.enumerated().map { index, text in
+                let cellWidth = table.tableColumns.indices.contains(index) ? table.tableColumns[index].width : columnWidth
+                return ceil(text.boundingRect(with: NSSize(width: max(1, cellWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14
+            }.max() ?? 32)
+        }
+        table.reloadData()
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<result.rows.count))
         let rowsHeight = rowHeights.reduce(0, +)
-        table.setFrameSize(NSSize(width: max(width, columnWidth * CGFloat(result.headers.count)), height: rowsHeight))
-        let horizontal = columnWidth * CGFloat(result.headers.count) > width + 0.5 ? NSScroller.scrollerWidth(for: .small, scrollerStyle: .legacy) : 0
-        height.constant = rowsHeight + 32 + horizontal
-        table.reloadData()
+        table.setFrameSize(NSSize(width: documentWidth, height: rowsHeight))
+        // Reserve a separate lane even for overlay scrollers. They must never
+        // cover the last row, and legacy scrollers reduce the clip height.
+        let horizontal = needsHorizontal ? NSScroller.scrollerWidth(for: scroll.horizontalScroller?.controlSize ?? .regular, scrollerStyle: .legacy) : 0
+        let nextHeight = ceil(rowsHeight + (table.headerView?.frame.height ?? 0) + horizontal + 1)
+        let scheduled = pendingHeight != nil
+        pendingHeight = nextHeight
+        // Updating constraints inside NSScrollView.tile/layout can leave its
+        // clip frame one resize behind. Commit the final height next cycle.
+        if !scheduled {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let next = pendingHeight else { return }
+                pendingHeight = nil; height.constant = next
+            }
+        }
     }
     private func copyMenu() {
         let menu = NSMenu()

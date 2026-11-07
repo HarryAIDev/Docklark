@@ -43,6 +43,55 @@ private final class VerificationFixtureTransport: AIHTTPTransport, @unchecked Se
 
 @MainActor
 final class AIAgentWorkflowTests: XCTestCase {
+    func testNewConversationReleasesExistingTaskOnTheSameTerminal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-new-chat-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = ControlledAITransport(), model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: ""))
+        let old = try XCTUnwrap(model.activeID)
+        XCTAssertTrue(model.send("说明如何检查资源，本轮不执行"))
+        let deadline = Date().addingTimeInterval(3)
+        while transport.count == 0 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(transport.count, 1)
+        model.newConversation()
+        XCTAssertNotEqual(model.activeID, old); XCTAssertFalse(model.isGenerating)
+        await model.flush()
+        let previous = try await store.history.load(old)
+        XCTAssertEqual(previous.messages.last?.status, .interrupted)
+    }
+    func testComprehensiveQueryExecutesNineCallsAfterStreamingPreambleThenSummarizes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-comprehensive-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = ComprehensiveQueryTransport()
+        let model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: ""))
+        try model.confirmDirectory("/tmp")
+        var executed: [String] = [], starts = 0
+        model.onTaskStarting = { bound in XCTAssertEqual(bound, target); starts += 1 }
+        model.toolExecutor = { call, bound, root, _ in
+            XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp"); executed.append(call.name)
+            return .init(name: call.name, command: "fixture read-only query", directory: root, state: "完成 · exit 0 · 当前终端", output: "ACTUAL_" + call.name)
+        }
+        XCTAssertTrue(model.send("帮我详细检查这台机器的系统状态，各个方面。"))
+        let deadline = Date().addingTimeInterval(5)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.isGenerating); XCTAssertEqual(starts, 1)
+        XCTAssertEqual(executed, ComprehensiveQueryTransport.names)
+        XCTAssertEqual(model.active?.messages.last?.text, "九项只读查询已完成，并已汇总真实结果。")
+        XCTAssertEqual(model.active?.messages.last?.status, .complete); XCTAssertTrue(model.notice.isEmpty, model.notice)
+        XCTAssertEqual(transport.requests.count, 2)
+        let next = String(decoding: try XCTUnwrap(transport.requests.last), as: UTF8.self)
+        for name in ComprehensiveQueryTransport.names { XCTAssertTrue(next.contains("ACTUAL_" + name)) }
+        await model.flush()
+    }
     func testApprovedWriteContinuesRequestedVerificationWithoutRepeatingMutation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-verify-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -117,6 +166,32 @@ final class AIAgentWorkflowTests: XCTestCase {
         XCTAssertNil(model.confirmedDirectory)
         do { _ = try await AIRemoteExecutor(workspace: workspace).execute(.init(id: "c", name: "get_environment", arguments: "{}"), target: target, directory: "/tmp"); XCTFail("Stale session must be denied") }
         catch { XCTAssertTrue(error.localizedDescription.contains("会话")) }
+    }
+}
+
+private final class ComprehensiveQueryTransport: AIHTTPTransport, @unchecked Sendable {
+    static let names = ["get_environment", "get_resources", "get_disk_usage", "get_processes", "get_services", "get_listening_ports", "get_network", "get_containers", "run_readonly_command"]
+    private let lock = NSLock()
+    private var bodies: [Data] = []
+    var requests: [Data] { lock.withLock { bodies } }
+    func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
+        let count = lock.withLock { bodies.append(request.httpBody ?? Data()); return bodies.count }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.response(status: 200, contentType: "text/event-stream"))
+            let preamble = count == 1 ? "我会查询主机、CPU、内存、磁盘、服务和网络。" : "九项只读查询已完成，并已汇总真实结果。"
+            var output: [[String: Any]] = [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": preamble]]]]
+            if count == 1 {
+                output += Self.names.enumerated().map { index, name in
+                    ["type": "function_call", "call_id": "query-\(index)", "name": name, "arguments": name == "run_readonly_command" ? #"{"command":"uptime"}"# : "{}"]
+                }
+            }
+            let events: [[String: Any]] = [["type": "response.output_text.delta", "delta": preamble], ["type": "response.completed", "response": ["status": "completed", "output": output]]]
+            for event in events {
+                let data = try! JSONSerialization.data(withJSONObject: event)
+                continuation.yield(.data(Data("data: ".utf8) + data + Data("\n\n".utf8)))
+            }
+            continuation.finish()
+        }
     }
 }
 

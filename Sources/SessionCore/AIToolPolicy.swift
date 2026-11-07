@@ -5,12 +5,12 @@ public enum AIToolPolicy {
     public static let maximumCalls = 20
     public static let maximumDuration: TimeInterval = 300
     public static let definitions: [AIToolDefinition] = [
-        .init("get_environment", "Read OS, hostname and login user of the confirmed SSH entry host. Does not establish the foreground terminal cwd."),
+        .init("get_environment", "Read OS, hostname and user from the actual foreground terminal target."),
         .init("list_directory", "List one directory within the task working directory captured from the terminal (or explicitly fixed by the user). Path is relative; use . for the working directory.", parameters: ["path": "Relative directory"]),
         .init("read_text", "Read at most 200 lines/32KiB from an ordinary UTF-8 file within the confirmed root. Credentials and symlinks are prohibited.", parameters: ["path": "Relative file"]),
         .init("read_log", "Read the last 200 lines/32KiB from a log within the confirmed root.", parameters: ["path": "Relative log file"]),
         .init("get_disk_usage", "Read filesystem capacity in exact 1024-byte units; do not infer reserved blocks from rounded values."),
-        .init("get_resources", "Read CPU, memory, uptime and load from the entry host."),
+        .init("get_resources", "Read CPU, memory, uptime and load from the actual foreground terminal target."),
         .init("get_processes", "Read the top 50 processes, without command arguments that may contain credentials."),
         .init("get_services", "List running services using systemd, Upstart or SysV; does not start or stop services."),
         .init("get_listening_ports", "List listening TCP/UDP sockets and visible process names. Missing process names may be a permissions limitation."),
@@ -38,7 +38,7 @@ public enum AIToolPolicy {
         guard Set(args.keys) == Set(definition.parameters.keys) else { throw AIError.invalidCommand }
         let prefix = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin; export PATH; LC_ALL=C; export LC_ALL\n"
         switch call.name {
-        case "get_environment": return prefix + "uname -srm; hostname; id -un; printf 'Login directory (not terminal cwd): '; pwd"
+        case "get_environment": return prefix + "uname -srm; hostname; id -un; printf 'Task directory: '; pwd"
         case "get_disk_usage": return prefix + "df -Pk"
         case "get_resources": return RemoteMetricsCommand.script
         case "run_readonly_command": return prefix + (try AIReadOnlyCommand.command(args["command"] ?? "", directory: root))

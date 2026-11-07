@@ -2,6 +2,14 @@ import AppKit
 import SessionCore
 
 @MainActor
+extension SSHSession {
+    func readAIContextFromTerminal(generation: UUID) async throws -> AITerminalContext {
+        let result = try await executeAICommand(AITerminalContext.foregroundCommand, generation: generation, timeout: 8, displayCommand: "pwd -P; hostname; id -un; ps -p $$ -o comm=; tty")
+        return try AITerminalContext.decodeForeground(result)
+    }
+}
+
+@MainActor
 final class AITerminalOperation {
     let id: UUID
     let generation: UUID

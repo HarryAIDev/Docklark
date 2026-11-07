@@ -43,9 +43,11 @@ final class AIAssistantModel {
     var agentMode = AIAgentMode.readOnly
     var toolExecutor: ((AIToolCall, AITerminalTarget, String, Bool) async throws -> AIToolRecord)?
     var directoryResolver: ((AITerminalTarget) async throws -> AITerminalContext)?
+    var onTaskStarting: ((AITerminalTarget) -> Void)?
     private var directories: [String: String] = [:]
     private var resolvedDirectories: [String: AITerminalContext] = [:]
     var confirmedDirectory: String? { directories[binding] ?? resolvedDirectories[binding]?.directory }
+    var verifiedForegroundTarget: AITerminalContext? { resolvedDirectories[binding].flatMap { $0.source == "foreground-terminal" ? $0 : nil } }
     var isDirectoryFixed: Bool { directories[binding] != nil }
     func followTerminalDirectory() { directories[binding] = nil; resolvedDirectories[binding] = nil; onChanged?() }
     func confirmDirectory(_ directory: String) throws {
@@ -93,6 +95,11 @@ final class AIAssistantModel {
     }
     func newConversation() {
         guard let environment else { return }
+        // One foreground terminal cannot safely belong to two Agent tasks.
+        // Leave tasks on other connections running when switching tabs.
+        if let target = environment.target {
+            for id in Array(runTickets.keys) where conversations[id]?.messages.last?.target == target { stop(id) }
+        }
         var conversation = AIConversation(profileID: environment.profileID, endpoint: environment.endpoint, title: environment.title)
         conversation.providerID = store.configuration.defaultProviderID
         if CodexConfiguration.shared.value.defaultAgent { conversation.agentRuntime = "codex" }
@@ -206,6 +213,7 @@ final class AIAssistantModel {
                 let secrets = [credentials.apiKey] + Array(credentials.headers.values)
                 var directory = fixedDirectory
                 var context = context
+                if agent, let target = environment.target { onTaskStarting?(target) }
                 if agent, fixedDirectory == nil, let resolver = directoryResolver, let target = environment.target {
                     var receipt = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
                     receipt.toolRecord = AIToolRecord(name: "get_terminal_context", command: "读取当前终端工作目录", directory: "自动定位", state: "执行中")
@@ -224,9 +232,9 @@ final class AIAssistantModel {
                         if let i = conversations[id]?.messages.firstIndex(where: { $0.id == receiptID }) {
                             conversations[id]?.messages[i].status = .failed
                             conversations[id]?.messages[i].toolRecord?.state = "无法定位"
-                            conversations[id]?.messages[i].toolRecord?.output = "请回到当前连接的 Shell 提示符后重试；也可以在目录菜单中固定查询目录。不会以登录目录代替当前目录。"
+                            conversations[id]?.messages[i].toolRecord?.output = (error as? AIError)?.localizedDescription ?? "请进入目标机器的空闲 Shell 后重试。不会以登录目录代替当前目录。"
                         }
-                        throw AIError.toolDenied("无法定位当前终端目录。请回到直接连接的 Shell 后重试，或在目录菜单固定查询目录。")
+                        throw AIError.toolDenied("无法定位当前终端目录。" + ((error as? AIError)?.localizedDescription ?? "请进入目标机器的空闲 Shell 后重试。"))
                     }
                 }
                 if let index = conversations[id]?.messages.firstIndex(where: { $0.id == user.id }) {

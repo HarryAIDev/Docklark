@@ -22,6 +22,21 @@ final class AIQueryExperienceTests: XCTestCase {
             XCTAssertThrowsError(try AITerminalContext.decode(JSONEncoder().encode(invalid)))
         }
     }
+    func testForegroundContextUsesRealReceiptAndPinsShellIdentity() throws {
+        func receipt(_ text: String, exit: Int = 0, truncated: Bool = false) -> AITerminalResult { .init(output: text, exitCode: exit, truncated: truncated) }
+        let output = "/srv/中文 project\ntarget-host\nroot\n/bin/-bash\n123\n34819\n"
+        let context = try AITerminalContext.decodeForeground(receipt(output))
+        XCTAssertEqual(context.directory, "/srv/中文 project"); XCTAssertEqual(context.process, "bash")
+        XCTAssertEqual(context.hostname, "target-host"); XCTAssertEqual(context.source, "foreground-terminal")
+        XCTAssertTrue(context.isSameShell(as: try AITerminalContext.decodeForeground(receipt(output.replacingOccurrences(of: "/srv/中文 project", with: "/tmp")))))
+        for changed in [output.replacingOccurrences(of: "target-host", with: "other-host"), output.replacingOccurrences(of: "root", with: "other-user"), output.replacingOccurrences(of: "123", with: "456"), output.replacingOccurrences(of: "34819", with: "34820")] {
+            XCTAssertFalse(context.isSameShell(as: try AITerminalContext.decodeForeground(receipt(changed))))
+        }
+        for invalid in [receipt(output, exit: 7), receipt(output, truncated: true), receipt("Opt> "), receipt(output.replacingOccurrences(of: "/bin/-bash", with: "ssh")), receipt(output + "unexpected\n")] {
+            XCTAssertThrowsError(try AITerminalContext.decodeForeground(invalid))
+        }
+        XCTAssertFalse(AITerminalContext.foregroundCommand.contains("\n"), "保持交互 Shell 的 PID，不能启动新的 sh -c 探测进程")
+    }
     func testMarkdownTablesPreserveEscapedPipesAndExportCompleteCSV() throws {
         let sections = AIMarkdownSection.parse("查询结果：\n\n| 项目 | 状态 |\n| :--- | ---: |\n| SSH | running |\n| a\\|b | `x|y` |\n\n后续建议")
         let table = try XCTUnwrap(sections.compactMap { if case .table(let value) = $0 { return value }; return nil }.first)

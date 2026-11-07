@@ -3,6 +3,38 @@ import XCTest
 @testable import SessionCore
 
 final class AIAgentProtocolTests: XCTestCase {
+    func testToolBatchLimitMatchesTaskBudgetAcrossProtocols() throws {
+        for kind in AIProtocolKind.allCases {
+            for count in [9, AIToolPolicy.maximumCalls, AIToolPolicy.maximumCalls + 1] {
+                let calls: [[String: Any]] = (0..<count).map { index in
+                    switch kind {
+                    case .openAIResponses: return ["type": "function_call", "call_id": "c\(index)", "name": "get_environment", "arguments": "{}"]
+                    case .openAIChat, .ollama: return ["id": "c\(index)", "type": "function", "function": ["name": "get_environment", "arguments": "{}"]]
+                    case .anthropic: return ["type": "tool_use", "id": "c\(index)", "name": "get_environment", "input": [:]]
+                    case .gemini: return ["functionCall": ["id": "c\(index)", "name": "get_environment", "args": [:]]]
+                    }
+                }
+                let value: [String: Any]
+                switch kind {
+                case .openAIResponses: value = ["status": "completed", "output": calls]
+                case .openAIChat: value = ["choices": [["message": ["role": "assistant", "content": "我会进行综合查询。", "tool_calls": calls], "finish_reason": "tool_calls"]]]
+                case .anthropic: value = ["content": calls, "stop_reason": "tool_use"]
+                case .gemini: value = ["candidates": [["content": ["parts": calls], "finishReason": "STOP"]]]
+                case .ollama: value = ["message": ["role": "assistant", "content": "", "tool_calls": calls], "done": true]
+                }
+                var decoder = AIResponseDecoder(kind: kind, streaming: false, captureTools: true)
+                _ = try decoder.consume(JSONSerialization.data(withJSONObject: value))
+                if count > AIToolPolicy.maximumCalls {
+                    XCTAssertThrowsError(try decoder.finish(), kind.rawValue)
+                } else {
+                    let events = try decoder.finish()
+                    let turn = try XCTUnwrap(events.compactMap { if case .toolTurn(let turn) = $0 { return turn }; return nil }.first)
+                    XCTAssertEqual(turn.calls.count, count, kind.rawValue)
+                    XCTAssertEqual(events.last, .finished(.toolCall))
+                }
+            }
+        }
+    }
     func testEveryProtocolRetainsCallsAndNativeContinuation() throws {
         let fixtures: [(AIProtocolKind, String)] = [
             (.openAIResponses, #"{"status":"completed","output":[{"type":"reasoning","id":"r","encrypted_content":"opaque"},{"type":"function_call","call_id":"c","name":"get_environment","arguments":"{}"}]}"#),

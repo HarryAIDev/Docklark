@@ -47,7 +47,8 @@ final class AIQueryInterfaceTests: XCTestCase {
         let store = AIStore(directory: url.appendingPathComponent("AI"), vault: TestAIVault())
         var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
         try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
-        let assistant = AIAssistantController(workspace: workspace, store: store)
+        let transport = ControlledAITransport()
+        let assistant = AIAssistantController(workspace: workspace, store: store, client: AIClient(transport: transport))
         let window = NSWindow(contentRect: NSRect(x: 150, y: 120, width: 420, height: 760), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.title = "Docklark AI 界面验收"; window.contentViewController = assistant
         defer { assistant.stop(); window.close(); workspace.close() }
@@ -70,6 +71,11 @@ final class AIQueryInterfaceTests: XCTestCase {
                 let table = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSTableView }.first { $0.identifier?.rawValue == "Docklark.AI.ResultTable" })
                 XCTAssertEqual(table.numberOfRows, 2); XCTAssertGreaterThan(table.enclosingScrollView?.bounds.height ?? 0, 70)
                 XCTAssertLessThanOrEqual(table.tableColumns.reduce(0) { $0 + $1.width }, (table.enclosingScrollView?.contentView.bounds.width ?? 0) + 1)
+                let send = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Send" })
+                XCTAssertEqual(send.frame.width, 44); XCTAssertEqual(send.frame.height, 44)
+                for point in [NSPoint(x: 2, y: 2), NSPoint(x: 42, y: 42)] {
+                    XCTAssertTrue(send.hitTest(send.convert(point, to: send.superview)) === send, "点击区域应覆盖完整按钮")
+                }
                 for control in descendants(assistant.view) where control is NSButton || control is NSTextField {
                     guard !control.isHiddenOrHasHiddenAncestor, control.enclosingScrollView == nil else { continue }
                     let frame = control.convert(control.bounds, to: assistant.view)
@@ -81,6 +87,20 @@ final class AIQueryInterfaceTests: XCTestCase {
         let toggle = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? ActionButton }.first { $0.identifier?.rawValue == "Docklark.AI.Tool.run_readonly_command" })
         toggle.performClick(nil)
         XCTAssertTrue(descendants(assistant.view).compactMap { $0 as? NSTextView }.contains { $0.string.contains("0.0.0.0:22") && !$0.isEditable })
+        assistant.model.agentMode = .suggest
+        assistant.input.replaceDraft(with: "只需说明如何查看资源")
+        let send = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Send" })
+        send.performClick(nil)
+        try await wait { transport.count == 1 }
+        assistant.view.layoutSubtreeIfNeeded()
+        let stop = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Stop" })
+        XCTAssertFalse(stop.isHiddenOrHasHiddenAncestor); XCTAssertTrue(send.isHidden)
+        XCTAssertEqual(stop.frame.width, 44); XCTAssertEqual(stop.frame.height, 44)
+        XCTAssertTrue(stop.hitTest(stop.convert(NSPoint(x: 2, y: 2), to: stop.superview)) === stop)
+        try capture(window, name: "ai-query-stop-button.png")
+        stop.performClick(nil)
+        XCTAssertFalse(assistant.model.isGenerating); XCTAssertFalse(send.isHidden); XCTAssertTrue(stop.isHidden)
+        await assistant.model.flush()
     }
     private func capture(_ window: NSWindow, name: String) throws {
         guard let folder = UITestEvidence.directory else { return }

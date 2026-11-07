@@ -38,6 +38,7 @@ final class AIAssistantController: NSViewController {
         self.workspace = workspace; model = AIAssistantModel(store: store ?? AIStore.forCatalog(workspace.store), client: client)
         super.init(nibName: nil, bundle: nil)
         let executor = AIRemoteExecutor(workspace: workspace); remoteExecutor = executor
+        model.onTaskStarting = { [weak executor] target in executor?.beginTask(target) }
         model.directoryResolver = { [weak executor] target in
             guard let executor else { throw CancellationError() }; return try await executor.resolveDirectory(target)
         }
@@ -111,13 +112,21 @@ final class AIAssistantController: NSViewController {
         input.setAccessibilityLabel("向 AI 提问"); input.identifier = .init("Docklark.AI.Input")
         let editor = NSScrollView(); editor.documentView = input; editor.hasVerticalScroller = true; editor.drawsBackground = false
         editor.heightAnchor.constraint(equalToConstant: 76).isActive = true
-        sendButton = ActionButton("发送") { [weak self] in self?.send() }
+        sendButton = AIComposerActionButton("发送") { [weak self] in self?.send() }
         sendButton.identifier = .init("Docklark.AI.Send"); sendButton.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: "发送")
         sendButton.imagePosition = .imageOnly; sendButton.isBordered = false; sendButton.contentTintColor = .controlAccentColor; sendButton.setAccessibilityLabel("发送")
-        stopButton = ActionButton("停止") { [weak self] in self?.model.stop() }
+        stopButton = AIComposerActionButton("停止") { [weak self] in self?.model.stop() }
         stopButton.identifier = .init("Docklark.AI.Stop"); stopButton.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "停止")
         stopButton.imagePosition = .imageOnly; stopButton.isBordered = false; stopButton.setAccessibilityLabel("停止")
-        for button in [sendButton!, stopButton!] { button.widthAnchor.constraint(equalToConstant: 27).isActive = true; button.heightAnchor.constraint(equalToConstant: 27).isActive = true }
+        for button in [sendButton!, stopButton!] {
+            button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
+            button.image = button.image?.withSymbolConfiguration(button.symbolConfiguration!)
+            button.imageScaling = .scaleProportionallyDown; button.controlSize = .regular
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            button.toolTip = button.title
+        }
         modePicker.addItems(withTitles: ["自动查询", "逐次确认", "仅建议"])
         modePicker.identifier = .init("Docklark.AI.Mode"); modePicker.setAccessibilityLabel("AI 执行权限")
         modePicker.target = self; modePicker.action = #selector(modeChanged); modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
@@ -195,6 +204,7 @@ final class AIAssistantController: NSViewController {
             for row in messages.arrangedSubviews { messages.removeArrangedSubview(row); row.removeFromSuperview() }; rows = [:]
         }
         targetLabel.stringValue = (model.environment?.title ?? "") + " · " + (model.environment?.endpoint ?? toolText("未关联终端", "No terminal"))
+        if let actual = model.verifiedForegroundTarget { targetLabel.stringValue += "\n实际目标：" + actual.username + "@" + actual.hostname }
         targetLabel.toolTip = toolText("这里显示连接入口；堡垒机、二次 SSH 或容器环境可能不同。", "This is the connection entry; a nested SSH, bastion or container may have a different environment.")
         runtimePicker.selectItem(at: model.usingCodex ? 1 : 0); runtimePicker.isEnabled = !model.isGenerating
         let signature = (model.usingCodex ? "codex" : "builtin") + CodexConfiguration.shared.models.joined() + (model.provider.map { $0.id.uuidString + $0.model } ?? "") + model.store.configuration.providers.map { $0.id.uuidString + $0.name + model.store.modelIDs(for: $0).joined() }.joined()
@@ -381,6 +391,13 @@ final class AIAssistantController: NSViewController {
         input.isEditable = false; sendButton.isEnabled = false; stopButton.isEnabled = false; retryButton.isEnabled = false
         providerPicker.isEnabled = false; NotificationCenter.default.removeObserver(self)
     }
+}
+
+@MainActor
+private final class AIComposerActionButton: ActionButton {
+    // Native rounded buttons have invisible vertical alignment outsets. This
+    // image-only control uses the full 44-point frame for layout and hit tests.
+    override var alignmentRectInsets: NSEdgeInsets { .init() }
 }
 
 @MainActor

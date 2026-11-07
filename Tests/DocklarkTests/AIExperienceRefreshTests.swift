@@ -6,6 +6,47 @@ import SessionCore
 @MainActor
 final class AIExperienceRefreshTests: XCTestCase {
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    func testShortAnswerTableKeepsLastRowAboveHorizontalScroller() async throws {
+        _ = NSApplication.shared
+        let result = AIMarkdownTable(headers: ["指标", "结果"], rows: [
+            ["CPU / 负载", "4 核；1、5、15 分钟负载为 0.06、0.08、0.04"],
+            ["内存", "总计约 7.79 GiB，可用约 3.82 GiB（49%）"],
+            ["Swap", "未配置"]
+        ])
+        let view = AIResultTableView(result)
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 470, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = NSStackView(views: [view, NSView()]); root.orientation = .vertical; root.alignment = .leading
+        view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        pin(root, to: window.contentView!); window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let table = try XCTUnwrap(descendants(view).compactMap { $0 as? NSTableView }.first)
+        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        for style in [NSScroller.Style.legacy, .overlay] {
+            scroll.scrollerStyle = style
+            for width in [470.0, 361, 521, 143, 470] {
+                window.setContentSize(NSSize(width: width, height: 600))
+                // Column wrapping updates a nested NSBox's height during layout;
+                // let AppKit apply both the width and resulting height passes.
+                for _ in 0..<4 {
+                    window.contentView?.updateConstraintsForSubtreeIfNeeded()
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let lastRow = table.rect(ofRow: table.numberOfRows - 1)
+                let visible = scroll.documentVisibleRect
+                XCTAssertLessThanOrEqual(lastRow.maxY, visible.maxY + 0.5, "最后一行必须完整可见：style=\(style), width=\(width), row=\(lastRow), visible=\(visible)")
+                let needsHorizontal = table.rect(ofColumn: 1).maxX > scroll.contentSize.width + 0.5
+                if !needsHorizontal {
+                    XCTAssertTrue(scroll.horizontalScroller?.isHidden ?? true, "不溢出的表格不应出现横向滚动条")
+                } else if style == .overlay, let scroller = scroll.horizontalScroller {
+                    let rowInScroll = table.convert(lastRow, to: scroll)
+                    XCTAssertLessThanOrEqual(rowInScroll.maxY, scroller.frame.minY + 0.5, "覆盖式滚动条也必须留出独立空间")
+                }
+            }
+        }
+        try capture(window, name: "short-answer-table.png")
+    }
     func testAnswerTableHasExactColumnsAllRowsWrappingAndOnlyOuterVerticalScroll() async throws {
         _ = NSApplication.shared
         let rows = (0..<140).map { [String($0), "服务 \($0)", $0 == 0 ? String(repeating: "这是一段需要完整展示而不能截断的中文说明。", count: 5) : "正常运行"] }

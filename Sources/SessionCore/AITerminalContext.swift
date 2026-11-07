@@ -1,7 +1,7 @@
 import Foundation
 
-/// The exec channel and interactive PTY must share the same authenticated sshd
-/// ancestor. No prompt text, environment variables, or login-directory guesses.
+/// Verified through the authenticated sshd process tree or a receipt from the
+/// foreground PTY. Never inferred from prompt text or the login directory.
 public struct AITerminalContext: Codable, Equatable, Sendable {
     public let directory: String
     public let hostname: String
@@ -9,26 +9,51 @@ public struct AITerminalContext: Codable, Equatable, Sendable {
     public let process: String
     public let pid: Int
     public let tty: Int
+    public let source: String?
     public var acceptsCommands: Bool?
-    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int, acceptsCommands: Bool = true) {
+    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int, acceptsCommands: Bool = true, source: String? = nil) {
         self.directory = directory; self.hostname = hostname; self.username = username; self.process = process; self.pid = pid; self.tty = tty
-        self.acceptsCommands = acceptsCommands
+        self.acceptsCommands = acceptsCommands; self.source = source
     }
 
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= 16384 else { throw AIError.responseTooLarge }
         let value = try JSONDecoder().decode(Self.self, from: data)
+        return try validate(value)
+    }
+    private static func validate(_ value: Self) throws -> Self {
         guard value.pid > 1, value.tty > 0, value.directory.hasPrefix("/"), value.directory.utf8.count <= 4096,
               !value.directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              !value.hostname.isEmpty, !value.username.isEmpty,
+              !value.hostname.isEmpty, value.hostname.utf8.count <= 256, !value.username.isEmpty, value.username.utf8.count <= 256,
+              !value.hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !value.username.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !value.process.isEmpty, value.process.utf8.count <= 128,
               !["ssh", "docker", "podman", "kubectl", "tmux", "tmux: client", "screen", "mosh-client", "sudo", "su", "nsenter", "lxc-attach"].contains(value.process) else {
             throw AIError.toolDenied("无法确认前台终端的目录。请回到直接连接的 Shell，或固定查询目录。")
         }
         return value
     }
+    public func isSameShell(as other: Self) -> Bool {
+        hostname == other.hostname && username == other.username && pid == other.pid && tty == other.tty && process == other.process
+    }
+    public static func decodeForeground(_ receipt: AITerminalResult) throws -> Self {
+        guard receipt.exitCode == 0, !receipt.truncated, receipt.output.utf8.count <= 16384 else { throw AIError.toolDenied("当前终端未能完成目标识别。请确认已进入目标机器的空闲 Shell。") }
+        let fields = receipt.output.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+        guard fields.count == 6, let pid = Int(fields[4]), let tty = Int(fields[5]) else { throw AIError.toolDenied("当前终端未返回完整的主机和目录信息；未执行后续查询。") }
+        let process = String(fields[3].trimmingCharacters(in: .whitespaces).split(separator: "/").last ?? "").drop(while: { $0 == "-" })
+        let value = try validate(.init(directory: fields[0], hostname: fields[1], username: fields[2], process: String(process), pid: pid, tty: tty, source: "foreground-terminal"))
+        guard ["bash", "zsh", "sh", "dash", "ksh"].contains(value.process) else { throw AIError.toolDenied("当前终端不是兼容的空闲 Shell；未执行后续查询。") }
+        return value
+    }
+    /// A single line preserves the interactive shell's $$ in the capture
+    /// subshell. No Python, exec channel or prompt parsing is required.
+    public static let foregroundCommand = [
+        "__dl_tty=$(command tty) || exit 67",
+        "__dl_tty_id=$(command stat -L -c '%r' \"$__dl_tty\" 2>/dev/null) || __dl_tty_id=$(command stat -f '%r' \"$__dl_tty\" 2>/dev/null) || exit 67",
+        "printf '%s\\n' \"$(pwd -P)\" \"$(command hostname)\" \"$(command id -un)\" \"$(command ps -p $$ -o comm=)\" \"$$\" \"$__dl_tty_id\""
+    ].joined(separator: "; ")
     public var summary: String {
-        "Host: \(hostname)\nUser: \(username)\nTerminal directory: \(directory)\nForeground process: \(process)\nSource: authenticated SSH PTY process, PID \(pid)"
+        "Host: \(hostname)\nUser: \(username)\nTerminal directory: \(directory)\nForeground process: \(process)\nSource: \(source == "foreground-terminal" ? "actual foreground terminal receipt" : "authenticated SSH PTY process"), PID \(pid)"
     }
     public static let command = "exec python3 -c " + ShellArgument.quote(probe)
     static let probe = #"""
