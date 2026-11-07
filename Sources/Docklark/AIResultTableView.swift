@@ -5,7 +5,7 @@ import SessionCore
 /// table; vertical wheel events always reach the containing conversation.
 @MainActor
 final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let result: AIMarkdownTable
+    private var result: AIMarkdownTable
     private let table = AIAnswerTable()
     private let scroll = AIAnswerScrollView()
     private var height: NSLayoutConstraint!
@@ -14,7 +14,10 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     private var pendingHeight: CGFloat?
     private var fitting = false
     private var rowHeights: [CGFloat] = []
-    private let rendered: [[NSAttributedString]]
+    private var rendered: [[NSAttributedString]]
+    private var exportButtons: [NSButton] = []
+    private var measuredWidths: [CGFloat] = []
+    private var changedRows = IndexSet()
     override var isFlipped: Bool { true }
     init(_ result: AIMarkdownTable, allowsExport: Bool = true, allowsExpansion: Bool = true) {
         self.result = result
@@ -36,6 +39,7 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         }
         table.headerView?.frame.size.height = 30
         scroll.documentView = table; scroll.hasVerticalScroller = false
+        scroll.horizontalScroller = AIThinScroller(frame: NSRect(x: 0, y: 0, width: 100, height: 14)); scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
         height = scroll.heightAnchor.constraint(equalToConstant: CGFloat(result.rows.count) * 32 + 32); height.isActive = true
         let copy = ActionButton("复制表格") { [weak self] in self?.copyMenu() }
@@ -48,12 +52,13 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         export.toolTip = "导出表格：CSV 或 Markdown"; export.setAccessibilityLabel("导出表格")
         let tools = NSStackView(views: [NSView(), copy, export]); tools.spacing = 5
         if allowsExpansion {
-            let expand = ActionButton("放大查看") { [result] in AIResultTableWindows.shared.open(result) }
+            let expand = ActionButton("放大查看") { [weak self] in if let self { AIResultTableWindows.shared.open(self.result) } }
             expand.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
             expand.imagePosition = .imageOnly; expand.toolTip = "放大查看完整表格"; expand.setAccessibilityLabel("放大查看表格")
             expand.identifier = .init("Docklark.AI.Table.Expand"); tools.addArrangedSubview(expand)
         }
-        for control in tools.arrangedSubviews.compactMap({ $0 as? NSButton }) { control.controlSize = .small; control.isBordered = false; control.isEnabled = allowsExport }
+        exportButtons = tools.arrangedSubviews.compactMap { $0 as? NSButton }
+        for control in exportButtons { control.controlSize = .small; control.isBordered = false; control.isEnabled = allowsExport }
         let card = NSBox(); card.boxType = .custom; card.titlePosition = .noTitle; card.cornerRadius = 9
         card.borderColor = .separatorColor; card.borderWidth = 1; card.fillColor = .controlBackgroundColor
         card.contentViewMargins = .zero; pin(scroll, to: card.contentView!, inset: 1)
@@ -63,6 +68,29 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         scroll.onLayout = { [weak self] in self?.fitColumns() }
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    func update(_ next: AIMarkdownTable, allowsExport: Bool) {
+        for button in exportButtons where button.isEnabled != allowsExport { button.isEnabled = allowsExport }
+        guard next != result else { return }
+        let old = result, oldRendered = rendered
+        changedRows = IndexSet(next.rows.indices.filter { !old.rows.indices.contains($0) || old.rows[$0] != next.rows[$0] })
+        rendered = next.rows.enumerated().map { index, row in
+            if old.rows.indices.contains(index), old.rows[index] == row { return oldRendered[index] }
+            return row.map { value in
+                let text = AIMarkdownRenderer.render(value)
+                return text.length > 0 ? text.attributedSubstring(from: NSRange(location: 0, length: text.length - 1)) : text
+            }
+        }
+        result = next
+        if old.headers != next.headers {
+            for column in table.tableColumns { table.removeTableColumn(column) }
+            for (index, name) in next.headers.enumerated() {
+                let column = NSTableColumn(identifier: .init(String(index))); column.title = name
+                column.minWidth = 80; column.resizingMask = []; table.addTableColumn(column)
+            }
+            measuredWidths = []
+        }
+        fittedWidth = -1; fitColumns()
+    }
     override func layout() { super.layout(); fitColumns() }
     private func fitColumns() {
         let width = scroll.contentSize.width
@@ -80,12 +108,18 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         }
         let needsHorizontal = documentWidth > width
         scroll.hasHorizontalScroller = needsHorizontal
-        rowHeights = rendered.map { cells in
+        let widths = table.tableColumns.map(\.width), oldHeights = rowHeights
+        let widthsChanged = widths != measuredWidths
+        measuredWidths = widths
+        rowHeights = rendered.enumerated().map { index, cells in
+            if !widthsChanged, !changedRows.contains(index), oldHeights.indices.contains(index) { return oldHeights[index] }
+            return
             max(32, cells.enumerated().map { index, text in
                 let cellWidth = table.tableColumns.indices.contains(index) ? table.tableColumns[index].width : columnWidth
                 return ceil(text.boundingRect(with: NSSize(width: max(1, cellWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14
             }.max() ?? 32)
         }
+        changedRows = []
         table.reloadData()
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<result.rows.count))
         let rowsHeight = rowHeights.reduce(0, +)
@@ -121,11 +155,20 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     func numberOfRows(in tableView: NSTableView) -> Int { result.rows.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rowHeights.indices.contains(row) ? rowHeights[row] : 32 }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let i = column.flatMap({ Int($0.identifier.rawValue) }), rendered[row].indices.contains(i) else { return nil }
-        let field = NSTextField(wrappingLabelWithString: ""); field.attributedStringValue = rendered[row][i]
-        field.isSelectable = true; field.maximumNumberOfLines = 0; field.lineBreakMode = .byWordWrapping
+        guard rendered.indices.contains(row), let i = column.flatMap({ Int($0.identifier.rawValue) }), rendered[row].indices.contains(i) else { return nil }
+        let identifier = NSUserInterfaceItemIdentifier("Docklark.AI.TableCell.\(i)")
+        let cell: NSTableCellView
+        if let reusable = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView { cell = reusable }
+        else {
+            cell = NSTableCellView(); cell.identifier = identifier
+            let field = AIResponseTextField(wrappingLabelWithString: ""); field.isSelectable = true
+            field.maximumNumberOfLines = 0; field.lineBreakMode = .byWordWrapping
+            cell.textField = field; pin(field, to: cell, inset: 7)
+        }
+        guard let field = cell.textField else { return cell }
+        field.attributedStringValue = rendered[row][i]
         field.toolTip = result.rows[row][i]
-        let cell = NSTableCellView(); cell.textField = field; pin(field, to: cell, inset: 7); return cell
+        return cell
     }
 }
 

@@ -19,7 +19,9 @@ final class AIAssistantController: NSViewController {
     private let starters = NSStackView()
     private let basics = NSButton(checkboxWithTitle: toolText("附带基础信息", "Include environment"), target: nil, action: nil)
     private let messages = ToolDocumentStack()
-    private let scroll = NSScrollView()
+    private let scroll = AIConversationScrollView()
+    private var latestButton: ActionButton!
+    private lazy var displayUpdates = AIFrameCoalescer { [weak self] in self?.refresh() }
     private var sendButton: ActionButton!
     private var stopButton: ActionButton!
     private var retryButton: ActionButton!
@@ -46,7 +48,7 @@ final class AIAssistantController: NSViewController {
             guard let executor, workspace?.session(target.sessionID)?.canOpenSFTP == true else { throw AIError.toolDenied("请先连接 SSH；本地终端当前使用仅生成命令。") }
             return try await executor.execute(call, target: target, directory: directory, requireConfirmation: confirm)
         }
-        build(); model.onChanged = { [weak self] in self?.refresh() }; refreshSession()
+        build(); model.onChanged = { [weak self] in guard let self else { return }; displayUpdates.request(immediate: !model.isGenerating) }; refreshSession()
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: AIStore.changed, object: model.store)
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: CodexConfiguration.changed, object: nil)
     }
@@ -90,6 +92,19 @@ final class AIAssistantController: NSViewController {
         scroll.documentView = messages; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
         messages.translatesAutoresizingMaskIntoConstraints = false; messages.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        let conversation = NSView(); pin(scroll, to: conversation)
+        latestButton = ActionButton("回到最新") { [weak self] in self?.scroll.returnToLatest() }
+        latestButton.identifier = .init("Docklark.AI.Latest"); latestButton.controlSize = .small
+        latestButton.image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)
+        latestButton.setAccessibilityLabel("回到最新消息"); latestButton.toolTip = "回到最新消息"
+        latestButton.translatesAutoresizingMaskIntoConstraints = false; conversation.addSubview(latestButton)
+        NSLayoutConstraint.activate([latestButton.trailingAnchor.constraint(equalTo: conversation.trailingAnchor, constant: -20), latestButton.bottomAnchor.constraint(equalTo: conversation.bottomAnchor, constant: -8)])
+        scroll.onFollowingChanged = { [weak self] in
+            guard let self else { return }
+            let hidden = scroll.followsLatest || scroll.distanceFromLatest < 2
+            if latestButton.isHidden != hidden { latestButton.isHidden = hidden }
+        }
+        latestButton.isHidden = true
         basics.state = .on
         let contextMenu = icon("添加与预览上下文", "plus.circle", "Docklark.AI.Attach") { [weak self] in
             guard let self else { return }
@@ -110,7 +125,7 @@ final class AIAssistantController: NSViewController {
         input.onSubmit = { [weak self] in self?.send() }
         input.onCancel = { [weak self] in guard let self, self.model.isGenerating else { return false }; self.model.stop(); return true }
         input.setAccessibilityLabel("向 AI 提问"); input.identifier = .init("Docklark.AI.Input")
-        let editor = NSScrollView(); editor.documentView = input; editor.hasVerticalScroller = true; editor.drawsBackground = false
+        let editor = AIOverlayScrollView(); editor.documentView = input; editor.hasVerticalScroller = true; editor.drawsBackground = false
         editor.heightAnchor.constraint(equalToConstant: 76).isActive = true
         sendButton = AIComposerActionButton("发送") { [weak self] in self?.send() }
         sendButton.identifier = .init("Docklark.AI.Send"); sendButton.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: "发送")
@@ -151,7 +166,7 @@ final class AIAssistantController: NSViewController {
             }
             starters.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: starters.widthAnchor).isActive = true
         }
-        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, starters, scroll, composerBox, status])
+        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, starters, conversation, composerBox, status])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9; root.detachesHiddenViews = true; root.distribution = .fill
         for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         pin(root, to: view, inset: 12)
@@ -197,7 +212,10 @@ final class AIAssistantController: NSViewController {
     func refreshSession() { guard !ended, let workspace else { return }; model.follow(.capture(workspace)) }
     private func refresh() {
         guard !ended else { return }
-        if renderedID != model.activeID {
+        displayUpdates.cancel()
+        let changedConversation = renderedID != model.activeID
+        scroll.prepareContentUpdate(streaming: model.isGenerating, reset: changedConversation)
+        if changedConversation {
             if let renderedID { drafts[renderedID] = input.string }
             renderedID = model.activeID; input.replaceDraft(with: renderedID.flatMap { drafts[$0] } ?? "")
             displayedMessageLimit = 40
@@ -248,7 +266,6 @@ final class AIAssistantController: NSViewController {
         contextLabel.stringValue = (model.isDirectoryFixed ? "固定目录 · " + (model.confirmedDirectory ?? "") : "跟随当前终端目录" + (model.confirmedDirectory.map { " · 上次 " + $0 } ?? "")) + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
         capacityLabel.stringValue = model.provider.map { (AIContextCapacity.isEstimated($0) ? "上下文暂按 " : "模型上下文 ") + AIContextCapacity.label(AIContextCapacity.window($0)) + (AIContextCapacity.isEstimated($0) ? " Token · 可在设置调整" : " Token · 自动整理") } ?? ""
         statusLabel.stringValue = model.notice
-        let wasAtBottom = scroll.documentVisibleRect.maxY >= messages.bounds.height - 40
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }
         let remaining = max(0, (model.active?.messages.count ?? 0) - displayedMessageLimit)
         earlierButton.isHidden = remaining == 0
@@ -265,12 +282,13 @@ final class AIAssistantController: NSViewController {
             }
         }
         messages.layoutSubtreeIfNeeded()
-        if wasAtBottom { messages.scroll(NSPoint(x: 0, y: max(0, messages.bounds.height - scroll.contentView.bounds.height))) }
+        if changedConversation { scroll.returnToLatest(animated: false) }
+        else { scroll.contentDidChange() }
     }
     private func send() {
         guard !ended, let id = model.activeID else { return }
         if model.send(input.string, attachment: attachments[id] ?? "", includeEnvironment: basics.state == .on) {
-            input.replaceDraft(with: ""); drafts[id] = ""; attachments[id] = nil; refresh()
+            input.replaceDraft(with: ""); drafts[id] = ""; attachments[id] = nil; refresh(); scroll.returnToLatest()
         }
     }
     private func appendContext(_ text: String, label: String) {
@@ -311,7 +329,7 @@ final class AIAssistantController: NSViewController {
         let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 620, height: 340)); text.isEditable = false; text.isRichText = false
         text.font = .monospacedSystemFont(ofSize: 12, weight: .regular); text.string = content
         text.isHorizontallyResizable = false; text.autoresizingMask = [.width]; text.textContainer?.widthTracksTextView = true
-        let scroll = NSScrollView(frame: text.frame); scroll.documentView = text; scroll.hasVerticalScroller = true
+        let scroll = AIOverlayScrollView(frame: text.frame); scroll.documentView = text; scroll.hasVerticalScroller = true
         let alert = NSAlert(); alert.messageText = toolText("本轮上下文预览", "Context for this turn")
         alert.informativeText = toolText("以下按当前模型配置、问题和历史生成，认证密钥不在其中。修改问题、模型或会话后请重新预览。", "Prepared from the current model, question and history. Authentication secrets are excluded. Preview again after changing the question, model or session.")
         alert.accessoryView = scroll; alert.addButton(withTitle: toolText("关闭", "Close")); alert.runModal()
@@ -387,6 +405,7 @@ final class AIAssistantController: NSViewController {
         Task { [weak self] in do { try await self?.model.deleteActive() } catch { self?.model.setNotice(AIError.storageUnavailable.localizedDescription) } }
     }
     func stop() {
+        displayUpdates.cancel(); scroll.stopAnimation()
         ended = true; modelChooser?.close(); modelChooser = nil; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); model.stopAll(); model.onChanged = nil
         input.isEditable = false; sendButton.isEnabled = false; stopButton.isEnabled = false; retryButton.isEnabled = false
         providerPicker.isEnabled = false; NotificationCenter.default.removeObserver(self)
