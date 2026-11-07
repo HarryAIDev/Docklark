@@ -251,7 +251,7 @@ final class AIAssistantModel {
                         seen.insert(identity)
                         var receipt = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
                         receipt.providerName = provider.name; receipt.model = provider.model
-                        receipt.toolRecord = AIToolRecord(name: call.name, command: "", directory: directory ?? "未选择", state: call.name == "propose_command" ? "等待确认" : "执行中")
+                        receipt.toolRecord = AIToolRecord(name: call.name, command: "", directory: directory ?? "未选择", state: call.name == "propose_command" || taskMode == .confirm ? "等待确认" : "执行中")
                         let receiptID = receipt.id; conversations[id]?.messages.append(receipt); onChanged?()
                         let record: AIToolRecord
                         do { record = try await execute(call, target, directory ?? "", taskMode == .confirm) }
@@ -320,11 +320,13 @@ final class AIAssistantModel {
     func retryLastQuestion() {
         guard !isGenerating, let id = activeID, let index = conversations[id]?.messages.lastIndex(where: { $0.role == .user }),
               let message = conversations[id]?.messages[index] else { return }
-        if conversations[id]?.messages[index...].contains(where: { $0.toolRecord != nil }) == true {
-            setNotice("本轮包含执行记录。请发送新的问题核验结果，不能一键重放操作。"); return
+        let records = conversations[id]?.messages[index...].compactMap(\.toolRecord) ?? []
+        if records.contains(where: { $0.name == "propose_command" }) {
+            setNotice("本轮包含修改命令的执行记录。请发送新的问题核验结果，不能一键重放操作。"); return
         }
-        // Retry only the last turn; never automatically repeat a request or change endpoints.
-        conversations[id]?.messages.removeSubrange(index...)
+        // A user-triggered retry may repeat read-only queries. Keep their receipts;
+        // commands requiring approval must always be requested as a new question.
+        if records.isEmpty { conversations[id]?.messages.removeSubrange(index...) }
         _ = send(message.text, attachment: message.context, includeEnvironment: false)
     }
 }
