@@ -24,8 +24,47 @@ private final class AgentFixtureTransport: AIHTTPTransport, @unchecked Sendable 
     }
 }
 
+private final class VerificationFixtureTransport: AIHTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [Data] = []
+    var bodies: [Data] { lock.withLock { requests } }
+    func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
+        let count = lock.withLock { requests.append(request.httpBody ?? Data()); return requests.count }
+        let output: [[String: Any]]
+        if count == 1 || count == 3 {
+            output = [["type": "function_call", "call_id": count == 1 ? "write" : "verify", "name": count == 1 ? "propose_command" : "read_text", "arguments": count == 1 ? #"{"command":"printf test > fixture.txt","purpose":"isolated test"}"# : #"{"path":"fixture.txt"}"#]]
+        } else {
+            output = [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": count == 2 ? "等待您确认执行。" : "已读取并核验测试内容。"]]]]
+        }
+        let data = try! JSONSerialization.data(withJSONObject: ["status": "completed", "output": output])
+        return AsyncThrowingStream { continuation in continuation.yield(.response(status: 200, contentType: "application/json")); continuation.yield(.data(data)); continuation.finish() }
+    }
+}
+
 @MainActor
 final class AIAgentWorkflowTests: XCTestCase {
+    func testApprovedWriteContinuesRequestedVerificationWithoutRepeatingMutation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-verify-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture-api-credential"), makeDefault: true)
+        let transport = VerificationFixtureTransport(), model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: "")); try model.confirmDirectory("/tmp")
+        var executed: [String] = []
+        model.toolExecutor = { call, _, root, _ in
+            executed.append(call.name)
+            return .init(name: call.name, command: "fixture", directory: root, state: "完成 · exit 0 · 当前终端", output: call.name == "read_text" ? "test" : "")
+        }
+        XCTAssertTrue(model.send("创建测试文件，并读取核验内容"))
+        let deadline = Date().addingTimeInterval(5)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.isGenerating); XCTAssertEqual(executed, ["propose_command", "read_text"])
+        XCTAssertEqual(transport.bodies.count, 4); XCTAssertEqual(model.active?.messages.last?.text, "已读取并核验测试内容。")
+        XCTAssertTrue(String(decoding: transport.bodies[1], as: UTF8.self).contains("confirmation is not pending"))
+        XCTAssertFalse(model.active!.messages.contains { $0.text == "等待您确认执行。" }); await model.flush()
+    }
     func testToolResultsAreReplayedAndModelsSwitchWithoutCredentialRotation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-workflow-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -97,6 +136,10 @@ extension AIAgentWorkflowTests {
         uptime 100
         cores 1
         DOCKLARK_METRICS_END
+        DOCKLARK_EXT_V1
+        fs\t/dev/test\t1000\t500\t44\t0\t/
+        fsused\t/\t400
+        DOCKLARK_EXT_END
         """.utf8)
         var presentation = ResourceMonitorPresentation(); presentation.sample = try RemoteMetricsSample.parse(fixture)
         presentation.isStale = true; presentation.updatedAt = Date(timeIntervalSince1970: 100)
@@ -104,6 +147,8 @@ extension AIAgentWorkflowTests {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any])
         XCTAssertEqual(json["memoryTotalKiB"] as? Int, 1000); XCTAssertEqual(json["stale"] as? Bool, true)
         XCTAssertTrue(json["cpuPercent"] is NSNull); XCTAssertEqual(json["target"] as? String, "test-host")
+        let filesystem = try XCTUnwrap((json["filesystems"] as? [[String: Any]])?.first)
+        XCTAssertEqual(filesystem["usedKiB"] as? Int, 400); XCTAssertEqual(filesystem["reservedKiB"] as? Int, 100)
     }
 }
 

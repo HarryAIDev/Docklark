@@ -93,8 +93,8 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
     private func text(_ value: String) -> NSTextField { let field = NSTextField(wrappingLabelWithString: value); field.font = .systemFont(ofSize: 12); field.isSelectable = true; return field }
     @objc private func networkChanged() { if scope.selectedSegment == 2 { fetchVNStat() }; refresh() }
     @objc func refresh() {
-        guard let session else { return }
-        guard current else { status.stringValue = "原连接已断开或重连，请从当前连接重新打开详情。"; cancel?(); task?.cancel(); return }
+        guard let session else { status.stringValue = "原连接已关闭，请从新的连接重新打开详情。"; timer?.invalidate(); cancel?(); task?.cancel(); processes.release(consumer); return }
+        guard current else { status.stringValue = "原连接已断开或重连，请从当前连接重新打开详情。"; cancel?(); task?.cancel(); processes.release(consumer); return }
         let p = monitoring.presentation(for: session)
         status.stringValue = (p.isStale ? "数据已过期 · " : "") + (p.collectionError ?? p.updatedAt.map { "更新于 " + $0.formatted(date: .omitted, time: .standard) } ?? "等待采样")
         if section == .processes {
@@ -113,7 +113,7 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
             add(text((sample.cpuModel ?? "CPU 型号未提供") + "\n" + String(sample.cpuCount) + " 核 · " + MetricFormat.percent(p.cpuPercent) + " · " + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) } ?? "温度不支持")))
             let cores = CoreUsageView(); cores.cores = p.perCorePercent.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { ($0.key, $0.value) }; add(cores)
             let trend = MetricTrendView(frame: .zero); trend.minutes = [1.0, 5, 15][range.selectedSegment]; trend.points = p.history.points; add(trend)
-            let load = LoadTrendView(); load.points = p.history.points; add(load)
+            let load = LoadTrendView(); load.minutes = [1.0, 5, 15][range.selectedSegment]; load.points = p.history.points; add(load)
             add(text("负载 1/5/15 分钟：" + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ") + "\n" + sample.uptimeLabel))
         case .memory:
             let view = MemoryOverviewView(frame: .zero); view.update(sample); add(view)

@@ -53,9 +53,9 @@ final class AIRemoteExecutor {
         }
         _ = try session(target)
         let pinned = directory.isEmpty ? command : "cd " + ShellArgument.quote(directory) + " || exit 66\n" + command
-        let receipt = try await current.executeAICommand(pinned, generation: target.generation, timeout: mutation ? 90 : 30, allowsInteractiveInput: mutation)
-        try Task.checkCancellation(); _ = try session(target)
         let display = mutation || call.name == "run_readonly_command" ? (try call.parameters())["command"] ?? command : command
+        let receipt = try await current.executeAICommand(pinned, generation: target.generation, timeout: mutation ? 90 : 30, allowsInteractiveInput: mutation, displayCommand: display)
+        try Task.checkCancellation(); _ = try session(target)
         return AIToolRecord(name: call.name, command: display, directory: directory.isEmpty ? foreground.directory : directory,
             state: receipt.exitCode == 0 ? "完成 · exit 0 · 当前终端" : "失败 · exit \(receipt.exitCode) · 当前终端", output: receipt.output)
     }

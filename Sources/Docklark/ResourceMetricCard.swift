@@ -56,32 +56,33 @@ final class CoreUsageView: NSView {
 @MainActor
 final class LoadTrendView: NSView {
     var points: [MetricsHistoryPoint] = [] { didSet { needsDisplay = true; updateTooltip() } }
+    var minutes: TimeInterval = 5 { didSet { needsDisplay = true } }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 142) }
     private func updateTooltip() {
         guard let point = points.last else { toolTip = "等待负载采样"; return }
         toolTip = point.date.formatted(date: .omitted, time: .standard) + "\n1 / 5 / 15 分钟负载：" + point.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
     }
     override func draw(_ dirtyRect: NSRect) {
-        let end = Date(), start = end.addingTimeInterval(-300)
+        let end = Date(), duration = max(1, minutes) * 60, start = end.addingTimeInterval(-duration)
         let values = points.filter { $0.date >= start && $0.date <= end }
         let upper = max(1, ceil((values.flatMap(\.load).max() ?? 1) * 1.1))
         let area = NSRect(x: 22, y: 36, width: max(1, bounds.width - 28), height: max(1, bounds.height - 50))
         for step in 0...3 {
             let y = area.minY + CGFloat(step) / 3 * area.height
             NSColor.separatorColor.withAlphaComponent(0.4).setStroke(); NSBezierPath.strokeLine(from: NSPoint(x: area.minX, y: y), to: NSPoint(x: area.maxX, y: y))
-            (String(format: "%.0f", upper * Double(step) / 3) as NSString).draw(at: NSPoint(x: 0, y: y - 5), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor])
+            (String(format: upper < 3 ? "%.1f" : "%.0f", upper * Double(step) / 3) as NSString).draw(at: NSPoint(x: 0, y: y - 5), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor])
         }
         for index in 0..<3 {
             let path = NSBezierPath(); path.lineWidth = 1.4; var previous: Date?
             for point in values {
                 guard point.load.indices.contains(index) else { previous = nil; continue }
-                let p = NSPoint(x: area.minX + point.date.timeIntervalSince(start) / 300 * area.width, y: area.minY + point.load[index] / upper * area.height)
+                let p = NSPoint(x: area.minX + point.date.timeIntervalSince(start) / duration * area.width, y: area.minY + point.load[index] / upper * area.height)
                 if let previous, point.date.timeIntervalSince(previous) < 30 { path.line(to: p) } else { path.move(to: p) }; previous = point.date
             }
             [NSColor.systemRed, .systemCyan, .systemYellow][index].setStroke(); path.stroke()
         }
         let last = values.last?.load.map { String(format: "%.2f", $0) }.joined(separator: " / ") ?? "等待采样"
-        ("1m · 5m · 15m    最近 5 分钟" as NSString).draw(at: NSPoint(x: 3, y: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor])
+        ("1m · 5m · 15m    最近 \(Int(minutes)) 分钟" as NSString).draw(at: NSPoint(x: 3, y: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor])
         (last as NSString).draw(at: NSPoint(x: 3, y: 2), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor])
     }
 }
@@ -94,7 +95,10 @@ extension ResourceMonitorPresentation {
             "hostname": sample.hostname, "cpuPercent": cpuPercent as Any? ?? NSNull(), "cpuCores": sample.cpuCount,
             "load1_5_15": sample.load, "uptimeSeconds": sample.uptime,
             "memoryTotalKiB": sample.memoryTotalKiB, "memoryUsedKiB": sample.memoryUsedKiB, "memoryEstimated": sample.memoryIsEstimated,
-            "filesystems": sample.filesystems.map { ["mount": $0.mount, "totalKiB": $0.totalKiB, "availableKiB": $0.availableKiB, "usedPercent": $0.usedPercent] as [String: Any] }]
+            "filesystems": sample.filesystems.map { disk -> [String: Any] in
+                let reserved = disk.usedKiB.flatMap { used in used <= disk.totalKiB - disk.availableKiB ? disk.totalKiB - disk.availableKiB - used : nil }
+                return ["mount": disk.mount, "totalKiB": disk.totalKiB, "availableKiB": disk.availableKiB, "usedKiB": disk.usedKiB as Any? ?? NSNull(), "reservedKiB": reserved as Any? ?? NSNull(), "usedPercent": disk.usedPercent]
+            }]
         return (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "快照不可用"
     }
 }

@@ -15,6 +15,7 @@ public struct AITerminalCapture: Sendable {
     private var pending = Data()
     private var output = Data()
     private var started = false
+    public var hasStarted: Bool { started }
     private var ended = false
     public private(set) var result: AITerminalResult?
     private var truncated = false
@@ -32,34 +33,48 @@ public struct AITerminalCapture: Sendable {
         if bytes.count > maximumBytes - output.count { truncated = true }
         output.append(bytes.prefix(max(0, maximumBytes - output.count)))
     }
-    public mutating func consume(_ bytes: Data) {
-        guard !ended else { return }; pending.append(bytes)
+    public mutating func remainingDisplayOutput() -> Data {
+        guard started, !ended else { return Data() }
+        var data = pending.range(of: end).map { Data(pending[..<$0.lowerBound]) } ?? pending
+        if !data.isEmpty {
+            for count in stride(from: min(data.count, end.count), through: 1, by: -1) where data.suffix(count) == end.prefix(count) { data.removeLast(count); break }
+        }
+        pending = Data(); return data
+    }
+    /// The terminal receives genuine output, without transport receipts or the
+    /// echoed wrapper. The caller presents the exact source command once BEGIN arrives.
+    @discardableResult
+    public mutating func consume(_ bytes: Data) -> Data {
+        guard !ended else { return bytes }; pending.append(bytes)
+        var visible = Data()
         if !started {
             guard let range = pending.range(of: begin) else {
-                if pending.count > begin.count { pending = Data(pending.suffix(begin.count)) }; return
+                if pending.count > begin.count { pending = Data(pending.suffix(begin.count)) }; return visible
             }
             pending = Data(pending[range.upperBound...]); started = true
         }
         while let marker = pending.range(of: end) {
             let suffix = pending[marker.upperBound...]
             guard let stop = suffix.firstIndex(of: 7) else {
-                if suffix.count <= 5 { return }
-                append(Data(pending[..<marker.upperBound])); pending = Data(suffix); continue
+                if suffix.count <= 5 { return visible }
+                let part = Data(pending[..<marker.upperBound]); append(part); visible.append(part); pending = Data(suffix); continue
             }
             let code = String(decoding: pending[marker.upperBound..<stop], as: UTF8.self)
             guard code.utf8.count <= 5, let exit = Int(code), (-255...255).contains(exit) else {
-                append(Data(pending[...stop])); pending = Data(pending[pending.index(after: stop)...]); continue
+                let part = Data(pending[...stop]); append(part); visible.append(part); pending = Data(pending[pending.index(after: stop)...]); continue
             }
-            append(Data(pending[..<marker.lowerBound])); ended = true
+            let part = Data(pending[..<marker.lowerBound]); append(part); visible.append(part)
+            visible.append(contentsOf: pending[pending.index(after: stop)...]); ended = true
             var text = String(decoding: output, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
             text = text.replacingOccurrences(of: "\u{1b}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
             if truncated { text += "\n[终端输出较长，AI 采集已截断；完整输出仍在终端中。]" }
             result = .init(output: text, exitCode: exit, truncated: truncated); pending = Data()
-            return
+            return visible
         }
-        let keep = end.count + 16
+        let keep = pending.lastIndex(of: 27).flatMap { start in end.starts(with: pending[start...]) ? pending.distance(from: start, to: pending.endIndex) : nil } ?? 0
         if pending.count > keep {
-            let count = pending.count - keep; append(Data(pending.prefix(count))); pending = Data(pending.suffix(keep))
+            let count = pending.count - keep, part = Data(pending.prefix(count)); append(part); visible.append(part); pending = Data(pending.suffix(keep))
         }
+        return visible
     }
 }

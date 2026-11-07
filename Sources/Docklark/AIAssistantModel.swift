@@ -207,7 +207,11 @@ final class AIAssistantModel {
                     conversations[id]?.messages[index].text = AIContextPolicy.redact(question, secrets: secrets)
                     conversations[id]?.messages[index].context = AIContextPolicy.redact(context, secrets: secrets)
                 }
-                let system = Self.systemInstructions(provider, agent: agent, directory: directory)
+                var system = Self.systemInstructions(provider, agent: agent, directory: directory)
+                let questionLower = question.lowercased()
+                let expectsVerification = ["核验", "验证", "校验", "核对", "verify"].contains(where: questionLower.contains)
+                    && !["不要核验", "无需核验", "不用核验", "不要验证", "无需验证", "do not verify", "don't verify"].contains(where: questionLower.contains)
+                var needsVerification = false, verificationReminded = false
                 let contextBytes = AIContextCapacity.inputBytes(provider)
                 var request = try AIContextPolicy.requestMessages(conversations[id]!.messages, system: system, budget: contextBytes)
                 notices[id] = request.omitted > 0 ? "已自动整理较早消息，完整记录仍保留。" : ""
@@ -252,6 +256,13 @@ final class AIAssistantModel {
                     conversations[id]?.messages[index].text = cleanText
                     conversations[id]?.messages[index].status = finish == .stop || (finish == .toolCall && turn != nil) ? .complete : .truncated
                     guard finish == .toolCall, let turn, let target = environment.target, let execute = toolExecutor else {
+                        if finish == .stop, needsVerification, expectsVerification, !verificationReminded {
+                            verificationReminded = true
+                            conversations[id]?.messages[index].text = "命令已执行，正在核验实际结果…"
+                            system += "\nThe user explicitly requested verification. The write has already executed after native approval. Continue with a permitted read-only check, then summarize observed results. Do not ask for the same approval or execute the write again. Honor restrictions on file contents."
+                            notices[id] = "正在核验已执行命令的结果…"; onChanged?(); continue agentLoop
+                        }
+                        if needsVerification, expectsVerification { notices[id] = "命令已执行，但模型尚未取得进一步核验结果；请查看终端回执或继续追问。" }
                         if finish != .stop { notices[id] = "回答不完整或模型不支持工具调用；可切换模型或使用仅生成命令。" }
                         break
                     }
@@ -276,10 +287,19 @@ final class AIAssistantModel {
                               let receiptIndex = conversations[id]?.messages.firstIndex(where: { $0.id == receiptID }) else { return }
                         var safe = record; safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets)
                         safe.command = AIContextPolicy.redact(record.command, secrets: secrets)
+                        let succeeded = safe.state == "完成" || safe.state.hasPrefix("完成 · exit 0")
+                        var phase = ""
+                        if call.name == "propose_command", succeeded {
+                            needsVerification = true; verificationReminded = false
+                            phase = "\nApproval: granted. Execution: already completed in the visible terminal; confirmation is not pending."
+                            system += "\nThe latest propose_command result is an execution receipt after native user approval, not a request waiting for approval. Do not ask the user to approve or execute that command again. Verify with read-only tools when requested."
+                        } else if call.name != "propose_command", succeeded, needsVerification {
+                            needsVerification = false; notices[id] = ""
+                        }
                         conversations[id]?.messages[receiptIndex].toolRecord = safe
                         conversations[id]?.messages[receiptIndex].text = "工具 " + call.name + "：" + safe.state + "\n" + safe.output
                         conversations[id]?.messages[receiptIndex].status = .complete
-                        results.append(.init(call: call, output: "Target: " + target.endpoint + "\nDirectory: " + safe.directory + "\nStatus: " + safe.state + "\n" + AIContextPolicy.bounded(safe.output, maximumBytes: 32768)))
+                        results.append(.init(call: call, output: "Target: " + target.endpoint + "\nDirectory: " + safe.directory + "\nStatus: " + safe.state + phase + "\n" + AIContextPolicy.bounded(safe.output, maximumBytes: 32768)))
                         persist(id); onChanged?()
                         if safe.approvalDenied == true {
                             notices[id] = "已拒绝该命令，未执行。本轮已结束。"

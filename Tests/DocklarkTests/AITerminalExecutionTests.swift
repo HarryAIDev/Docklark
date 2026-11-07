@@ -17,6 +17,7 @@ final class AITerminalExecutionTests: XCTestCase {
         let result = try await f.session.executeAICommand("printf 'AI_REAL_PTY_OK\\n'; printf 'SECOND_COMMAND_OK\\n'", generation: generation, timeout: 5)
         XCTAssertEqual(result.exitCode, 0); XCTAssertTrue(result.output.contains("AI_REAL_PTY_OK")); XCTAssertTrue(result.output.contains("SECOND_COMMAND_OK"))
         XCTAssertTrue(f.output.contains("AI_REAL_PTY_OK")); XCTAssertTrue(f.output.contains("printf"))
+        XCTAssertFalse(f.output.contains("DocklarkAI="), "终端呈现实际命令与真实输出，内部回执不应占用屏幕")
         let failed = try await f.session.executeAICommand("printf 'ACTUAL_FAILURE\\n'; exit 7", generation: generation, timeout: 5)
         XCTAssertEqual(failed.exitCode, 7); XCTAssertTrue(failed.output.contains("ACTUAL_FAILURE"))
     }

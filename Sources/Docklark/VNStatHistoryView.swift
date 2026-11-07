@@ -22,7 +22,7 @@ final class VNStatHistoryView: NSView {
     @objc private func update() {
         guard snapshots.indices.contains(interface.indexOfSelectedItem) else { return }
         let snapshot = snapshots[interface.indexOfSelectedItem], key = ["fiveminute", "hour", "day", "month", "year"][period.selectedSegment]
-        let points = snapshot.periods[key] ?? []; chart.points = Array(points.suffix(24))
+        let points = (snapshot.periods[key] ?? []).sorted { $0.label < $1.label }; chart.points = Array(points.suffix(24))
         values.stringValue = "累计上传 " + (snapshot.sent.map(MetricFormat.bytes) ?? "未提供") + " · 下载 " + (snapshot.received.map(MetricFormat.bytes) ?? "未提供") + (points.isEmpty ? "\n此周期尚无数据。" : "\n\(points.count) 条已存记录")
     }
 }

@@ -264,13 +264,19 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func feed(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
+        var visible = bytes
         if let operation = aiCommand, operation.generation == inputGeneration {
-            operation.capture.consume(Data(bytes))
+            let started = operation.capture.hasStarted
+            visible = Array(operation.capture.consume(Data(bytes)))
+            if !started, operation.capture.hasStarted {
+                let source = operation.displayCommand.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n") + "\r\n"
+                terminal.feed(byteArray: Array(source.utf8)[...])
+            }
             if let result = operation.capture.result {
                 aiCommand = nil; operation.finish(.success(result)); onChanged?()
             }
         }
-        terminal.feed(byteArray: bytes[...]); onOutputChanged?()
+        if !visible.isEmpty { terminal.feed(byteArray: visible[...]) }; onOutputChanged?()
         workbench?.consume(bytes)
         activity.recordOutput(generation: inputGeneration)
     }
@@ -833,7 +839,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         else if !data.isEmpty { hasPendingTerminalInput = true }
         enqueue(Array(data))
     }
-    func executeAICommand(_ command: String, generation: UUID, timeout: TimeInterval = 30, allowsInteractiveInput: Bool = false) async throws -> AITerminalResult {
+    func executeAICommand(_ command: String, generation: UUID, timeout: TimeInterval = 30, allowsInteractiveInput: Bool = false, displayCommand: String? = nil) async throws -> AITerminalResult {
         guard generation == inputGeneration, state == .connected, canSendCommands, !hasPendingTerminalInput else {
             throw AIError.toolDenied("当前终端不可执行命令、存在未提交输入，或已有 AI 命令正在运行。请回到空闲 Shell 提示符后重试。")
         }
@@ -841,7 +847,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
-                let operation = AITerminalOperation(id: id, generation: generation, allowsInteractiveInput: allowsInteractiveInput)
+                let operation = AITerminalOperation(id: id, generation: generation, allowsInteractiveInput: allowsInteractiveInput, displayCommand: displayCommand ?? command)
                 operation.completion = { continuation.resume(with: $0) }
                 aiCommand = operation
                 operation.timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
@@ -863,6 +869,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func cancelAICommand(error: Error, interrupt: Bool) {
         guard let operation = aiCommand else { return }; aiCommand = nil
+        if operation.generation == inputGeneration {
+            let remaining = Array(operation.capture.remainingDisplayOutput())
+            if !remaining.isEmpty { terminal.feed(byteArray: remaining[...]); onOutputChanged?() }
+        }
         if interrupt, operation.generation == inputGeneration, canAcceptInput { _ = enqueue([3]) }
         operation.finish(.failure(error)); onChanged?()
     }

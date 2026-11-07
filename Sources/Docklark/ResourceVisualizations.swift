@@ -14,7 +14,7 @@ final class ProcessOverviewView: NSView, NSTableViewDataSource, NSTableViewDeleg
         }
         table.identifier = .init("Docklark.Resources.TopProcesses")
         scroll.documentView = table; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true
-        scroll.heightAnchor.constraint(equalToConstant: 233).isActive = true; pin(scroll, to: self)
+        scroll.heightAnchor.constraint(equalToConstant: 256).isActive = true; pin(scroll, to: self)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     override func layout() {
@@ -145,9 +145,10 @@ final class StorageOverviewView: NSView {
         let amount = NSTextField(labelWithString: used + " / " + MetricFormat.bytes(disk.totalKiB * 1024)); amount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular); amount.textColor = .secondaryLabelColor
         let heading = NSStackView(views: [title, NSView(), amount]); heading.spacing = 6
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let progress = NSProgressIndicator(); progress.isIndeterminate = false; progress.minValue = 0; progress.maxValue = 100; progress.doubleValue = disk.usedPercent; progress.style = .bar
+        let progress = NSProgressIndicator(); progress.isIndeterminate = false; progress.minValue = 0; progress.maxValue = 100; progress.doubleValue = disk.usedKiB.map { Double($0) / Double(disk.totalKiB) * 100 } ?? disk.usedPercent; progress.style = .bar
         let path = NSTextField(wrappingLabelWithString: disk.mount + " · " + (disk.fileSystemType ?? "文件系统未知")); path.font = .systemFont(ofSize: 10); path.textColor = .secondaryLabelColor; path.isSelectable = true
-        let free = NSTextField(labelWithString: "可用 " + MetricFormat.bytes(disk.availableKiB * 1024) + " · inode " + MetricFormat.percent(disk.inodePercent)); free.font = .systemFont(ofSize: 10)
+        let reserved = disk.usedKiB.flatMap { used in used <= disk.totalKiB - disk.availableKiB ? disk.totalKiB - disk.availableKiB - used : nil } ?? 0
+        let free = NSTextField(wrappingLabelWithString: "可用 " + MetricFormat.bytes(disk.availableKiB * 1024) + (reserved > 0 ? " · 保留 " + MetricFormat.bytes(reserved * 1024) : "") + " · inode " + MetricFormat.percent(disk.inodePercent)); free.font = .systemFont(ofSize: 10)
         let device = (disk.device as NSString).lastPathComponent
         let rate = presentation.blockRates[device], activity = presentation.diskActivity[device]
         let counters = presentation.sample?.blockDevices.first { $0.name == device }

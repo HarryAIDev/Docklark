@@ -9,7 +9,8 @@ final class AITerminalOperation {
     var capture = AITerminalCapture()
     var timer: Timer?
     var completion: ((Result<AITerminalResult, Error>) -> Void)?
-    init(id: UUID, generation: UUID, allowsInteractiveInput: Bool) { self.id = id; self.generation = generation; self.allowsInteractiveInput = allowsInteractiveInput }
+    let displayCommand: String
+    init(id: UUID, generation: UUID, allowsInteractiveInput: Bool, displayCommand: String) { self.id = id; self.generation = generation; self.allowsInteractiveInput = allowsInteractiveInput; self.displayCommand = displayCommand }
     func finish(_ result: Result<AITerminalResult, Error>) {
         timer?.invalidate(); timer = nil
         let callback = completion; completion = nil; callback?(result)

@@ -25,12 +25,15 @@ final class AIWorkbenchTests: XCTestCase {
     func testRealPTYCaptureIgnoresEchoAndMatchesChunkedNonceReceipt() throws {
         var capture = AITerminalCapture(nonce: "receipt_nonce")
         let command = capture.commandLine("printf '中文\\n'; exit 7")
-        capture.consume(Data(("prompt$ " + command + "\r\n").utf8)); XCTAssertNil(capture.result)
+        XCTAssertTrue(capture.consume(Data(("prompt$ " + command + "\r\n").utf8)).isEmpty); XCTAssertNil(capture.result)
         let output = "\u{1b}]1337;DocklarkAI=receipt_nonce:BEGIN\u{7}中文\r\n\u{1b}]1337;DocklarkAI=receipt_nonce:END:7\u{7}prompt$ "
-        for byte in output.utf8 { capture.consume(Data([byte])) }
+        var shown = Data()
+        for byte in output.utf8 { shown.append(capture.consume(Data([byte]))) }
         XCTAssertEqual(capture.result?.exitCode, 7); XCTAssertEqual(capture.result?.output, "中文\n")
+        XCTAssertEqual(String(decoding: shown, as: UTF8.self), "中文\r\nprompt$ ")
         var bounded = AITerminalCapture(nonce: "bound", maximumBytes: 128)
-        bounded.consume(Data(("\u{1b}]1337;DocklarkAI=bound:BEGIN\u{7}" + String(repeating:"a",count:20000) + "\u{1b}]1337;DocklarkAI=bound:END:0\u{7}").utf8))
+        let visible = bounded.consume(Data(("\u{1b}]1337;DocklarkAI=bound:BEGIN\u{7}" + String(repeating:"a",count:20000) + "\u{1b}]1337;DocklarkAI=bound:END:0\u{7}").utf8))
+        XCTAssertEqual(visible.count, 20000, "终端完整输出不受模型采集上限影响")
         XCTAssertTrue(try XCTUnwrap(bounded.result).truncated)
         XCTAssertLessThan(bounded.result!.output.utf8.count, 512)
     }
@@ -40,6 +43,12 @@ final class AIWorkbenchTests: XCTestCase {
         for _ in 0..<50 { capture.consume(Data(repeating: 120, count: 1000)) }
         capture.consume(Data("\u{1b}]1337;DocklarkAI=malformed:END:bad\u{7}\u{1b}]1337;DocklarkAI=malformed:END:0\u{7}".utf8))
         XCTAssertEqual(capture.result?.exitCode, 0); XCTAssertEqual(capture.result?.truncated, true)
+    }
+    func testStoppedCommandRetainsAlreadyReceivedPartialTerminalOutput() {
+        var capture = AITerminalCapture(nonce: "stop")
+        var shown = capture.consume(Data("\u{1b}]1337;DocklarkAI=stop:BEGIN\u{7}真实部分\r\n\u{1b}]1337;DocklarkAI=stop:EN".utf8))
+        shown.append(capture.remainingDisplayOutput())
+        XCTAssertEqual(String(decoding: shown, as: UTF8.self), "真实部分\r\n"); XCTAssertNil(capture.result)
     }
     func testDiskQueryPathIsRequotedAndCannotInvokeShell() throws {
         XCTAssertEqual(try AIReadOnlyCommand.validatedArguments("df -h ."), ["df", "-h", "."])

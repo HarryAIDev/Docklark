@@ -31,7 +31,7 @@ final class WorkbenchDetailTests: XCTestCase {
         addr\teth0\t192.0.2.1/24
         core\tcpu0\t\(100 + tick * 30)\t0\t20\t\(900 + tick * 70)\t0\t0\t0\t0
         core\tcpu1\t\(100 + tick * 30)\t0\t20\t\(900 + tick * 70)\t0\t0\t0\t0
-        fs\t/dev/sda1\t10000000\t5000000\t40\t10\t/
+        fs\t/dev/sda1\t10000000\t5000000\t44\t10\t/
         fsused\t/\t4000000
         fstype\t/\text4
         block\tsda1\t\(10000 + tick * 100)\t\(20000 + tick * 100)\t\(20 + tick)\t\(30 + tick)\t\(10 + tick)\t\(20 + tick)
@@ -52,11 +52,21 @@ final class WorkbenchDetailTests: XCTestCase {
         capacity.stringValue = ""; view.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: capacity))
         XCTAssertNil(view.windows["gpt-4.1-mini"])
     }
+    func testLegacyTrafficHistoryDisplaysNewestRecordsChronologically() throws {
+        let days = (1...30).reversed().map { ["date": ["year": 2026, "month": 11, "day": $0], "rx": $0, "tx": $0] as [String: Any] }
+        let data = try JSONSerialization.data(withJSONObject: ["vnstatversion": "1.17", "interfaces": [["id": "eth0", "traffic": ["days": days]]]])
+        let view = VNStatHistoryView(try VNStatInterface.parse(data))
+        let chart = try XCTUnwrap(descendants(view).first { $0.toolTip?.contains("2026-11-") == true })
+        let lines = try XCTUnwrap(chart.toolTip).components(separatedBy: .newlines)
+        XCTAssertEqual(lines.count, 24); XCTAssertTrue(lines.first?.hasPrefix("2026-11-07") == true); XCTAssertTrue(lines.last?.hasPrefix("2026-11-30") == true)
+    }
     func testStorageUsesExactUsedBytesAndDirectionalIO() throws {
         let before = try RemoteMetricsSample.parse(sample(0)), after = try RemoteMetricsSample.parse(sample(1))
         let disk = try XCTUnwrap(after.filesystems.first)
         XCTAssertEqual(disk.usedKiB, 4_000_000)
         XCTAssertNotEqual(disk.usedKiB, disk.totalKiB - disk.availableKiB)
+        let view = StorageOverviewView(disk, presentation: ResourceMonitorPresentation())
+        XCTAssertEqual(try XCTUnwrap(descendants(view).compactMap { $0 as? NSProgressIndicator }.first).doubleValue, 40)
         let activity = try XCTUnwrap(after.diskActivity(since: before)["sda1"])
         XCTAssertEqual(activity.readOperationsPerSecond, 0.2)
         XCTAssertEqual(activity.writeOperationsPerSecond, 0.2)
@@ -99,6 +109,10 @@ final class WorkbenchDetailTests: XCTestCase {
             }
             try capture(try XCTUnwrap(controller.window), name: "details-\(section)-dark.png"); controller.close()
         }
+        let ended = ResourceDetailController(section: .memory, session: f.session, monitoring: service, processes: processes)
+        ended.showWindow(nil); f.session.close(); ended.refresh()
+        XCTAssertTrue(descendants(ended.window!.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("原连接已断开或重连") })
+        ended.close()
     }
     private func capture(_ window: NSWindow, name: String) throws {
         guard let directory = UITestEvidence.directory else { return }
