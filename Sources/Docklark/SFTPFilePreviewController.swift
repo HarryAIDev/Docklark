@@ -34,8 +34,11 @@ final class SFTPFilePreviewController: NSWindowController, NSWindowDelegate {
         let save = ActionButton(toolText("下载…", "Download…")) { [weak self] in guard let self, self.isCurrent() else { return }; self.download() }
         let top = NSStackView(views: [title, NSView(), editButton, save]); top.spacing = 8
         let root = NSStackView(views: [top, content, status]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 10
+        root.distribution = .fill
+        top.setContentHuggingPriority(.required, for: .vertical)
         for view in [top, content, status] { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         status.font = .systemFont(ofSize: 11); status.isSelectable = true
+        status.setContentHuggingPriority(.required, for: .vertical)
         pin(root, to: window.contentView!, inset: 12); window.center()
         status.stringValue = toolText("读取预览…", "Loading preview…")
         if let initialSnapshot { snapshot = initialSnapshot; display(initialSnapshot) } else { load() }
@@ -70,6 +73,7 @@ final class SFTPFilePreviewController: NSWindowController, NSWindowDelegate {
         if let source = CGImageSourceCreateWithData(data as CFData, nil),
            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 4096, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) {
             let view = NSImageView(); view.imageScaling = .scaleProportionallyUpOrDown
+            view.setContentHuggingPriority(.init(1), for: .vertical)
             view.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)); pin(view, to: content)
             status.stringValue = metadata + " · \(image.width) × \(image.height)"; return
         }

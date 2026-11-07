@@ -110,12 +110,14 @@ final class SFTPCrossHostController: NSWindowController, NSWindowDelegate, NSTab
     }
 
     private func checkConnections() {
-        for index in jobs.indices where jobs[index].state.isActive && !jobs[index].isCurrent {
+        var changed = false
+        for index in jobs.indices where jobs[index].state.isActive && !jobs[index].isCurrent && !jobs[index].token.isCancelled {
             jobs[index].token.cancel()
             jobs[index].detail = toolText("连接已断开或重连", "Connection ended or reconnected")
             if jobs[index].state == .waiting { jobs[index].state = .cancelled }
+            changed = true
         }
-        if running == nil { advance() }
+        if changed { render(); if running == nil { advance() } }
     }
     private func advance() {
         guard running == nil, let index = jobs.firstIndex(where: { $0.state == .waiting }) else { render(); return }
@@ -225,7 +227,7 @@ final class SFTPCrossHostController: NSWindowController, NSWindowDelegate, NSTab
         case "source": value = job.sourceLabel
         case "target": value = job.targetLabel
         case "state": value = job.state.title
-        default: value = MetricFormat.rate(job.progress.flatMap { progress in job.timing.bytesPerSecond(bytes: progress.completedBytes, at: ProcessInfo.processInfo.systemUptime).map(Double.init) })
+        default: value = MetricFormat.rate(job.progress.flatMap { progress in job.timing.bytesPerSecond(bytes: progress.completedBytes, at: ProcessInfo.processInfo.systemUptime).map { Double($0) } })
         }
         let field = NSTextField(labelWithString: value)
         field.font = .systemFont(ofSize: 12)

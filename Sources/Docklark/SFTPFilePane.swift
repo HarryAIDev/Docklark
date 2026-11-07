@@ -51,6 +51,9 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     private var renameButton: NSButton?
     private var deleteButton: NSButton?
     private var editFileButton: NSButton?
+    private var previewButton: NSButton?
+    private var crossHostButton: NSButton?
+    private var newFileButton: NSButton?
     private var treeButton: NSButton?
     private var transferButton: NSButton?
     private var chooseButton: NSButton?
@@ -195,16 +198,19 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
             }
             let preview = ActionButton(toolText("快速预览", "Quick preview")) { [weak self] in self?.previewSelected() }
             preview.identifier = .init("Docklark.SFTP.Preview")
+            previewButton = preview
             let cross = ActionButton(toolText("复制到主机…", "Copy to host…")) { [weak self] in
                 guard let self, canInteract else { return }; onCrossTransfer?(selectedEntries)
             }
             cross.identifier = .init("Docklark.SFTP.CrossHost")
+            crossHostButton = cross
             table.onPreview = { [weak self] in self?.previewSelected() }
             treeButton = tree; editFileButton = edit; actionViews += [tree, preview, edit, cross]
         }
         if remote {
             let newFile = ActionButton(toolText("新建文件…", "New file…")) { [weak self] in guard let self, canMutate else { return }; onCreateFile?() }
             newFile.identifier = .init("Docklark.SFTP.NewFile")
+            newFileButton = newFile
             actionViews.append(newFile)
         }
         actionViews += [NSView(), create, rename, delete]
@@ -322,6 +328,9 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         transferButton?.isEnabled = canInteract && transferAvailable && hasTransferableSelection
         treeButton?.isEnabled = canInteract
         editFileButton?.isEnabled = canInteract && selectedEntries.count == 1 && selectedEntries.first?.attributes.kind == .file
+        previewButton?.isEnabled = editFileButton?.isEnabled == true
+        crossHostButton?.isEnabled = canInteract && hasTransferableSelection
+        newFileButton?.isEnabled = canMutate
         chooseButton?.isEnabled = canInteract && chooseUploadAvailable
         createButton?.isEnabled = canMutate
         renameButton?.isEnabled = canMutate && selectedEntries.count == 1

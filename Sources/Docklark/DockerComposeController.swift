@@ -47,6 +47,7 @@ final class DockerComposeController: NSWindowController, NSWindowDelegate, NSTab
     private var epoch = UUID()
     private var open = true
     private var actionButtons: [ComposeAction: NSButton] = [:]
+    private var cancelButton: NSButton?
     private var preferenceKey: String { "Docklark.Compose.Projects." + endpoint }
     var isOpen: Bool { open }
     private var current: Bool { open && session?.canOpenSFTP == true && session?.inputGeneration == generation }
@@ -104,7 +105,9 @@ final class DockerComposeController: NSWindowController, NSWindowDelegate, NSTab
         }
         let cancel = ActionButton(toolText("停止当前操作", "Cancel operation")) { [weak self] in self?.cancelOperation?() }
         cancel.identifier = .init("Docklark.Compose.Cancel")
+        cancelButton = cancel
         actions.addArrangedSubview(cancel)
+        actions.addArrangedSubview(NSView())
         table.delegate = self; table.dataSource = self
         table.rowHeight = 29; table.style = .fullWidth
         for (id, title, width) in [("service", "Service", 140.0), ("container", toolText("容器", "Container"), 200.0), ("state", toolText("状态", "State"), 110.0), ("image", toolText("镜像", "Image"), 280.0), ("exit", "Exit", 60.0)] {
@@ -178,6 +181,7 @@ final class DockerComposeController: NSWindowController, NSWindowDelegate, NSTab
     private func updateControls() {
         let ready = current && configurationError == nil && cancelOperation == nil && selectedProject != nil && inventory?.daemonAvailable == true && (inventory?.cli == .plugin || inventory?.cli == .standalone)
         actionButtons.values.forEach { $0.isEnabled = ready }
+        cancelButton?.isEnabled = cancelOperation != nil
         projects.isEnabled = cancelOperation == nil; services.isEnabled = cancelOperation == nil
     }
     func run(_ action: ComposeAction) {

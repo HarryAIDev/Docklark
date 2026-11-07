@@ -1191,6 +1191,8 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard isAvailable, let parent = remotePane.window else { return }
         let directory = remotePane.location
         let field = NSTextField(string: "new-file.txt"); field.frame.size = NSSize(width: 440, height: 28)
+        field.identifier = .init("Docklark.SFTP.NewFileName")
+        field.setAccessibilityLabel(toolText("新文件名", "New file name"))
         let alert = NSAlert(); alert.messageText = toolText("新建远端文件", "New remote file")
         alert.informativeText = entryLabel + "\n" + directory.display
         alert.accessoryView = field; alert.addButton(withTitle: toolText("创建并编辑", "Create and edit")); alert.addButton(withTitle: toolText("取消", "Cancel"))

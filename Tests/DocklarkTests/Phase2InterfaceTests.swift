@@ -36,7 +36,10 @@ final class Phase2InterfaceTests: XCTestCase {
         let preview = SFTPFilePreviewController(endpoint: try endpoint(), path: snapshot.path, initialSnapshot: snapshot, isCurrent: { true }, edit: {}, download: {})
         preview.present(); addTeardownBlock { @MainActor in preview.close() }
         let views = descendants(try XCTUnwrap(preview.window?.contentView))
-        XCTAssertTrue(views.contains { ($0 as? NSImageView)?.image != nil })
+        preview.window?.contentView?.layoutSubtreeIfNeeded()
+        let image = try XCTUnwrap(views.compactMap { $0 as? NSImageView }.first { $0.image != nil })
+        XCTAssertGreaterThan(image.bounds.height, 400)
+        XCTAssertGreaterThan(image.bounds.width, 600)
         XCTAssertFalse(try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.Preview.Edit" }).isEnabled)
     }
     func testComposeControlsRemainAccessibleAtMinimumWindowSize() throws {
@@ -51,6 +54,8 @@ final class Phase2InterfaceTests: XCTestCase {
         window.setContentSize(NSSize(width: 840, height: 560))
         root.layoutSubtreeIfNeeded()
         XCTAssertFalse(root.hasAmbiguousLayout)
+        let up = try XCTUnwrap(descendants(root).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.Compose.up" })
+        XCTAssertLessThan(up.bounds.width, 120)
         for control in descendants(root) where control is NSButton {
             guard !control.isHiddenOrHasHiddenAncestor, control.enclosingScrollView == nil else { continue }
             let rect = control.convert(control.bounds, to: root)
@@ -58,5 +63,26 @@ final class Phase2InterfaceTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(rect.minX, 0)
             XCTAssertLessThanOrEqual(rect.maxX, root.bounds.maxX)
         }
+    }
+    func testRemoteFileActionsTrackSelectionAndBusyState() throws {
+        let pane = SFTPFilePane(remote: true, path: "/fixture", dragIdentity: UUID())
+        pane.show(path: "/fixture", entries: [
+            .init(name: "folder", attributes: .init(permissions: 0o40700)),
+            .init(name: "file.txt", attributes: .init(permissions: 0o100600)),
+            .init(name: "link", attributes: .init(permissions: 0o120777))
+        ])
+        func button(_ id: String) throws -> NSButton {
+            try XCTUnwrap(descendants(pane).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == id })
+        }
+        let preview = try button("Docklark.SFTP.Preview"), copy = try button("Docklark.SFTP.CrossHost"), create = try button("Docklark.SFTP.NewFile")
+        XCTAssertFalse(preview.isEnabled); XCTAssertFalse(copy.isEnabled); XCTAssertTrue(create.isEnabled)
+        pane.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertFalse(preview.isEnabled); XCTAssertTrue(copy.isEnabled)
+        pane.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertTrue(preview.isEnabled); XCTAssertTrue(copy.isEnabled)
+        pane.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        XCTAssertFalse(copy.isEnabled)
+        pane.busy = true
+        XCTAssertFalse(preview.isEnabled); XCTAssertFalse(copy.isEnabled); XCTAssertFalse(create.isEnabled)
     }
 }
