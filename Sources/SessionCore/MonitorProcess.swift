@@ -19,6 +19,7 @@ final class MonitorProcess {
     private var failure: ResourceMonitorError?
     private var completion: ((Result<Data, ResourceMonitorError>) -> Void)?
     private let maximumBytes: Int
+    private let onOutput: ((Data) -> Void)?
     private var finished = false
     private let startedAt = ProcessInfo.processInfo.systemUptime
     private var diagnostics = ["job": UUID().uuidString]
@@ -26,8 +27,9 @@ final class MonitorProcess {
 
     init(executable: String, arguments: [String], timeout: TimeInterval = 8,
          maximumBytes: Int = RemoteMetricsCommand.maximumBytes,
+         onOutput: ((Data) -> Void)? = nil,
          completion: @escaping (Result<Data, ResourceMonitorError>) -> Void) {
-        self.maximumBytes = maximumBytes; self.completion = completion
+        self.maximumBytes = maximumBytes; self.onOutput = onOutput; self.completion = completion
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         if let index = arguments.firstIndex(of: "-S"), arguments.indices.contains(index + 1) {
             let status = SSHControlSocket.inspect(arguments[index + 1])
@@ -113,7 +115,8 @@ final class MonitorProcess {
             if count > 0 {
                 if failure != nil { continue }
                 guard count <= maximumBytes - data.count else { stop(.outputLimit); continue }
-                data.append(contentsOf: buffer.prefix(count))
+                let chunk = Data(buffer.prefix(count))
+                data.append(chunk); onOutput?(chunk)
             } else if count < 0, errno == EINTR { continue }
             else { break }
         }

@@ -147,7 +147,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
     private let processes: ProcessSnapshotService
     private enum Action: String {
         case reveal, resources, files, processes, containers, forwarding, rename, close, export
-        case details, terminate, start, stop, restart, logs, shell, newForward, editForward
+        case details, terminate, start, stop, restart, logs, shell, newForward, editForward, compose
     }
     private var actionButtons: [Action: NSButton] = [:]
 
@@ -435,6 +435,9 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             add(.details, toolText("详情", "Details")) { [weak self] in self?.showProcessDetails() }
             add(.terminate, toolText("结束进程…", "Terminate process…")) { [weak self] in self?.terminateProcess() }
         case .containers:
+            add(.compose, "Compose…") { [weak self] in
+                guard let session = self?.source else { return }; DockerComposeCoordinator.shared.open(session)
+            }
             add(.details, toolText("详情", "Details")) { [weak self] in self?.showContainerDetails() }
             for action in ["start", "stop", "restart", "logs", "shell"] {
                 let names = [
@@ -474,7 +477,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             switch page {
             case .containers:
                 let hasContainer = containers.contains { $0.id == selected }
-                button.isEnabled = hasContainer && (action == .details || (remoteReady && !busy))
+                button.isEnabled = action == .compose ? session?.canOpenSFTP == true : hasContainer && (action == .details || (remoteReady && !busy))
             case .processes:
                 let process = processEntries.first { String($0.pid) == selected }
                 button.isEnabled = process != nil && (action == .details || (remoteReady && !busy && process!.pid > 1))

@@ -126,11 +126,15 @@ public enum RemoteToolExecutor {
     public static func run(
         target: RemoteMonitorTarget, command: String, timeout: TimeInterval = 8,
         maximumBytes: Int = 1024 * 1024,
+        onOutput: ((Data) -> Void)? = nil,
         completion: @escaping (Result<Data, ResourceMonitorError>) -> Void
     ) -> () -> Void {
         let process = MonitorProcess(
             executable: "/usr/bin/ssh", arguments: target.arguments(command: command),
-            timeout: timeout, maximumBytes: maximumBytes, completion: completion)
+            timeout: timeout, maximumBytes: maximumBytes, onOutput: onOutput, completion: { result in
+                // Deliver launch failures after callers have installed their cancellation handle.
+                DispatchQueue.main.async { completion(result) }
+            })
         return { process.cancel() }
     }
     public static func forwarding(

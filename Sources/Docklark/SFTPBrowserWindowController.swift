@@ -63,19 +63,24 @@ final class SFTPBrowserCoordinator {
         }
         browser.restoreWindow(); browser.present()
     }
+    func refresh(_ sessionID: UUID?) {
+        guard let sessionID else { return }; windows[sessionID]?.refreshAfterTransfer()
+    }
     func openTransfer(_ id: UUID) {
+        if SFTPCrossHostController.shared.contains(id) { SFTPCrossHostController.shared.presentTransfers(); return }
         guard let browser = windows.values.first(where: { $0.containsTransfer(id) }) else { return }
         browser.restoreWindow(); browser.present()
     }
     func transferRows() -> [(key: String, values: [String])] {
-        windows.values.flatMap { $0.transferRows }
+        windows.values.flatMap { $0.transferRows } + SFTPCrossHostController.shared.transferRows
     }
 
 }
 
 private typealias SFTPBrowserRequest = SFTPTransferRequest
-private enum SFTPBrowserJobState: String, Sendable {
+enum SFTPBrowserJobState: String, Sendable {
     case waiting = "等待", running = "传输中", completed = "完成", failed = "失败", cancelled = "已取消"
+    var isActive: Bool { self == .waiting || self == .running }
     var title: String {
         switch self {
         case .waiting: L10n.text("sftp.job.waiting")
@@ -103,8 +108,8 @@ private struct SFTPBrowserJob: Sendable {
     }
 }
 private enum SFTPBrowserMutation: Sendable {
-    case create(String), rename(SFTPName, String), remove([SFTPEntry])
-    var diagnosticKind: String { switch self { case .create: "create_directory"; case .rename: "rename"; case .remove: "remove" } }
+    case create(String), createFile(String), rename(SFTPName, String), remove([SFTPEntry])
+    var diagnosticKind: String { switch self { case .create: "create_directory"; case .createFile: "create_file"; case .rename: "rename"; case .remove: "remove" } }
     func run(remote: Bool, directory: SFTPRemotePath, client: SFTPClient?, cancellation: SFTPCancellation) throws {
         try cancellation.check()
         guard remote == (client != nil) else { throw SFTPError.invalidTarget }
@@ -113,6 +118,9 @@ private enum SFTPBrowserMutation: Sendable {
         case .create(let name):
             if let client { try client.makeDirectory(SFTPPath.join(directory, name)) }
             else { try SFTPLocalBrowser.makeDirectory(name, in: local!) }
+        case .createFile(let name):
+            guard let client else { throw SFTPError.invalidTarget }
+            try client.createEmptyFile(directory.appending(SFTPName(name)))
         case .rename(let old, let new):
             if let client { try client.rename(SFTPPath.join(directory, old), to: SFTPPath.join(directory, new)) }
             else { try SFTPLocalBrowser.rename(try old.localString(), to: new, in: local!) }
@@ -542,6 +550,16 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         pane.isSessionCurrent = { [weak self] in self?.isAvailable == true }
         if remote {
             pane.onEditFile = { [weak self] entry in self?.editRemoteFile(entry) }
+            pane.onPreviewFile = { [weak self] entry in self?.previewRemoteFile(entry) }
+            pane.onComposeFile = { [weak self] entry in
+                guard let self, let session = session as? SSHSession, let path = try? remotePane.location.appending(entry.rawName) else { return }
+                DockerComposeCoordinator.shared.open(session, file: path)
+            }
+            pane.onCrossTransfer = { [weak self] entries in
+                guard let self, isAvailable, let session, let parent = remotePane.window else { return }
+                let paths = entries.compactMap { try? remotePane.location.appending($0.rawName) }
+                SFTPCrossHostController.shared.choose(source: session, paths: paths, parent: parent)
+            }
             pane.onBrowseTree = { [weak self] in self?.browseRemoteTree() }
         }
         pane.onChooseUpload = { [weak self] in self?.chooseUpload() }
@@ -557,6 +575,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         }
         pane.onUpload = { [weak self] in self?.enqueueUploads($0) }
         pane.onDownload = { [weak self] in self?.enqueueDownloads($0) }
+        pane.onCreateFile = { [weak self] in self?.createRemoteTextFile() }
         pane.onCreateDirectory = { [weak self] in self?.createDirectory(remote: remote) }
         pane.onRename = { [weak self] in self?.rename($0, remote: remote) }
         pane.onDelete = { [weak self] in self?.delete($0, remote: remote) }
@@ -1026,7 +1045,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         guard confirm(L10n.plural("sftp_browser_window_controller.permanently_delete_items", count: entries.count), L10n.text("sftp_browser_window_controller.n_nitems_will_not_be_moved_to_trash_non", "\(target)", "\(names)"), accept: L10n.text("common.delete")) else { return }
         mutate(.remove(entries), remote: remote)
     }
-    private func mutate(_ operation: SFTPBrowserMutation, remote: Bool) {
+    private func mutate(_ operation: SFTPBrowserMutation, remote: Bool, completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
         let trace = RuntimeTrace("sftp_ui", "file_mutation", fields: ["generation": generation.uuidString,
             "side": remote ? "remote" : "local", "operation": operation.diagnosticKind,
             "available": String(isAvailable), "jobs_active": String(hasActiveJobs)])
@@ -1055,6 +1074,7 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
                 self.mutationToken = nil; self.localPane.mayMutate = true; self.remotePane.mayMutate = true
                 if case .failure(let error) = result, self.isAvailable { message(L10n.text("sftp_browser_window_controller.file_operation_incomplete"), error.localizedDescription) }
                 self.refreshBoth(); self.runNext()
+                if case .success = result { completion?(self.isAvailable) } else { completion?(false) }
             }
         }
     }
@@ -1158,8 +1178,37 @@ final class SFTPBrowserWindowController: NSWindowController, NSWindowDelegate, N
         for button in followButtons { button.title = followStatus.title; button.toolTip = followDetail; button.setAccessibilityLabel(followStatus.title) }
         compactFollowItem?.state = followPath.state
     }
-    private func editRemoteFile(_ entry: SFTPEntry) {
+    func refreshAfterTransfer() { if isAvailable { refreshBoth() } }
+    private func previewRemoteFile(_ entry: SFTPEntry) {
         guard isAvailable, let endpoint, let path = try? remotePane.location.appending(entry.rawName) else { return }
+        let source = session, generation = generation
+        let preview = SFTPFilePreviewController(endpoint: endpoint, path: path, isCurrent: { [weak source] in
+            source?.canOpenSFTP == true && source?.inputGeneration == generation
+        }, edit: { [weak self] in self?.openTextEditor(path) }, download: { [weak self] in self?.enqueueDownloads([path]) })
+        preview.present()
+    }
+    private func createRemoteTextFile() {
+        guard isAvailable, let parent = remotePane.window else { return }
+        let directory = remotePane.location
+        let field = NSTextField(string: "new-file.txt"); field.frame.size = NSSize(width: 440, height: 28)
+        let alert = NSAlert(); alert.messageText = toolText("新建远端文件", "New remote file")
+        alert.informativeText = entryLabel + "\n" + directory.display
+        alert.accessoryView = field; alert.addButton(withTitle: toolText("创建并编辑", "Create and edit")); alert.addButton(withTitle: toolText("取消", "Cancel"))
+        alert.beginSheetModal(for: parent) { [weak self] response in
+            guard let self, isAvailable, response == .alertFirstButtonReturn, remotePane.location == directory else { return }
+            do {
+                let name = SFTPName(field.stringValue)
+                let path = try directory.appending(name)
+                mutate(.createFile(field.stringValue), remote: true) { [weak self] success in if success { self?.openTextEditor(path) } }
+            } catch { message(toolText("无法新建文件", "Unable to create file"), error.localizedDescription) }
+        }
+    }
+    private func editRemoteFile(_ entry: SFTPEntry) {
+        guard let path = try? remotePane.location.appending(entry.rawName) else { return }
+        openTextEditor(path)
+    }
+    private func openTextEditor(_ path: SFTPRemotePath) {
+        guard isAvailable, let endpoint else { return }
         let source = session, generation = generation
         let editor = SFTPTextEditorController(endpoint: endpoint, path: path, isCurrent: { [weak source] in
             source?.canOpenSFTP == true && source?.inputGeneration == generation

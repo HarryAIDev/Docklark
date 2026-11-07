@@ -57,6 +57,11 @@ extension SFTPClient {
 
     func downloadContents(_ handle: Data, size: UInt64, local: SFTPLocalDownload,
                           progress: (UInt64) -> Void) throws {
+        try readContents(handle, size: size, onBlock: { try local.write($0) }, progress: progress)
+    }
+
+    func readContents(_ handle: Data, size: UInt64, onBlock: (Data) throws -> Void,
+                      progress: (UInt64) -> Void) throws {
         var nextOffset: UInt64 = 0, written: UInt64 = 0
         var pending: [UInt32: SFTPPendingBlock] = [:]
         var blockForRequest: [UInt32: UInt64] = [:]
@@ -101,7 +106,7 @@ extension SFTPClient {
                         gaps.append((base, SFTPPendingBlock(offset: request.offset + UInt64(bytes.count), count: request.count - bytes.count)))
                     }
                     while let ready = blocks[written], ready.bytes.count == ready.count {
-                        try local.write(ready.bytes); blocks.removeValue(forKey: written)
+                        try onBlock(ready.bytes); blocks.removeValue(forKey: written)
                         written += UInt64(ready.count); progress(UInt64(ready.count))
                     }
                 } catch let error as SFTPError {
@@ -111,5 +116,39 @@ extension SFTPClient {
             }, isComplete: { pending.isEmpty && (written == size || failure != nil) })
         } catch { close(); throw error }
         if let failure { throw failure }
+    }
+}
+
+extension SFTPClient {
+    func relayContents(_ input: Data, size: UInt64, destination: SFTPClient, output: Data,
+                       progress: (UInt64) -> Void) throws {
+        var offset: UInt64 = 0
+        var pending: [UInt32: Int] = [:]
+        func drainWrites() throws {
+            var failure: SFTPError?
+            while !pending.isEmpty {
+                let packet = try destination.transport.receive()
+                var header = SFTPReader(packet); _ = try header.byte(); let id = try header.uint32()
+                guard let count = pending.removeValue(forKey: id) else { throw SFTPError.invalidPacket }
+                do {
+                    _ = try destination.response(packet, id: id, expecting: 101)
+                    destination.writtenBytes += UInt64(count); progress(UInt64(count))
+                } catch let error as SFTPError {
+                    guard case .remote = error else { throw error }
+                    if failure == nil { failure = error }
+                }
+            }
+            if let failure { throw failure }
+        }
+        try readContents(input, size: size, onBlock: { data in
+            try destination.cancellation.check()
+            destination.requestID &+= 1; let id = destination.requestID
+            pending[id] = data.count
+            let body = SFTPWire.string(output) + SFTPWire.uint64(offset) + SFTPWire.string(data)
+            try destination.transport.send(Data([6]) + SFTPWire.uint32(id) + body)
+            offset += UInt64(data.count)
+            if pending.count >= 8 { try drainWrites() }
+        }, progress: { _ in })
+        try drainWrites()
     }
 }

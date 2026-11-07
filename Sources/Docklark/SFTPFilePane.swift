@@ -10,6 +10,11 @@ struct SFTPDragEntry: Codable {
 @MainActor
 final class SFTPFileTable: NSTableView {
     var contextMenu: ((Int) -> NSMenu)?
+    var onPreview: (() -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty, let onPreview { onPreview(); return }
+        super.keyDown(with: event)
+    }
     override func menu(for event: NSEvent) -> NSMenu? {
         contextMenu?(row(at: convert(event.locationInWindow, from: nil)))
     }
@@ -56,6 +61,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     private var headingRow: NSStackView?
     private var navigationRow: NSStackView?
     private var actionsRow: NSStackView?
+    private var actionsBar: NSView?
     private var padding: [NSLayoutConstraint] = []
     private var rowWidths: [(NSView, NSLayoutConstraint)] = []
     private var addressMinimumWidth: NSLayoutConstraint?
@@ -84,8 +90,12 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     var onUpload: (([URL]) -> Void)?
     var onDownload: (([SFTPRemotePath]) -> Void)?
     var onCreateDirectory: (() -> Void)?
+    var onCreateFile: (() -> Void)?
     var onRename: ((SFTPEntry) -> Void)?
     var onEditFile: ((SFTPEntry) -> Void)?
+    var onPreviewFile: ((SFTPEntry) -> Void)?
+    var onCrossTransfer: (([SFTPEntry]) -> Void)?
+    var onComposeFile: ((SFTPEntry) -> Void)?
     var onBrowseTree: (() -> Void)?
     var onDelete: (([SFTPEntry]) -> Void)?
 
@@ -183,13 +193,26 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
             let edit = ActionButton(toolText("预览／编辑…", "Preview / edit…")) { [weak self] in
                 guard let self, self.canInteract, self.selectedEntries.count == 1, let entry = self.selectedEntries.first, entry.attributes.kind == .file else { return }; self.onEditFile?(entry)
             }
-            treeButton = tree; editFileButton = edit; actionViews += [tree, edit]
+            let preview = ActionButton(toolText("快速预览", "Quick preview")) { [weak self] in self?.previewSelected() }
+            preview.identifier = .init("Docklark.SFTP.Preview")
+            let cross = ActionButton(toolText("复制到主机…", "Copy to host…")) { [weak self] in
+                guard let self, canInteract else { return }; onCrossTransfer?(selectedEntries)
+            }
+            cross.identifier = .init("Docklark.SFTP.CrossHost")
+            table.onPreview = { [weak self] in self?.previewSelected() }
+            treeButton = tree; editFileButton = edit; actionViews += [tree, preview, edit, cross]
+        }
+        if remote {
+            let newFile = ActionButton(toolText("新建文件…", "New file…")) { [weak self] in guard let self, canMutate else { return }; onCreateFile?() }
+            newFile.identifier = .init("Docklark.SFTP.NewFile")
+            actionViews.append(newFile)
         }
         actionViews += [NSView(), create, rename, delete]
         let actions = NSStackView(views: actionViews); actions.spacing = 6
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingMiddle
-        let root = NSStackView(views: [heading, breadcrumbs, navigation, scroll, actions, status])
+        let actionBar = HorizontalBar(height: 30, overlayScrolling: true, row: actions); actionsBar = actionBar
+        let root = NSStackView(views: [heading, breadcrumbs, navigation, scroll, actionBar, status])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9
         paneStack = root; headingRow = heading; navigationRow = navigation; actionsRow = actions
         root.detachesHiddenViews = true
@@ -199,7 +222,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
                    root.topAnchor.constraint(equalTo: topAnchor, constant: 10),
                    bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: 10)]
         NSLayoutConstraint.activate(padding)
-        for child in [heading, breadcrumbs, navigation, scroll, actions, status] {
+        for child in [heading, breadcrumbs, navigation, scroll, actionBar, status] {
             let width = child.widthAnchor.constraint(equalTo: root.widthAnchor); width.isActive = true
             rowWidths.append((child, width))
         }
@@ -208,7 +231,7 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
     }
     func setCompact(_ compact: Bool) {
         guard isCompact != compact else { return }; isCompact = compact
-        headingRow?.isHidden = compact; breadcrumbs.isHidden = compact; actionsRow?.isHidden = compact
+        headingRow?.isHidden = compact; breadcrumbs.isHidden = compact; actionsRow?.isHidden = compact; actionsBar?.isHidden = compact
         for (row, width) in rowWidths { width.isActive = !row.isHidden }
         paneStack?.spacing = compact ? 2 : 9
         addressMinimumWidth?.constant = compact ? 100 : 180
@@ -389,6 +412,12 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         let transferable = !selected.isEmpty && selected.allSatisfy { $0.attributes.kind == .file || $0.attributes.kind == .directory }
         item(remote ? L10n.text("sftp_file_pane.download_selected_2") : L10n.text("sftp_file_pane.upload_selected_2"), enabled: transferable && transferAvailable) { if $0.transferAvailable { $0.onTransfer?(selected) } }
         if remote {
+            if selected.count == 1, let entry = selected.first, entry.attributes.kind == .file, let name = entry.rawName.utf8, name.hasSuffix(".yaml") || name.hasSuffix(".yml") {
+                item(toolText("使用 Compose 管理…", "Manage with Compose…"), enabled: true) { $0.onComposeFile?(entry) }
+            }
+            item(toolText("新建文件…", "New file…"), enabled: canMutate, mutation: true) { $0.onCreateFile?() }
+            item(toolText("快速预览", "Quick preview"), enabled: selected.count == 1 && selected.first?.attributes.kind == .file) { $0.previewSelected() }
+            item(toolText("复制到其他主机…", "Copy to another host…"), enabled: !selected.isEmpty) { $0.onCrossTransfer?(selected) }
             item(toolText("预览／编辑…", "Preview / edit…"), enabled: selected.count == 1 && selected.first?.attributes.kind == .file) { pane in
                 if let entry = selected.first { pane.onEditFile?(entry) }
             }
@@ -420,11 +449,15 @@ final class SFTPFilePane: NSView, NSTableViewDataSource, NSTableViewDelegate, NS
         return !pathWasEdited && Data(text.utf8) == Data(location.display.utf8) ? location : SFTPRemotePath(text)
     }
     @objc private func go() { navigate(submittedPath()) }
+    private func previewSelected() {
+        guard canInteract, selectedEntries.count == 1, let entry = selectedEntries.first, entry.attributes.kind == .file else { return }
+        onPreviewFile?(entry)
+    }
     @objc private func openSelection() {
         guard canInteract, table.clickedRow >= 0, visible.indices.contains(table.clickedRow) else { return }
         let entry = visible[table.clickedRow]
         if entry.attributes.kind == .directory, let path = try? location.appending(entry.rawName) { navigate(path) }
-        else if entry.attributes.kind == .file { if transferAvailable { onTransfer?([entry]) } }
+        else if entry.attributes.kind == .file { if remote, onPreviewFile != nil { onPreviewFile?(entry) } else if transferAvailable { onTransfer?([entry]) } }
         else { message(L10n.text("sftp_file_pane.unsupported_file_type"), L10n.text("sftp_file_pane.symbolic_links_are_not_followed_and_device_files_are")) }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }

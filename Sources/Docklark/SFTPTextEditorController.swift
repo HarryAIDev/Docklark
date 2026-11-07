@@ -26,7 +26,12 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
     private var saveAsButton: NSButton?
     private(set) var snapshot: SFTPTextSnapshot?
     private var original = ""
-    private var selectedEncoding = String.Encoding.utf8
+    private static let encodings: [SFTPTextDocument.Encoding] = [.utf8, .gb18030, .utf16LE, .utf16BE]
+    private var selectedEncoding = SFTPTextDocument.Encoding.utf8
+    private var representation: SFTPTextDocument?
+    private var autoDetectEncoding = true
+    private let format = NSTextField(labelWithString: "")
+    private let lineEndings = NSPopUpButton()
     private var cancellation: SFTPCancellation?
     private var worker: Task<Void, Never>?
     private var open = true
@@ -49,12 +54,12 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
         let window = RemoteTextEditorWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = endpoint.host + " · " + path.display; window.isReleasedWhenClosed = false; window.delegate = self
+        window.title = endpoint.label + " · " + path.display; window.isReleasedWhenClosed = false; window.delegate = self
         window.minSize = NSSize(width: 720, height: 420)
         window.onSave = { [weak self] in self?.save(asNew: $0) }
         window.onFind = { [weak self] in self?.showFind(replace: $0) }
         window.onGoToLine = { [weak self] in self?.askLine() }
-        encoding.addItems(withTitles: ["UTF-8", "GB18030"]); encoding.target = self; encoding.action = #selector(changeEncoding)
+        encoding.addItems(withTitles: Self.encodings.map(\.rawValue)); encoding.target = self; encoding.action = #selector(changeEncoding)
         encoding.setAccessibilityLabel(toolText("文件编码", "File encoding"))
         let save = ActionButton(toolText("保存到远端", "Save remote")) { [weak self] in self?.save() }
         let saveAs = ActionButton(toolText("另存到远端…", "Save remote as…")) { [weak self] in self?.save(asNew: true) }
@@ -71,7 +76,11 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
         find.toolTip = "⌘F"; replace.toolTip = "⌥⌘F"; go.toolTip = "⌘L"
         dirty.identifier = .init("Docklark.Editor.Dirty"); position.identifier = .init("Docklark.Editor.Position")
         dirty.font = .systemFont(ofSize: 12); position.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        let tools = NSStackView(views: [find, replace, go, NSView(), dirty, position]); tools.spacing = 8
+        lineEndings.addItems(withTitles: [toolText("保持换行", "Keep line endings"), "LF", "CRLF"])
+        lineEndings.target = self; lineEndings.action = #selector(convertLineEndings)
+        lineEndings.setAccessibilityLabel(toolText("换行格式", "Line endings"))
+        format.font = .systemFont(ofSize: 11); format.textColor = .secondaryLabelColor
+        let tools = NSStackView(views: [find, replace, go, lineEndings, NSView(), format, dirty, position]); tools.spacing = 8
         text.isRichText = false; text.isEditable = false; text.allowsUndo = true
         text.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         text.isAutomaticQuoteSubstitutionEnabled = false; text.isAutomaticDashSubstitutionEnabled = false
@@ -117,18 +126,25 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
     }
     private func decode() {
         guard let snapshot else { return }
-        guard snapshot.data.count <= SFTPTextSnapshot.maximumBytes, let value = snapshot.text(encoding: selectedEncoding) else {
+        guard snapshot.data.count <= SFTPTextSnapshot.maximumBytes, let document = SFTPTextDocument.decode(snapshot.data, as: autoDetectEncoding ? nil : selectedEncoding) else {
             hasDecoded = false; text.string = toolText("当前编码无法无损解码，或这是二进制文件。请选择编码。", "Cannot decode losslessly, or this is a binary file. Choose an encoding.")
             status.stringValue = toolText("只读 · 未修改远端文件", "Read only · remote file unchanged")
             updateDocumentState(); ruler.updateIndex(); return
         }
-        hasDecoded = true; original = value; text.string = value; text.undoManager?.removeAllActions()
+        representation = document; selectedEncoding = document.encoding
+        encoding.selectItem(at: Self.encodings.firstIndex(of: selectedEncoding) ?? 0)
+        autoDetectEncoding = false
+        format.stringValue = document.encoding.rawValue + (document.byteOrderMark.isEmpty ? "" : " BOM") + " · " + document.lineEnding
+        hasDecoded = true; original = document.text; text.string = document.text; text.undoManager?.removeAllActions()
         status.stringValue = snapshot.atomicSave
             ? toolText("保存前预览差异并检查远端变化", "Reviews the diff and checks remote changes before saving")
             : toolText("服务端不支持原子替换，仅可另存", "Atomic replacement unavailable; use Save As")
         ruler.updateIndex(); updateDocumentState()
     }
-    func textDidChange(_ notification: Notification) { ruler.updateIndex(); updateDocumentState() }
+    func textDidChange(_ notification: Notification) {
+        format.stringValue = selectedEncoding.rawValue + (representation?.byteOrderMark.isEmpty == false ? " BOM" : "") + " · " + SFTPTextDocument.lineEnding(in: text.string)
+        ruler.updateIndex(); updateDocumentState()
+    }
     func textViewDidChangeSelection(_ notification: Notification) { updatePosition() }
     private func updatePosition() {
         position.stringValue = ruler.isIndexing ? toolText("更新行号…", "Updating lines…")
@@ -139,6 +155,7 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
         dirty.stringValue = hasUnsavedChanges ? toolText("未保存", "Unsaved") : ""
         text.isEditable = hasDecoded && isCurrent() && worker == nil && open
         encoding.isEnabled = worker == nil && open && isCurrent()
+        lineEndings.isEnabled = text.isEditable
         saveButton?.isEnabled = text.isEditable && hasUnsavedChanges && snapshot?.atomicSave == true
         saveAsButton?.isEnabled = text.isEditable
         updatePosition()
@@ -154,9 +171,17 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
     @objc func changeEncoding() {
         guard worker == nil, isCurrent() else { return }
         if hasUnsavedChanges && !(approveDiscard?() ?? confirm(toolText("重新解码？", "Decode again?"), toolText("将放弃当前未保存编辑", "Unsaved edits will be discarded"), accept: toolText("重新解码", "Decode"))) {
-            encoding.selectItem(at: selectedEncoding == .utf8 ? 0 : 1); return
+            encoding.selectItem(at: Self.encodings.firstIndex(of: selectedEncoding) ?? 0); return
         }
-        selectedEncoding = encoding.indexOfSelectedItem == 0 ? .utf8 : SFTPTextSnapshot.gb18030; decode()
+        selectedEncoding = Self.encodings[max(0, encoding.indexOfSelectedItem)]; autoDetectEncoding = false; decode()
+    }
+    @objc private func convertLineEndings() {
+        guard text.isEditable, lineEndings.indexOfSelectedItem > 0 else { return }
+        let normalized = text.string.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let updated = lineEndings.indexOfSelectedItem == 2 ? normalized.replacingOccurrences(of: "\n", with: "\r\n") : normalized
+        let range = NSRange(location: 0, length: (text.string as NSString).length)
+        if text.shouldChangeText(in: range, replacementString: updated) { text.textStorage?.replaceCharacters(in: range, with: updated); text.didChangeText() }
+        lineEndings.selectItem(at: 0)
     }
     func showFind(replace: Bool) {
         window?.makeFirstResponder(text)
@@ -181,7 +206,7 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
         guard worker == nil, open, isCurrent(), text.isEditable, let snapshot else { return }
         let contents = text.string
         guard asNew || hasUnsavedChanges else { return }
-        guard let data = contents.data(using: selectedEncoding, allowLossyConversion: false) else {
+        guard let data = representation?.encode(contents) else {
             status.stringValue = toolText("当前编码无法无损保存这些字符。", "The selected encoding cannot preserve these characters."); return
         }
         guard data.count <= SFTPTextSnapshot.maximumBytes else {
@@ -212,7 +237,7 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
             let difference = await Task.detached(priority: .userInitiated) { TextDifference.make(original: original, edited: contents) }.value
             guard let self, self.open else { return }
             guard self.isCurrent(), !token.isCancelled, !Task.isCancelled else { self.finishOperation(); self.checkValidity(); return }
-            let accepted = self.approveSave?(difference, (target ?? snapshot.path).display) ?? confirmTextSave(difference, path: self.endpoint.host + " · " + (target ?? snapshot.path).display)
+            let accepted = self.approveSave?(difference, (target ?? snapshot.path).display) ?? confirmTextSave(difference, path: self.endpoint.label + " · " + (target ?? snapshot.path).display)
             guard accepted, self.open, self.isCurrent(), !token.isCancelled, contents == self.text.string else {
                 self.finishOperation(); self.status.stringValue = toolText("未保存；编辑内容已保留。", "Not saved; edits retained."); self.checkValidity(); return
             }
@@ -225,8 +250,8 @@ final class SFTPTextEditorController: NSWindowController, NSWindowDelegate, NSTe
             guard self.isCurrent(), !token.isCancelled else { self.checkValidity(); return }
             switch result {
             case .success(let updated):
-                self.snapshot = updated; self.original = contents; self.pathTitle.stringValue = updated.path.display; self.pathTitle.toolTip = updated.path.display
-                self.window?.title = self.endpoint.host + " · " + updated.path.display
+                self.snapshot = updated; self.original = contents; self.representation = SFTPTextDocument.decode(updated.data, as: self.selectedEncoding); self.pathTitle.stringValue = updated.path.display; self.pathTitle.toolTip = updated.path.display
+                self.window?.title = self.endpoint.label + " · " + updated.path.display
                 self.status.stringValue = toolText("已保存：", "Saved: ") + updated.path.display
             case .failure(let error): self.status.stringValue = error.localizedDescription
             }

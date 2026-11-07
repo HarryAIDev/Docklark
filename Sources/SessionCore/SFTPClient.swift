@@ -204,6 +204,14 @@ public final class SFTPClient {
         try requireAbsent(path)
         _ = try request(14, SFTPWire.path(path) + SFTPWire.uint32(4) + SFTPWire.uint32(0o700), expecting: 101)
     }
+    public func createEmptyFile(_ path: SFTPRemotePath) throws {
+        let handle = try createFile(path)
+        do { try closeHandle(handle) }
+        catch { cleanupUpload(path); throw error }
+    }
+    func setPermissions(_ path: SFTPRemotePath, permissions: UInt32) throws {
+        _ = try request(9, SFTPWire.path(path) + SFTPWire.uint32(4) + SFTPWire.uint32(permissions & 0o777), expecting: 101)
+    }
     /// SFTP v3 RENAME is deliberately used instead of the overwrite-capable posix-rename extension.
     public func rename(_ oldPath: SFTPRemotePath, to newPath: SFTPRemotePath) throws {
         try requireAbsent(newPath)
@@ -217,12 +225,13 @@ public final class SFTPClient {
         let before = try attributes(path)
         guard before.kind == .file, let size = before.size, size <= maximumBytes else { throw SFTPError.limit }
         let handle = try openRead(path); defer { try? closeHandle(handle) }
+        guard try attributes(handle: handle) == before else { throw SFTPError.changedFile(path.display) }
         var data = Data()
         while data.count < size {
             try cancellation.check()
             data.append(try read(handle, offset: UInt64(data.count), count: min(SFTPWire.blockSize, Int(size) - data.count)))
         }
-        guard before == (try attributes(path)) else { throw ConfigurationError("文件已变化，请重新打开 / File changed; reopen it") }
+        guard before == (try attributes(path)), before == (try attributes(handle: handle)) else { throw ConfigurationError("文件已变化，请重新打开 / File changed; reopen it") }
         return SFTPTextSnapshot(path: path, attributes: before, data: data, atomicSave: supportsAtomicRename)
     }
     public func saveSmallFile(_ snapshot: SFTPTextSnapshot, data: Data, saveAs: SFTPRemotePath? = nil) throws -> SFTPTextSnapshot {

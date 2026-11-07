@@ -126,15 +126,15 @@ final class SFTPTestServer: SFTPTransport {
             rawNodes[path] = node; status(id, 0)
         case 200:
             let name = try reader.string(), old = SFTPRemotePath(rawBytes: try reader.data()), new = SFTPRemotePath(rawBytes: try reader.data())
-            guard atomicRename, name == "posix-rename@openssh.com", let node = rawNodes[old] else { status(id, 8); return }
-            rawNodes[new] = node; rawNodes.removeValue(forKey: old); status(id, 0)
+            guard atomicRename, name == "posix-rename@openssh.com", rawNodes[old] != nil else { status(id, 8); return }
+            renameTree(old, to: new); status(id, 0)
         case 14:
             let path = SFTPRemotePath(rawBytes: try reader.data()); _ = try reader.attributes()
             guard rawNodes[path] == nil else { status(id, 4); return }; rawNodes[path] = Node(mode: 0o40700); status(id, 0)
         case 18:
             let old = SFTPRemotePath(rawBytes: try reader.data()), new = SFTPRemotePath(rawBytes: try reader.data())
-            guard let node = rawNodes[old], rawNodes[new] == nil else { status(id, 4); return }
-            rawNodes[new] = node; rawNodes.removeValue(forKey: old); status(id, 0)
+            guard rawNodes[old] != nil, rawNodes[new] == nil else { status(id, 4); return }
+            renameTree(old, to: new); status(id, 0)
         case 13, 15:
             let path = SFTPRemotePath(rawBytes: try reader.data())
             guard let node = rawNodes[path], type == 15 ? node.attributes.kind == .directory : node.attributes.kind != .directory else { status(id, 4); return }
@@ -142,6 +142,16 @@ final class SFTPTestServer: SFTPTransport {
             rawNodes.removeValue(forKey: path); status(id, 0)
         default: status(id, 8)
         }
+    }
+    private func renameTree(_ source: SFTPRemotePath, to destination: SFTPRemotePath) {
+        var updated = rawNodes
+        let moving = updated.filter { source.contains($0.key) }
+        for path in moving.keys { updated.removeValue(forKey: path) }
+        for (path, node) in moving {
+            let suffix = path.rawBytes.dropFirst(source.rawBytes.count)
+            updated[SFTPRemotePath(rawBytes: destination.rawBytes + suffix)] = node
+        }
+        rawNodes = updated
     }
     func receive() throws -> Data {
         guard !replies.isEmpty else { throw SFTPError.invalidPacket }
