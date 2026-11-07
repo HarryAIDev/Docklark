@@ -5,13 +5,19 @@ import SessionCore
 
 private final class AgentFixtureTransport: AIHTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
+    private let requestedTool: String
+    private let arguments: String
+    init(tool: String = "get_disk_usage", arguments: String = "{}") { requestedTool = tool; self.arguments = arguments }
     private var requests: [URLRequest] = []
     var bodies: [Data] { lock.withLock { requests.compactMap(\.httpBody) } }
     func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
         let count = lock.withLock { requests.append(request); return requests.count }
         return AsyncThrowingStream { continuation in
             continuation.yield(.response(status: 200, contentType: "application/json"))
-            let first = #"{"status":"completed","output":[{"type":"reasoning","id":"r","encrypted_content":"opaque-signed-state"},{"type":"function_call","call_id":"c","name":"get_disk_usage","arguments":"{}"}]}"#
+            let first = String(decoding: try! JSONSerialization.data(withJSONObject: ["status": "completed", "output": [
+                ["type": "reasoning", "id": "r", "encrypted_content": "opaque-signed-state"],
+                ["type": "function_call", "call_id": "c", "name": requestedTool, "arguments": arguments]
+            ]]), as: UTF8.self)
             let last = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"根据实际查询，磁盘正常。"}]}]}"#
             continuation.yield(.data(Data((count == 1 ? first : last).utf8))); continuation.finish()
         }
@@ -93,5 +99,35 @@ extension AIAgentWorkflowTests {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any])
         XCTAssertEqual(json["memoryTotalKiB"] as? Int, 1000); XCTAssertEqual(json["stale"] as? Bool, true)
         XCTAssertTrue(json["cpuPercent"] is NSNull); XCTAssertEqual(json["target"] as? String, "test-host")
+    }
+}
+
+extension AIAgentWorkflowTests {
+    func testRejectedCommandPreservesProposalAndEndsTurnWithoutModelReconfirmation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-denial-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture-api-credential"), makeDefault: true)
+        let transport = AgentFixtureTransport(tool: "propose_command", arguments: #"{"command":"mkdir /tmp/isolated-fixture","purpose":"test"}"#)
+        let model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: "fixture-host", title: "fixture", context: ""))
+        try model.confirmDirectory("/tmp")
+        model.toolExecutor = { call, _, root in
+            XCTAssertEqual(call.name, "propose_command")
+            return AIToolRecord(name: call.name, command: try call.parameters()["command"] ?? "", directory: root,
+                state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。", approvalDenied: true)
+        }
+        XCTAssertTrue(model.send("创建隔离测试目录"))
+        let deadline = Date().addingTimeInterval(3)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.isGenerating); XCTAssertEqual(transport.bodies.count, 1, "A refusal must not be sent back to the model for another confirmation")
+        XCTAssertTrue(model.notice.contains("本轮已结束"))
+        let receipt = try XCTUnwrap(model.active?.messages.last?.toolRecord)
+        XCTAssertEqual(receipt.approvalDenied, true); XCTAssertEqual(receipt.command, "mkdir /tmp/isolated-fixture")
+        await model.flush()
+        let restored = try await store.history.load(XCTUnwrap(model.activeID))
+        XCTAssertEqual(restored.messages.last?.toolRecord?.approvalDenied, true)
     }
 }

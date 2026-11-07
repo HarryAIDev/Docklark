@@ -226,7 +226,11 @@ public enum AIContextPolicy {
     }
     /// UTF-8 bytes are a deliberately conservative token estimate, including message overhead.
     public static func requestMessages(_ messages: [AIMessage], system: String, budget: Int) throws -> (messages: [AIMessage], omitted: Int) {
-        var eligible = messages.filter { $0.status == .complete }
+        // Tool-only turns can have an empty assistant preamble. Keep its local usage
+        // record, but never send an empty content block to another provider.
+        var eligible = messages.filter {
+            $0.status == .complete && !($0.role == .assistant && $0.requestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
         let originalCount = eligible.count
         func size() -> Int { system.utf8.count + 256 + eligible.reduce(0) { $0 + $1.requestText.utf8.count + 32 } }
         while size() > budget && eligible.count > 1 {

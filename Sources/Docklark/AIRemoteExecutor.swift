@@ -29,7 +29,11 @@ final class AIRemoteExecutor {
             let alert = NSAlert(); alert.messageText = "确认在此机器执行命令"
             alert.informativeText = target.endpoint + "\n目录：" + directory + "\n\n" + (args["purpose"] ?? "") + "\n\n" + (args["command"] ?? "")
             alert.addButton(withTitle: "执行此命令"); alert.addButton(withTitle: "拒绝")
-            guard await approve(alert) else { throw AIError.toolDenied("用户拒绝执行此命令。") }
+            guard await approve(alert) else {
+                try Task.checkCancellation()
+                return AIToolRecord(name: call.name, command: args["command"] ?? "", directory: directory,
+                    state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。本轮已停止，不再请求确认或继续其他操作。", approvalDenied: true)
+            }
         }
         try Task.checkCancellation(); _ = try session(target)
         let operation = AIRemoteOperation()

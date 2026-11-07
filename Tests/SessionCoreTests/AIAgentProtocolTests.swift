@@ -135,3 +135,22 @@ extension AIAgentProtocolTests {
         }
     }
 }
+
+extension AIAgentProtocolTests {
+    func testEmptyToolPreamblesAreExcludedFromNextTurnAcrossProtocols() throws {
+        let messages: [AIMessage] = [
+            .init(role: .user, text: "query"), .init(role: .assistant, text: ""),
+            .init(role: .assistant, text: "tool receipt: completed"), .init(role: .assistant, text: "  "),
+            .init(role: .user, text: "continue")
+        ]
+        let context = try AIContextPolicy.requestMessages(messages, system: "test", budget: 16384)
+        XCTAssertEqual(context.messages.map(\.text), ["query", "tool receipt: completed", "continue"])
+        for kind in AIProtocolKind.allCases {
+            var provider = AIProviderConfiguration(kind: kind); provider.model = "fixture-model"
+            let request = try AIWireProtocol.request(provider: provider, credentials: .init(apiKey: "fixture-key"), messages: context.messages, system: "test")
+            let data = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
+            XCTAssertFalse(data.contains("\"content\":\"\""), kind.rawValue)
+            XCTAssertFalse(data.contains("\"text\":\"\""), kind.rawValue)
+        }
+    }
+}

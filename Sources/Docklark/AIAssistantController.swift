@@ -341,7 +341,7 @@ private final class AIMessageRow: NSView {
     func update(_ message: AIMessage) {
         guard self.message != message else { return }; self.message = message
         root.arrangedSubviews.forEach { root.removeArrangedSubview($0); $0.removeFromSuperview() }
-        let name = message.role == .user ? "你" : (message.providerName ?? "AI") + " · " + (message.model ?? "")
+        let name = message.role == .user ? "你" : (message.providerName ?? "AI") + (message.model.map { " · " + $0 } ?? "")
         let title = NSTextField(labelWithString: name + (message.status == .complete ? "" : " · " + (message.status == .streaming ? "处理中" : message.status == .interrupted ? "已停止" : message.status == .failed ? "未完成" : "回答不完整")))
         title.font = .systemFont(ofSize: 11, weight: .semibold); title.textColor = .secondaryLabelColor; add(title)
         if let record = message.toolRecord {

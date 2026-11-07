@@ -33,9 +33,10 @@ public struct AIToolRecord: Codable, Equatable, Sendable {
     public var directory: String
     public var state: String
     public var output: String
+    public var approvalDenied: Bool?
     public var date = Date()
-    public init(name: String, command: String, directory: String, state: String, output: String = "") {
-        self.name = name; self.command = command; self.directory = directory; self.state = state; self.output = output
+    public init(name: String, command: String, directory: String, state: String, output: String = "", approvalDenied: Bool? = nil) {
+        self.name = name; self.command = command; self.directory = directory; self.state = state; self.output = output; self.approvalDenied = approvalDenied
     }
 }
 public struct AIToolDefinition: Sendable {
