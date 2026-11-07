@@ -18,9 +18,13 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     private var exportButtons: [NSButton] = []
     private var measuredWidths: [CGFloat] = []
     private var changedRows = IndexSet()
+    private var preferredWidths: [CGFloat] = []
+    private var measuredRowCount = -1
+    private var streaming: Bool
     override var isFlipped: Bool { true }
     init(_ result: AIMarkdownTable, allowsExport: Bool = true, allowsExpansion: Bool = true) {
         self.result = result
+        streaming = !allowsExport
         rendered = result.rows.map { row in row.map { value in
             let text = AIMarkdownRenderer.render(value)
             return text.length > 0 ? text.attributedSubstring(from: NSRange(location: 0, length: text.length - 1)) : text
@@ -70,7 +74,12 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
     required init?(coder: NSCoder) { fatalError("Use init") }
     func update(_ next: AIMarkdownTable, allowsExport: Bool) {
         for button in exportButtons where button.isEnabled != allowsExport { button.isEnabled = allowsExport }
-        guard next != result else { return }
+        let finishedStreaming = streaming && allowsExport
+        streaming = !allowsExport
+        guard next != result else {
+            if finishedStreaming { preferredWidths = []; fittedWidth = -1; fitColumns() }
+            return
+        }
         let old = result, oldRendered = rendered
         changedRows = IndexSet(next.rows.indices.filter { !old.rows.indices.contains($0) || old.rows[$0] != next.rows[$0] })
         rendered = next.rows.enumerated().map { index, row in
@@ -87,8 +96,9 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
                 let column = NSTableColumn(identifier: .init(String(index))); column.title = name
                 column.minWidth = 80; column.resizingMask = []; table.addTableColumn(column)
             }
-            measuredWidths = []
+            measuredWidths = []; preferredWidths = []; measuredRowCount = -1
         }
+        if !streaming || next.rows.count != measuredRowCount { preferredWidths = [] }
         fittedWidth = -1; fitColumns()
     }
     override func layout() { super.layout(); fitColumns() }
@@ -98,23 +108,24 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
               abs(width - fittedWidth) > 0.1 || fittedScrollerStyle != scroll.scrollerStyle else { return }
         fitting = true; defer { fitting = false }
         fittedWidth = width; fittedScrollerStyle = scroll.scrollerStyle
-        let count = max(1, result.headers.count)
-        // NSTableColumn rounds fractional widths to points. Distribute whole
-        // points explicitly so rounding cannot create a spurious scrollbar.
-        let documentWidth = max(floor(width), 80 * CGFloat(count))
-        let columnWidth = floor(documentWidth / CGFloat(count))
+        if preferredWidths.isEmpty {
+            preferredWidths = naturalColumnWidths()
+            measuredRowCount = result.rows.count
+        }
+        let widths = AIAnswerTableColumnLayout.widths(available: width, preferred: preferredWidths)
+        let documentWidth = widths.reduce(0, +)
         for (index, column) in table.tableColumns.enumerated() {
-            column.width = index == count - 1 ? documentWidth - columnWidth * CGFloat(count - 1) : columnWidth
+            column.width = widths[index]
         }
         let needsHorizontal = documentWidth > width
         scroll.hasHorizontalScroller = needsHorizontal
-        let widths = table.tableColumns.map(\.width), oldHeights = rowHeights
+        let oldHeights = rowHeights
         let widthsChanged = widths != measuredWidths
         measuredWidths = widths
         rowHeights = rendered.enumerated().map { index, cells in
             if !widthsChanged, !changedRows.contains(index), oldHeights.indices.contains(index) { return oldHeights[index] }
             return max(32, cells.enumerated().map { index, text in
-                let cellWidth = table.tableColumns.indices.contains(index) ? table.tableColumns[index].width : columnWidth
+                let cellWidth = widths.indices.contains(index) ? widths[index] : 80
                 return ceil(text.boundingRect(with: NSSize(width: max(1, cellWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14
             }.max() ?? 32)
         }
@@ -137,6 +148,23 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
                 pendingHeight = nil; height.constant = next
             }
         }
+    }
+    private func naturalColumnWidths() -> [CGFloat] {
+        var widths = result.headers.map {
+            ceil(($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width) + 24
+        }
+        // A partial row grows on every token. Refit only as a row completes or
+        // the response finishes, so typing cannot continuously shift columns.
+        let count = streaming && rendered.count > 1 ? rendered.count - 1 : rendered.count
+        // Bound measurement work independently of the number of table rows.
+        let stride = max(1, Int(ceil(Double(count) / 256)))
+        for row in Swift.stride(from: 0, to: count, by: stride) {
+            for (column, text) in rendered[row].enumerated() where widths.indices.contains(column) {
+                let natural = text.length > 1024 ? 720 : ceil(text.size().width) + 16
+                widths[column] = max(widths[column], min(720, natural))
+            }
+        }
+        return widths
     }
     private func copyMenu() {
         let menu = NSMenu()
@@ -168,6 +196,31 @@ final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegat
         field.attributedStringValue = rendered[row][i]
         field.toolTip = result.rows[row][i]
         return cell
+    }
+}
+
+/// Content-based allocation with whole-point rounding and no phantom overflow.
+enum AIAnswerTableColumnLayout {
+    static func widths(available: CGFloat, preferred: [CGFloat]) -> [CGFloat] {
+        guard !preferred.isEmpty else { return [] }
+        let minimum: CGFloat = 80
+        let total = max(floor(available), minimum * CGFloat(preferred.count))
+        let natural = preferred.map { min(720, max(minimum, $0.isFinite ? $0 : minimum)) }
+        let sum = natural.reduce(0, +)
+        let shares: [CGFloat]
+        if sum <= total {
+            shares = natural.map { $0 * total / sum }
+        } else {
+            let remaining = total - minimum * CGFloat(preferred.count)
+            let demand = sum - minimum * CGFloat(preferred.count)
+            shares = natural.map { minimum + ($0 - minimum) * remaining / demand }
+        }
+        var rounded = shares.map { floor($0) }
+        var remainder = Int(total - rounded.reduce(0, +))
+        for index in shares.indices.sorted(by: { shares[$0] - rounded[$0] > shares[$1] - rounded[$1] }) where remainder > 0 {
+            rounded[index] += 1; remainder -= 1
+        }
+        return rounded
     }
 }
 

@@ -15,6 +15,15 @@ final class AIModelSelectionView: NSView, NSTableViewDataSource, NSTableViewDele
         catalog = AIModelDescriptor.conversations(models).map(\.id)
         self.selected = selected; self.windows = windows; self.detected = detected; reload()
     }
+    @discardableResult
+    func addModel(_ value: String) -> Bool {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 256, catalog.count < 10000,
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              AIModelDescriptor(id: name).isConversation else { return false }
+        catalog = Array(Set(catalog + [name])).sorted(); selected.insert(name)
+        search.stringValue = ""; reload(); return true
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         search.placeholderString = "搜索模型"; search.delegate = self; search.identifier = .init("Docklark.AI.Settings.ModelSearch")

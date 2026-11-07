@@ -8,6 +8,7 @@ public enum AIContextCapacity {
         if name.hasPrefix("gpt-4.1") { return 1_047_576 }
         if name.hasPrefix("gpt-5-mini") { return 400_000 }
         if name.hasPrefix("gemini-2.5-flash") || name.hasPrefix("gemini-2.5-pro") { return 1_048_576 }
+        if ["gemini-3.8-flash", "gemini-4-argon", "kimi-k3"].contains(where: name.hasPrefix) || ["deepseek-flash", "deepseek-v4-pro"].contains(name) { return 1_048_576 }
         if ["claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5"].contains(where: name.hasPrefix) { return 1_000_000 }
         if name.hasPrefix("claude-") { return 200_000 }
         return nil

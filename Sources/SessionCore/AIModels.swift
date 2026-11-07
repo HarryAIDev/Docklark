@@ -52,6 +52,10 @@ public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendabl
     public init(name: String = "OpenAI", kind: AIProtocolKind = .openAIResponses) {
         self.name = name; self.kind = kind; baseURL = kind.defaultBaseURL
     }
+    public var isGoogleCloudGemini: Bool {
+        guard kind == .gemini, let host = URL(string: baseURL)?.host?.lowercased() else { return false }
+        return host == "aiplatform.googleapis.com" || host.hasSuffix("-aiplatform.googleapis.com") || (host.hasPrefix("aiplatform.") && host.hasSuffix(".rep.googleapis.com"))
+    }
     public func validate(requireModel: Bool = true) throws {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 128,
               (!requireModel || !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty), model.utf8.count <= 256,
@@ -179,13 +183,14 @@ public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsag
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
     case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
-    case service(Int, String), toolDenied(String)
+    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
         case .invalidEndpoint: "API 地址无效；凭据应填写在密钥或认证头中 / Invalid API endpoint."
         case .insecureEndpoint: "非本机 HTTP 端点需要显式启用允许 HTTP / Enable HTTP explicitly for this endpoint."
         case .missingKey: "请配置 API Key 或选择无需认证 / API key is missing."
+        case .modelCatalogRequiresOAuth: "Google Cloud 的模型目录需要 OAuth，API Key 仍可正常调用已配置模型。请手动添加模型 ID 并勾选；无需更换聊天密钥。"
         case .invalidResponse: "响应格式与所选协议不匹配 / Unexpected API response."
         case .incompleteResponse: "响应提前中断，命令尚未完整生成，请重试 / Incomplete response; retry before using commands."
         case .responseTooLarge: "响应超过大小限制，请缩小问题范围 / Response exceeded the size limit."
@@ -227,7 +232,7 @@ public enum AIContextPolicy {
             "(?s)-----BEGIN [^-\\r\\n]*PRIVATE KEY-----.*?(?:-----END [^-\\r\\n]*PRIVATE KEY-----|$)",
             "(?i)\\b(?:authorization|proxy-authorization)\\s*:\\s*[^\\r\\n]+",
             "(?i)\\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|password|passwd)\\b[\\\"']?\\s*[:=]\\s*(?:[\\\"][^\\\"]*[\\\"]|['][^']*[']|[^\\s,;]+)",
-            "\\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
+            "\\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{35}|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }

@@ -94,7 +94,12 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         brandTitle.font = .systemFont(ofSize: 22, weight: .semibold); brandDetail.font = .systemFont(ofSize: 11); brandDetail.textColor = .secondaryLabelColor
         let names = NSStackView(views: [brandTitle, brandDetail]); names.orientation = .vertical; names.alignment = .leading; names.spacing = 5
         let heading = NSStackView(views: [brand, names, NSView()]); heading.spacing = 14
-        let modelRow = NSStackView(views: [modelField, fetch]); modelRow.spacing = 8
+        let addModel = ActionButton("添加模型") { [weak self] in
+            guard let self else { return }
+            statusLabel.stringValue = modelSelection.addModel(modelField.stringValue) ? "模型已加入列表并勾选，保存后即可在聊天中切换。" : "请输入有效的对话模型 ID。"
+        }
+        addModel.identifier = .init("Docklark.AI.Settings.AddModel")
+        let modelRow = NSStackView(views: [modelField, fetch, addModel]); modelRow.spacing = 8
         modelField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let note = NSTextField(wrappingLabelWithString: "选择供应商、填入 Key，获取并勾选需要的模型。聊天切换模型时不必重复配置 Key。")
         note.font = .systemFont(ofSize: 12); note.textColor = .secondaryLabelColor
@@ -141,7 +146,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         pages.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
         pages.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         pin(root, to: window!.contentView!, inset: 20)
-        controls = [vendorPicker, providerPicker, protocolPicker, nameField, baseField, endpointField, modelField, keyField, authPicker, authHeader, output, tokenField, budget, timeout, temperature, streaming, allowHTTP, defaultButton]
+        controls = [vendorPicker, providerPicker, protocolPicker, nameField, baseField, endpointField, modelField, keyField, addModel, authPicker, authHeader, output, tokenField, budget, timeout, temperature, streaming, allowHTTP, defaultButton]
         for field in [nameField, baseField, endpointField, authHeader, output, budget, timeout, temperature] { field.delegate = self }
     }
     private var agentScroll: NSScrollView!

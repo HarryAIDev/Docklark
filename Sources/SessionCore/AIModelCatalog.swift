@@ -11,6 +11,7 @@ public struct AIModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         let name = id.lowercased()
         if !isConversation || ["o1-mini", "o1-preview"].contains(where: name.hasPrefix) { return false }
         if ["gpt-", "claude-", "gemini-", "qwen3", "llama3.1", "llama3.3"].contains(where: name.hasPrefix) { return true }
+        if name.hasPrefix("kimi-k3") || ["deepseek-flash", "deepseek-v4-pro"].contains(name) { return true }
         return nil
     }
     public init(id: String, contextWindow: Int? = nil) { self.id = id; self.contextWindow = contextWindow }

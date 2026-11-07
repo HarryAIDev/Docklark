@@ -125,7 +125,11 @@ public struct AIClient: Sendable {
         for try await event in transport.events(for: request) {
             try Task.checkCancellation()
             switch event {
-            case .response(let status, _): guard (200...299).contains(status) else { throw AIError.http(status) }
+            case .response(let status, _):
+                if status == 401, provider.isGoogleCloudGemini, provider.authentication == .automatic || provider.authentication == .googleKey {
+                    throw AIError.modelCatalogRequiresOAuth
+                }
+                guard (200...299).contains(status) else { throw AIError.http(status) }
             case .data(let chunk): data.append(chunk); guard data.count <= 2 * 1024 * 1024 else { throw AIError.responseTooLarge }
             }
         }

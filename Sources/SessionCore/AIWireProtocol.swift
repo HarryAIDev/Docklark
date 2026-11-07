@@ -14,6 +14,13 @@ public enum AIWireProtocol {
             path.removeLast(suffix.count); break
         }
         if provider.kind == .gemini, let range = path.range(of: "/models/") { path = String(path[..<range.lowerBound]) }
+        if models, provider.isGoogleCloudGemini {
+            // Model Garden's catalog is publisher-scoped, unlike generation's
+            // project/location resource. The catalog requires OAuth even when
+            // generation accepts a Cloud authorization key.
+            let version = path.split(separator: "/").first.map(String.init) ?? "v1beta1"
+            path = "/" + version + "/publishers/google"
+        }
         let suffix: String
         if models { suffix = provider.kind == .ollama ? "/tags" : "/models" }
         else {
@@ -69,7 +76,9 @@ public enum AIWireProtocol {
             body["messages"] = [["role": "system", "content": system]] + turns
             // Official OpenAI accepts max_completion_tokens, including modern reasoning models
             // which reject the legacy max_tokens default. Keep explicit gateway compatibility.
-            let tokenField: AIChatTokenField = request.url?.host?.lowercased() == "api.openai.com" ? .maxCompletionTokens : provider.chatTokenField
+            let host = request.url?.host?.lowercased()
+            let kimiK3 = ["api.moonshot.cn", "api.moonshot.ai"].contains(host ?? "") && provider.model.hasPrefix("kimi-k3")
+            let tokenField: AIChatTokenField = host == "api.openai.com" || kimiK3 ? .maxCompletionTokens : provider.chatTokenField
             body[tokenField.rawValue] = provider.maxOutputTokens
             // Optional usage flags are intentionally omitted: many compatible gateways reject them.
         case .openAIResponses:
@@ -102,11 +111,13 @@ public enum AIWireProtocol {
     }
     public static func modelCatalog(from data: Data, kind: AIProtocolKind) throws -> [AIModelDescriptor] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = object[kind == .ollama || kind == .gemini ? "models" : "data"] as? [[String: Any]] else { throw AIError.invalidResponse }
+              let list = (object[kind == .ollama || kind == .gemini ? "models" : "data"] ?? (kind == .gemini ? object["publisherModels"] : nil)) as? [[String: Any]] else { throw AIError.invalidResponse }
         var result: [String: AIModelDescriptor] = [:]
         for item in list.prefix(10000) {
             guard let value = (item["id"] ?? item["name"] ?? item["model"]) as? String, !value.isEmpty, value.utf8.count <= 256 else { continue }
-            let name = kind == .gemini && value.hasPrefix("models/") ? String(value.dropFirst(7)) : value
+            let name: String
+            if kind == .gemini, let range = value.range(of: "models/", options: .backwards) { name = String(value[range.upperBound...]) }
+            else { name = value }
             let keys = ["context_window", "context_length", "contextWindow", "inputTokenLimit", "max_context_length"]
             let capacity = keys.compactMap { item[$0] as? Int }.first { (1024...4_000_000).contains($0) }
             result[name] = AIModelDescriptor(id: name, contextWindow: capacity)
