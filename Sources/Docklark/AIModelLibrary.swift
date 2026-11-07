@@ -5,6 +5,7 @@ struct AIModelLibrary: Codable {
     var models: [String: [String]] = [:]
     var recent: [String: [String]] = [:]
     var favorites: [String: [String]] = [:]
+    var capacities: [String: [String: Int]]?
 }
 
 @MainActor
@@ -68,6 +69,7 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
         guard var provider = selectedProvider, !name.isEmpty else { return }
         guard AIModelDescriptor(id: name).isConversation else { status.stringValue = "请选择对话模型；图片、音频和嵌入模型不可用于此对话。"; return }
         provider.model = name
+        guard provider.enabledModels?.contains(name) != false else { status.stringValue = "请先在供应商设置中勾选此模型。"; return }
         guard (try? provider.validate()) != nil else { return }
         inlineChoice = (provider.id, name); popover?.performClose(nil)
     }
@@ -152,7 +154,7 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
         let id = provider.id.uuidString
         let list = filter.selectedSegment == 1 ? store.modelLibrary.recent[id] ?? [] : filter.selectedSegment == 2 ? store.modelLibrary.favorites[id] ?? [] : store.modelIDs(for: provider)
         let entered = models.stringValue
-        listed = list.filter { search.stringValue.isEmpty || $0.localizedCaseInsensitiveContains(search.stringValue) }
+        listed = list.filter { provider.enabledModels?.contains($0) != false && (search.stringValue.isEmpty || $0.localizedCaseInsensitiveContains(search.stringValue)) }
         models.removeAllItems(); models.addItems(withObjectValues: listed)
         models.stringValue = entered
         self.list.reloadData()
@@ -168,9 +170,9 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
                 let credentials = try await store.credentials(for: provider)
                 guard !closed, requestID == ticket, !Task.isCancelled else { return }
                 status.stringValue = "正在获取模型…"
-                let list = try await client.models(provider: provider, credentials: credentials)
+                let list = try await client.modelCatalog(provider: provider, credentials: credentials)
                 guard !closed, requestID == ticket, !Task.isCancelled else { return }
-                try store.cacheModels(list, providerID: provider.id); reload()
+                try store.cacheCatalog(list, providerID: provider.id); reload()
             } catch { if !closed, requestID == ticket, !Task.isCancelled { status.stringValue = error.localizedDescription + " 可重试或手动填写模型。" } }
         }
     }

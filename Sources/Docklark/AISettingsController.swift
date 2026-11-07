@@ -18,6 +18,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     let endpointField = NSTextField()
     let modelField = NSComboBox()
     let keyField = NSSecureTextField()
+    let modelSelection = AIModelSelectionView(frame: .zero)
     private let authPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let authHeader = NSTextField()
     private let headers = NSTextView()
@@ -37,12 +38,12 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
 
     init(store: AIStore, client: AIClient = AIClient()) {
         self.store = store; self.client = client
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 740), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = toolText("AI 供应商与模型", "AI providers and models"); window.isReleasedWhenClosed = false
         window.contentView = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 660, height: 560))
         window.minSize = NSSize(width: 580, height: 440)
         super.init(window: window); window.delegate = self
-        build(); reloadProviders(); load(nil); window.center()
+        build(); reloadProviders(); load(nil); window.setContentSize(NSSize(width: 760, height: 740)); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     private func build() {
@@ -87,7 +88,6 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             (toolText("附加系统提示词", "Additional system instructions"), editor(systemPrompt, height: 90)),
             (toolText("最大输出 Token", "Maximum output tokens"), output),
             (toolText("Chat 输出字段（官方端点自动选择）", "Chat token field (automatic for official OpenAI)"), tokenField),
-            (toolText("输入预算 · UTF-8 保守估算", "Input budget · conservative UTF-8 estimate"), budget),
             (toolText("超时（秒）", "Timeout (seconds)"), timeout),
             (toolText("温度（留空使用模型默认）", "Temperature (blank: model default)"), temperature)
         ]
@@ -109,6 +109,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             control.setAccessibilityLabel(title)
         }
         for control in [streaming, allowHTTP] { advanced.addArrangedSubview(control) }
+        form.addArrangedSubview(modelSelection); modelSelection.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
         form.addArrangedSubview(defaultButton)
         let disclosure = ActionButton("高级设置…") { [weak self] in self?.advanced.isHidden.toggle() }
         form.addArrangedSubview(disclosure); form.addArrangedSubview(advanced)
@@ -143,6 +144,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         draft = id.flatMap { id in store.configuration.providers.first { $0.id == id } } ?? AIProviderConfiguration()
         nameField.stringValue = draft.name; baseField.stringValue = draft.baseURL; endpointField.stringValue = draft.endpointOverride
         modelField.stringValue = draft.model; modelField.removeAllItems(); keyField.stringValue = ""; headers.string = "{}"
+        modelSelection.configure(store.cachedModelIDs(for: draft), selected: Set(draft.enabledModels ?? ([draft.model] + (store.modelLibrary.recent[draft.id.uuidString] ?? [])).filter { !$0.isEmpty }), windows: draft.modelContextWindows ?? [:], detected: store.modelLibrary.capacities?[draft.id.uuidString] ?? [:])
         protocolPicker.selectItem(at: AIProtocolKind.allCases.firstIndex(of: draft.kind)!)
         let vendor = draft.baseURL == draft.kind.defaultBaseURL ? (draft.kind == .anthropic ? 1 : draft.kind == .gemini ? 2 : draft.kind == .ollama ? 3 : 0) : 4
         vendorPicker.selectItem(at: vendor); advanced.isHidden = vendor != 4
@@ -177,6 +179,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         baseField.stringValue = kind.defaultBaseURL; endpointField.stringValue = ""
         nameField.stringValue = vendorPicker.titleOfSelectedItem ?? "AI"
         modelField.stringValue = ""; keyField.stringValue = ""; headers.string = "{}"
+        modelSelection.configure([], selected: [], windows: [:], detected: [:])
         authPicker.selectItem(at: 0); temperature.stringValue = ""; keyField.isHidden = kind == .ollama
         updateEndpoint()
     }
@@ -202,6 +205,13 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         value.baseURL = baseField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         value.endpointOverride = endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         value.model = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var enabled = modelSelection.selected
+        if !value.model.isEmpty, !modelSelection.catalog.contains(value.model) { enabled.insert(value.model) }
+        if !enabled.isEmpty {
+            if !enabled.contains(value.model) { value.model = enabled.sorted().first! }
+            value.enabledModels = enabled.sorted()
+        } else if requireModel && !modelSelection.catalog.isEmpty { throw AIError.toolDenied("请至少勾选一个模型。") }
+        value.modelContextWindows = modelSelection.windows.isEmpty ? nil : modelSelection.windows
         value.authentication = AIAuthentication.allCases[authPicker.indexOfSelectedItem]; value.authenticationHeader = authHeader.stringValue
         value.systemPrompt = systemPrompt.string; value.maxOutputTokens = Int(output.stringValue) ?? 0
         value.chatTokenField = AIChatTokenField.allCases[tokenField.indexOfSelectedItem]
@@ -238,23 +248,26 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         catch { statusLabel.stringValue = AIError.invalidConfiguration.localizedDescription; return nil }
     }
     private func save() {
+        if !modelSelection.catalog.isEmpty, modelSelection.selected.isEmpty, modelSelection.catalog.contains(modelField.stringValue) { statusLabel.stringValue = "请至少勾选一个模型。"; return }
         guard let (draftProvider, credentials) = capture(requireModel: false) else { return }; let makeDefault = defaultButton.state == .on
         guard draftProvider.model.isEmpty || AIModelDescriptor(id: draftProvider.model).isConversation else { statusLabel.stringValue = "请选择对话模型；图片、语音与嵌入模型不适用于此助手。"; return }
         run { [self] in
             var provider = draftProvider
             if provider.model.isEmpty {
                 statusLabel.stringValue = "正在获取可用模型…"
-                let models = AIModelDescriptor.conversations(try await client.models(provider: provider, credentials: credentials))
+                let models = try await client.modelCatalog(provider: provider, credentials: credentials).filter(\.isConversation)
                 guard !models.isEmpty else { throw AIError.invalidConfiguration }
                 let recent = store.modelLibrary.recent[provider.id.uuidString] ?? []
                 let preferred = recent + ["gpt-6.1-terra", "gpt-6-sol", "gpt-5-mini", "claude-sonnet-4-5", "gemini-2.5-flash"]
                 provider.model = preferred.first(where: { id in models.contains { $0.id == id } }) ?? models.first(where: { $0.toolSupport == true })?.id ?? models[0].id
-                try store.cacheModels(models.map(\.id), providerID: provider.id)
+                try store.cacheCatalog(models, providerID: provider.id)
             }
+            if provider.enabledModels == nil { provider.enabledModels = [provider.model] }
             try await validateConnection(provider, credentials: credentials)
             try await store.save(provider, credentials: credentials, makeDefault: makeDefault)
             modelField.stringValue = provider.model
             draft = store.configuration.providers.first { $0.id == provider.id } ?? provider; reloadProviders(selected: draft.id)
+            modelSelection.configure(store.cachedModelIDs(for: draft), selected: Set(draft.enabledModels ?? [draft.model]), windows: draft.modelContextWindows ?? [:], detected: store.modelLibrary.capacities?[draft.id.uuidString] ?? [:])
             return toolText("连接正常，已保存；在聊天输入区可以随时切换模型。", "Connected and saved; switch models from the chat composer.")
         }
     }
@@ -266,19 +279,18 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private func fetchModels() {
         guard let (provider, credentials) = capture(requireModel: false) else { return }
         run { [self] in
-            let models = AIModelDescriptor.conversations(try await client.models(provider: provider, credentials: credentials)).map(\.id)
-            try store.cacheModels(models, providerID: provider.id)
+            let catalog = try await client.modelCatalog(provider: provider, credentials: credentials).filter(\.isConversation)
+            let models = catalog.map(\.id)
+            try store.cacheCatalog(catalog, providerID: provider.id)
             let entered = modelField.stringValue
             modelField.removeAllItems(); modelField.addItems(withObjectValues: models); modelField.stringValue = entered
             if entered.isEmpty, !models.isEmpty {
-                let chooser = NSComboBox(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
-                chooser.addItems(withObjectValues: models); chooser.completes = true
-                chooser.stringValue = models.first(where: { $0 == "gpt-5-mini" }) ?? models[0]
-                let alert = NSAlert(); alert.messageText = "首次选择模型"; alert.informativeText = "搜索或选择一个模型。之后可在聊天中自由切换。"
-                alert.accessoryView = chooser; alert.addButton(withTitle: "选择"); alert.addButton(withTitle: "稍后")
-                if alert.runModal() == .alertFirstButtonReturn { modelField.stringValue = chooser.stringValue }
+                modelField.stringValue = models.first(where: { $0 == "gpt-6.1-terra" }) ?? models[0]
             }
-            return toolText("已获取 \(models.count) 个模型；也可手动填写模型 ID。", "Fetched \(models.count) models; manual model IDs are also supported.")
+            var checked = modelSelection.selected
+            if checked.isEmpty, !modelField.stringValue.isEmpty { checked.insert(modelField.stringValue) }
+            modelSelection.configure(models, selected: checked, windows: modelSelection.windows, detected: store.modelLibrary.capacities?[provider.id.uuidString] ?? [:])
+            return "已获取 \(models.count) 个模型，请勾选需要在聊天中使用的模型后保存。"
         }
     }
     private func validateConnection(_ provider: AIProviderConfiguration, credentials: AICredentials) async throws {

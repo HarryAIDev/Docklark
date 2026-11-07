@@ -10,6 +10,7 @@ final class AIAssistantController: NSViewController {
     let targetLabel = NSTextField(wrappingLabelWithString: "")
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let contextLabel = NSTextField(wrappingLabelWithString: "")
+    private let capacityLabel = NSTextField(labelWithString: "")
     private let modePicker = NSPopUpButton()
     private var modelChooser: AIModelChooser?
     private var remoteExecutor: AIRemoteExecutor?
@@ -116,7 +117,8 @@ final class AIAssistantController: NSViewController {
         modePicker.target = self; modePicker.action = #selector(modeChanged); modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
         modePicker.toolTip = "自动查询：只读命令自动执行，修改需要确认。逐次确认：每次工具执行前确认。仅建议：只聊天和生成命令。"
         let footer = NSStackView(views: [contextMenu, providerPicker, modePicker, NSView(), sendButton!, stopButton!]); footer.spacing = 3; footer.detachesHiddenViews = true
-        let composer = NSStackView(views: [editor, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill
+        capacityLabel.font = .systemFont(ofSize: 10); capacityLabel.textColor = .secondaryLabelColor; capacityLabel.identifier = .init("Docklark.AI.ContextCapacity")
+        let composer = NSStackView(views: [editor, capacityLabel, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill
         for child in composer.arrangedSubviews { child.widthAnchor.constraint(equalTo: composer.widthAnchor).isActive = true }
         let composerBox = AIMessageRow.surface(composer)
         retryButton = ActionButton("重试上次") { [weak self] in self?.model.retryLastQuestion() }; retryButton.controlSize = .small
@@ -196,7 +198,7 @@ final class AIAssistantController: NSViewController {
                 let favorite = model.store.modelLibrary.favorites[provider.id.uuidString] ?? []
                 let selected = model.provider?.id == provider.id ? [model.provider!.model] : []
                 var seen = Set<String>()
-                for name in (selected + favorite + recent + [provider.model] + Array(ids.prefix(10))).filter({ seen.insert($0).inserted && !$0.isEmpty }) {
+                for name in (selected + favorite + recent + [provider.model] + ids).filter({ provider.enabledModels?.contains($0) != false && seen.insert($0).inserted && !$0.isEmpty }) {
                     let info = AIModelDescriptor(id: name)
                     let item = NSMenuItem(title: (favorite.contains(name) ? "★ " : "") + provider.name + " · " + name + (info.toolSupport == nil ? " · 未验证" : ""), action: nil, keyEquivalent: "")
                     item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
@@ -212,6 +214,7 @@ final class AIAssistantController: NSViewController {
         stopButton.isEnabled = model.isGenerating; stopButton.isHidden = !model.isGenerating; sendButton.isHidden = model.isGenerating; retryButton.isHidden = model.notice.isEmpty; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
         let content = model.activeID.flatMap { attachments[$0] } ?? ""
         contextLabel.stringValue = (model.isDirectoryFixed ? "固定目录 · " + (model.confirmedDirectory ?? "") : "跟随当前终端目录" + (model.confirmedDirectory.map { " · 上次 " + $0 } ?? "")) + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
+        capacityLabel.stringValue = model.provider.map { "模型上下文 " + AIContextCapacity.label(AIContextCapacity.window($0)) + " Token · 自动整理" } ?? ""
         statusLabel.stringValue = model.notice
         let wasAtBottom = scroll.documentVisibleRect.maxY >= messages.bounds.height - 40
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }

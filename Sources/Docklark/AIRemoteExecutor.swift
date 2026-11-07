@@ -27,7 +27,6 @@ final class AIRemoteExecutor {
     }
     func execute(_ call: AIToolCall, target: AITerminalTarget, directory: String, requireConfirmation: Bool = false) async throws -> AIToolRecord {
         let current = try session(target)
-        let channel = try current.prepareConnectionChannel().target
         let command = try AIToolPolicy.command(for: call, root: directory)
         let mutation = call.name == "propose_command"
         if mutation || requireConfirmation {
@@ -48,35 +47,17 @@ final class AIRemoteExecutor {
             }
         }
         try Task.checkCancellation(); _ = try session(target)
-        if call.name == "get_resources" {
-            let snapshot = SessionMonitoringService.shared.presentation(for: current)
-            if snapshot.sample != nil {
-                return AIToolRecord(name: call.name, command: "资源监控快照", directory: directory,
-                    state: snapshot.isStale ? "数据已过期" : "完成 · 已采集", output: snapshot.aiSnapshot(endpoint: target.endpoint))
-            }
+        let foreground = try await resolveDirectory(target)
+        guard foreground.acceptsCommands == true, ["bash", "zsh", "sh", "dash", "ksh"].contains(foreground.process) else {
+            throw AIError.toolDenied("当前终端正在运行 " + foreground.process + "。请回到空闲的 Bash、Zsh 或兼容 sh 的提示符后再执行 AI 命令。")
         }
-        let operation = AIRemoteOperation()
-        let marker = "DOCKLARK_AI_EXIT_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let wrapped = "sh -c " + ShellArgument.quote(command) + " 2>&1\nresult=$?\nprintf '\\n" + marker + "=%s\\n' \"$result\""
-        let data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                operation.continuation = continuation
-                if Task.isCancelled { operation.finish(.failure(CancellationError())); return }
-                operation.cancel = RemoteToolExecutor.run(target: channel, command: wrapped, timeout: 10, maximumBytes: 65536) { result in
-                    operation.finish(result.mapError { $0 as Error })
-                }
-            }
-        } onCancel: { Task { @MainActor in operation.cancel?(); operation.finish(.failure(CancellationError())) } }
+        _ = try session(target)
+        let pinned = directory.isEmpty ? command : "cd " + ShellArgument.quote(directory) + " || exit 66\n" + command
+        let receipt = try await current.executeAICommand(pinned, generation: target.generation, timeout: mutation ? 90 : 30, allowsInteractiveInput: mutation)
         try Task.checkCancellation(); _ = try session(target)
-        let text = String(decoding: data, as: UTF8.self)
-        guard let range = text.range(of: "\n" + marker + "=", options: .backwards), let code = Int(text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw AIError.toolDenied("未收到完整执行回执；执行状态未知，请核验后再操作。")
-        }
-        let output = String(text[..<range.lowerBound])
         let display = mutation || call.name == "run_readonly_command" ? (try call.parameters())["command"] ?? command : command
-        return AIToolRecord(name: call.name, command: display,
-                            directory: directory.isEmpty ? "连接入口（未绑定文件目录）" : directory,
-                            state: code == 0 ? "完成 · exit 0" : "失败 · exit \(code)", output: output)
+        return AIToolRecord(name: call.name, command: display, directory: directory.isEmpty ? foreground.directory : directory,
+            state: receipt.exitCode == 0 ? "完成 · exit 0 · 当前终端" : "失败 · exit \(receipt.exitCode) · 当前终端", output: receipt.output)
     }
     private func approve(_ alert: NSAlert) async -> Bool {
         guard let window = workspace?.window else { return false }

@@ -48,6 +48,7 @@ public struct FilesystemUsage: Equatable, Sendable {
     public let usedPercent: Double
     public var inodePercent: Double?
     public var fileSystemType: String? = nil
+    public var usedKiB: UInt64? = nil
     public var isAuxiliary: Bool {
         let auxiliary = ["tmpfs", "devtmpfs", "overlay", "aufs", "shm", "udev", "proc", "sysfs", "cgroup", "cgroup2", "devfs", "autofs", "securityfs", "debugfs", "tracefs", "pstore", "fusectl", "configfs", "mqueue", "hugetlbfs"]
         return auxiliary.contains(fileSystemType ?? device) || mount.hasPrefix("/var/lib/docker/")
@@ -66,6 +67,10 @@ public struct BlockDeviceCounters: Equatable, Sendable {
 public struct DiskActivity: Equatable, Sendable {
     public var operationsPerSecond: Double
     public var averageMilliseconds: Double?
+    public var readOperationsPerSecond: Double? = nil
+    public var writeOperationsPerSecond: Double? = nil
+    public var readLatencyMilliseconds: Double? = nil
+    public var writeLatencyMilliseconds: Double? = nil
 }
 extension RemoteMetricsSample {
     public func diskActivity(since previous: Self?) -> [String: DiskActivity] {
@@ -79,7 +84,12 @@ extension RemoteMetricsSample {
                   let writeTime = device.writeMilliseconds, let oldWriteTime = old.writeMilliseconds, writeTime >= oldWriteTime else { continue }
             let operations = Double(reads - oldReads) + Double(writes - oldWrites)
             let milliseconds = Double(readTime - oldReadTime) + Double(writeTime - oldWriteTime)
-            result[device.name] = .init(operationsPerSecond: operations / (uptime - previous.uptime), averageMilliseconds: operations > 0 ? milliseconds / operations : nil)
+            var activity = DiskActivity(operationsPerSecond: operations / (uptime - previous.uptime), averageMilliseconds: operations > 0 ? milliseconds / operations : nil)
+            activity.readOperationsPerSecond = Double(reads - oldReads) / (uptime - previous.uptime)
+            activity.writeOperationsPerSecond = Double(writes - oldWrites) / (uptime - previous.uptime)
+            activity.readLatencyMilliseconds = reads > oldReads ? Double(readTime - oldReadTime) / Double(reads - oldReads) : nil
+            activity.writeLatencyMilliseconds = writes > oldWrites ? Double(writeTime - oldWriteTime) / Double(writes - oldWrites) : nil
+            result[device.name] = activity
         }
         return result
     }
@@ -142,6 +152,11 @@ extension RemoteMetricsSample {
         return total > 0
             ? [differences[0] + differences[1], differences[2], differences[4]].map { 100 * $0 / total } : nil
     }
+    public func detailedCPUBreakdown(since previous: Self?) -> [Double]? {
+        guard platform == .linux, let previous, cpuPercent(since: previous) != nil, cpuTicks.count >= 8, previous.cpuTicks.count >= 8 else { return nil }
+        let delta = zip(cpuTicks, previous.cpuTicks).map { Double($0 - $1) }, total = zip(cpuTicks, previous.cpuTicks).reduce(0.0) { $0 + Double($1.0 - $1.1) }
+        return total > 0 ? [0, 2, 1, 4, 7].map { delta[$0] / total * 100 } : nil
+    }
     mutating func readExtensions(_ lines: [String]) {
         guard let begin = lines.firstIndex(of: "DOCKLARK_EXT_V1"),
             let end = lines[begin...].firstIndex(of: "DOCKLARK_EXT_END"), begin < end
@@ -154,6 +169,9 @@ extension RemoteMetricsSample {
                 filesystems[i].fileSystemType = f[2]
             }
             guard let key = f.first else { continue }
+            if key == "system", f.count == 2, f[1].utf8.count < 256 { systemName = f[1] }
+            if key == "cpumodel", f.count == 2, f[1].utf8.count < 256 { cpuModel = f[1] }
+            if key == "fsused", f.count == 3, let used = UInt64(f[2]), let i = filesystems.firstIndex(where: { $0.mount == f[1] }), used <= filesystems[i].totalKiB { filesystems[i].usedKiB = used }
             if key == "net", f.count == 5, f[1].utf8.count <= 128, names.insert(f[1]).inserted,
                 let rx = UInt64(f[2]), let tx = UInt64(f[3]), networkInterfaces.count < 128
             {
@@ -207,6 +225,8 @@ extension RemoteMetricsSample {
 public enum ExtendedMetricsCommand {
     public static let linux = #"""
         printf 'DOCKLARK_EXT_V1\n'
+        awk -F= '$1=="PRETTY_NAME"{v=substr($0,index($0,"=")+1);gsub(/^"|"$/,"",v);gsub(/[\t\r]/," ",v);printf "system\t%.240s\n",v;exit}' /etc/os-release 2>/dev/null
+        awk -F: '/^(model name|Hardware|Processor)[ \t]*:/{v=$2;sub(/^[ \t]+/,"",v);gsub(/[\t\r]/," ",v);printf "cpumodel\t%.240s\n",v;exit}' /proc/cpuinfo 2>/dev/null
         awk -F '[: ]+' 'NR>2 && NR<=130 {n=$1; i=2; if(n==""){n=$2;i=3} if(n!="") printf "net\t%s\t%s\t%s\t\n",n,$i,$(i+8)}' /proc/net/dev 2>/dev/null
         for p in /sys/class/net/*/ifindex; do
           [ -r "$p" ] || continue
@@ -240,6 +260,8 @@ public enum ExtendedMetricsCommand {
         """#
     public static let darwin = #"""
         printf 'DOCKLARK_EXT_V1\n'
+        printf 'system\tmacOS %s\n' "$(sw_vers -productVersion 2>/dev/null)"
+        printf 'cpumodel\t%s\n' "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
         /usr/sbin/netstat -ibn 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++){if($i=="Ibytes")rx=i;if($i=="Obytes")tx=i}columns=NF} $3 ~ /^<Link/ && rx && tx && !seen[$1]++ {printf "net\t%s\t%s\t%s\t%s\n",$1,$(rx+NF-columns),$(tx+NF-columns),$3}'
         /sbin/route -n get default 2>/dev/null | awk '/interface:/{printf "route\t%s\n",$2}'
         /sbin/ifconfig 2>/dev/null | awk '/^[a-zA-Z0-9]/{n=$1;sub(/:$/,"",n)} $1=="inet" || $1=="inet6"{printf "addr\t%s\t%s\n",n,$2}'
@@ -248,7 +270,7 @@ public enum ExtendedMetricsCommand {
     public static let filesystems = #"""
         LC_ALL=C; export LC_ALL; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
         printf 'DOCKLARK_EXT_V1\n'
-        df -Pk -l 2>/dev/null | awk 'NR>1 && NF>=6 {p=$5;sub(/%$/,"",p);m=$6;for(i=7;i<=NF;i++)m=m " " $i;printf "fs\t%s\t%s\t%s\t%s\t-\t%s\n",$1,$2,$4,p,m}'
+        df -Pk -l 2>/dev/null | awk 'NR>1 && NF>=6 {p=$5;sub(/%$/,"",p);m=$6;for(i=7;i<=NF;i++)m=m " " $i;printf "fs\t%s\t%s\t%s\t%s\t-\t%s\n",$1,$2,$4,p,m;printf "fsused\t%s\t%s\n",m,$3}'
         if [ "$(uname -s)" = Darwin ]; then
           mount | awk '{s=$0;sub(/^[^ ]* on /,"",s);n=match(s,/ \([^()]*\)$/);if(n){m=substr(s,1,n-1);t=substr(s,n+2);sub(/[,) ].*$/,"",t);printf "fstype\t%s\t%s\n",m,t}}'
           df -Pi -l 2>/dev/null | awk 'NR>1 && NF>=9 {p=$8;sub(/%$/,"",p);m=$9;for(i=10;i<=NF;i++)m=m " " $i;printf "inode\t%s\t%s\n",m,p}'

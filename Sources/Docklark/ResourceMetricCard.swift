@@ -3,20 +3,27 @@ import SessionCore
 
 @MainActor
 final class ResourceMetricCard: NSBox {
-    init(_ title: String, symbol: String, views: [NSView]) {
+    init(_ title: String, symbol: String, views: [NSView], accent: NSColor = .controlAccentColor, open: (() -> Void)? = nil) {
         super.init(frame: .zero)
-        boxType = .custom; titlePosition = .noTitle; borderType = .lineBorder
-        borderColor = .separatorColor; fillColor = .controlBackgroundColor; cornerRadius = 9
-        contentViewMargins = NSSize(width: 10, height: 10)
+        boxType = .custom; titlePosition = .noTitle
+        borderColor = .clear; borderWidth = 0; fillColor = NSColor.controlBackgroundColor.blended(withFraction: 0.07, of: .labelColor) ?? .windowBackgroundColor; cornerRadius = 17
+        contentViewMargins = .zero
         let content = NSStackView(views: views); content.orientation = .vertical; content.alignment = .leading; content.spacing = 7; content.detachesHiddenViews = true
         for view in views { view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
-        let disclosure = ActionButton(title) { content.isHidden.toggle() }
+        let disclosure = ActionButton(title) { if let open { open() } else { content.isHidden.toggle() } }
         disclosure.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil); disclosure.imagePosition = .imageLeading
-        disclosure.toolTip = toolText("点击折叠或展开此卡片", "Click to collapse or expand this card")
-        disclosure.bezelStyle = .recessed; disclosure.font = .systemFont(ofSize: 12, weight: .semibold)
-        let stack = NSStackView(views: [disclosure, content]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8; stack.detachesHiddenViews = true
+        disclosure.toolTip = open == nil ? toolText("点击折叠或展开此卡片", "Click to collapse or expand this card") : "打开详细信息"
+        disclosure.isBordered = false; disclosure.font = .systemFont(ofSize: 12, weight: .semibold); disclosure.contentTintColor = accent
+        let header = NSStackView(views: [disclosure, NSView()]); header.spacing = 5
+        if let open {
+            let next = ActionButton("查看" + title + "详情", action: open)
+            next.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil); next.imagePosition = .imageOnly; next.isBordered = false; next.contentTintColor = accent; next.setAccessibilityLabel(next.title)
+            next.widthAnchor.constraint(equalToConstant: 20).isActive = true; header.addArrangedSubview(next)
+        }
+        let stack = NSStackView(views: [header, content]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8; stack.detachesHiddenViews = true
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         content.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        if let container = contentView { pin(stack, to: container, inset: 10) }
+        if let container = contentView { pin(stack, to: container, inset: 12) }
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
 }
@@ -24,30 +31,40 @@ final class ResourceMetricCard: NSBox {
 @MainActor
 final class CoreUsageView: NSView {
     var cores: [(String, Double)] = [] { didSet { invalidateIntrinsicContentSize(); needsDisplay = true; setAccessibilityValue(cores.map { $0.0 + " " + MetricFormat.percent($0.1) }.joined(separator: ", ")) } }
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: cores.isEmpty ? 0 : CGFloat((min(32, cores.count) + 1) / 2) * 20) }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: cores.isEmpty ? 0 : CGFloat(min(32, cores.count)) * 14) }
     override func draw(_ dirtyRect: NSRect) {
-        let cell = bounds.width / 2
         for (index, core) in cores.prefix(32).enumerated() {
-            let x = CGFloat(index % 2) * cell, y = bounds.height - CGFloat(index / 2 + 1) * 20
-            let frame = NSRect(x: x, y: y + 3, width: max(1, cell - 10), height: 14)
-            NSColor.quaternaryLabelColor.setFill(); NSBezierPath(roundedRect: frame, xRadius: 3, yRadius: 3).fill()
-            let progress = NSRect(x: frame.minX, y: frame.minY, width: frame.width * min(100, max(0, core.1)) / 100, height: frame.height)
-            (core.1 >= 90 ? NSColor.systemOrange : NSColor.controlAccentColor.withAlphaComponent(0.5)).setFill(); NSBezierPath(roundedRect: progress, xRadius: 3, yRadius: 3).fill()
-            (core.0 + " " + String(format: "%.0f%%", core.1) as NSString).draw(at: NSPoint(x: x + 4, y: y + 3), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.labelColor])
+            let y = bounds.height - CGFloat(index + 1) * 14
+            let area = max(1, bounds.width - 36), count = 28, gap: CGFloat = 2
+            let width = max(1, (area - CGFloat(count - 1) * gap) / CGFloat(count))
+            for block in 0..<count {
+                let active = Double(block) / Double(count) < min(100, max(0, core.1)) / 100
+                (active ? (block > 23 ? NSColor.systemRed : .systemCyan) : NSColor.quaternaryLabelColor).setFill()
+                NSBezierPath(roundedRect: NSRect(x: CGFloat(block) * (width + gap), y: y + 2, width: width, height: 9), xRadius: 1.5, yRadius: 1.5).fill()
+            }
+            (String(format: "%.0f%%", core.1) as NSString).draw(at: NSPoint(x: area + 5, y: y), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor])
         }
     }
 }
 
 @MainActor
 final class LoadTrendView: NSView {
-    var points: [MetricsHistoryPoint] = [] { didSet { needsDisplay = true } }
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 90) }
+    var points: [MetricsHistoryPoint] = [] { didSet { needsDisplay = true; updateTooltip() } }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 142) }
+    private func updateTooltip() {
+        guard let point = points.last else { toolTip = "等待负载采样"; return }
+        toolTip = point.date.formatted(date: .omitted, time: .standard) + "\n1 / 5 / 15 分钟负载：" + point.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
+    }
     override func draw(_ dirtyRect: NSRect) {
         let end = Date(), start = end.addingTimeInterval(-300)
-        let values = points.filter { $0.date >= start }
-        let upper = max(1, (values.flatMap(\.load).max() ?? 1) * 1.1)
-        let area = bounds.insetBy(dx: 6, dy: 14)
-        NSColor.separatorColor.setStroke(); NSBezierPath.strokeLine(from: NSPoint(x: area.minX, y: area.minY), to: NSPoint(x: area.maxX, y: area.minY))
+        let values = points.filter { $0.date >= start && $0.date <= end }
+        let upper = max(1, ceil((values.flatMap(\.load).max() ?? 1) * 1.1))
+        let area = NSRect(x: 22, y: 36, width: max(1, bounds.width - 28), height: max(1, bounds.height - 50))
+        for step in 0...3 {
+            let y = area.minY + CGFloat(step) / 3 * area.height
+            NSColor.separatorColor.withAlphaComponent(0.4).setStroke(); NSBezierPath.strokeLine(from: NSPoint(x: area.minX, y: y), to: NSPoint(x: area.maxX, y: y))
+            (String(format: "%.0f", upper * Double(step) / 3) as NSString).draw(at: NSPoint(x: 0, y: y - 5), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor])
+        }
         for index in 0..<3 {
             let path = NSBezierPath(); path.lineWidth = 1.4; var previous: Date?
             for point in values {
@@ -57,7 +74,9 @@ final class LoadTrendView: NSView {
             }
             [NSColor.systemRed, .systemCyan, .systemYellow][index].setStroke(); path.stroke()
         }
-        ("1m · 5m · 15m    最近 5 分钟" as NSString).draw(at: NSPoint(x: 6, y: 0), withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor])
+        let last = values.last?.load.map { String(format: "%.2f", $0) }.joined(separator: " / ") ?? "等待采样"
+        ("1m · 5m · 15m    最近 5 分钟" as NSString).draw(at: NSPoint(x: 3, y: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor])
+        (last as NSString).draw(at: NSPoint(x: 3, y: 2), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor])
     }
 }
 

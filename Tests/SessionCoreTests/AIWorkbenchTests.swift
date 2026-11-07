@@ -1,0 +1,57 @@
+import XCTest
+import Foundation
+@testable import SessionCore
+
+final class AIWorkbenchTests: XCTestCase {
+    func testModelCapacityIgnoresLegacyByteCapAndHonorsOverride() throws {
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"; provider.inputBudget = 16384
+        XCTAssertEqual(AIContextCapacity.window(provider), 1_050_000)
+        XCTAssertGreaterThan(AIContextCapacity.inputBytes(provider), 1_000_000)
+        provider.model = "gpt-4.1-mini"; XCTAssertEqual(AIContextCapacity.window(provider), 1_047_576)
+        provider.modelContextWindows = [provider.model: 32768]; XCTAssertEqual(AIContextCapacity.window(provider), 32768)
+        let data = Data(#"{"data":[{"id":"custom-model","context_length":262144}]}"#.utf8)
+        XCTAssertEqual(try AIWireProtocol.modelCatalog(from: data, kind: .openAIResponses).first?.contextWindow, 262144)
+    }
+    func testOpaqueReasoningIsNotCountedAsPlainTextAndSurvivesFitting() throws {
+        let call = AIToolCall(id: "1", name: "get_services", arguments: "{}")
+        let payload = try JSONSerialization.data(withJSONObject: [["type":"reasoning", "encrypted_content":String(repeating: "x", count: 50000)], ["type":"function_call", "name":call.name,"arguments":call.arguments]])
+        let exchange = AIToolExchange(turn: .init(calls: [call], payload: payload), results: [.init(call: call, output: String(repeating: "a", count: 32000))])
+        XCTAssertLessThan(AIContextCapacity.contextCost(exchange), 33000)
+        let fitted = AIContextCapacity.fitExchanges([exchange], byteBudget: 8000)
+        XCTAssertEqual(fitted.first?.turn.payload, payload)
+        XCTAssertLessThan(AIContextCapacity.contextCost(try XCTUnwrap(fitted.first)), 8000)
+    }
+    func testRealPTYCaptureIgnoresEchoAndMatchesChunkedNonceReceipt() throws {
+        var capture = AITerminalCapture(nonce: "receipt_nonce")
+        let command = capture.commandLine("printf '中文\\n'; exit 7")
+        capture.consume(Data(("prompt$ " + command + "\r\n").utf8)); XCTAssertNil(capture.result)
+        let output = "\u{1b}]1337;DocklarkAI=receipt_nonce:BEGIN\u{7}中文\r\n\u{1b}]1337;DocklarkAI=receipt_nonce:END:7\u{7}prompt$ "
+        for byte in output.utf8 { capture.consume(Data([byte])) }
+        XCTAssertEqual(capture.result?.exitCode, 7); XCTAssertEqual(capture.result?.output, "中文\n")
+        var bounded = AITerminalCapture(nonce: "bound", maximumBytes: 128)
+        bounded.consume(Data(("\u{1b}]1337;DocklarkAI=bound:BEGIN\u{7}" + String(repeating:"a",count:20000) + "\u{1b}]1337;DocklarkAI=bound:END:0\u{7}").utf8))
+        XCTAssertTrue(try XCTUnwrap(bounded.result).truncated)
+        XCTAssertLessThan(bounded.result!.output.utf8.count, 512)
+    }
+    func testMalformedReceiptDoesNotHideLaterCompletion() throws {
+        var capture = AITerminalCapture(nonce: "malformed", maximumBytes: 128)
+        capture.consume(Data("\u{1b}]1337;DocklarkAI=malformed:BEGIN\u{7}\u{1b}]1337;DocklarkAI=malformed:END:".utf8))
+        for _ in 0..<50 { capture.consume(Data(repeating: 120, count: 1000)) }
+        capture.consume(Data("\u{1b}]1337;DocklarkAI=malformed:END:bad\u{7}\u{1b}]1337;DocklarkAI=malformed:END:0\u{7}".utf8))
+        XCTAssertEqual(capture.result?.exitCode, 0); XCTAssertEqual(capture.result?.truncated, true)
+    }
+    func testDiskQueryPathIsRequotedAndCannotInvokeShell() throws {
+        XCTAssertEqual(try AIReadOnlyCommand.validatedArguments("df -h ."), ["df", "-h", "."])
+        XCTAssertTrue(try AIReadOnlyCommand.command("df -h '/tmp/中文 目录'", directory: "/tmp").contains("'/tmp/中文 目录'"))
+        for source in ["df -h .; touch /tmp/x", "df --output=source .", "df relative", "df /tmp/../etc", "df . /"] { XCTAssertThrowsError(try AIReadOnlyCommand.validatedArguments(source)) }
+    }
+    func testVNStatVersionUnitsAndUnavailableTotals() throws {
+        let source = #"{"vnstatversion":"VERSION","interfaces":[{"name":"eth0","traffic":{"total":{"rx":10,"tx":20},"day":[{"date":{"year":2026,"month":11,"day":7},"rx":2,"tx":3}]}}]}"#
+        let old = try XCTUnwrap(VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "1.17").utf8)).first)
+        let new = try XCTUnwrap(VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "2.13").utf8)).first)
+        XCTAssertEqual(old.received, 10240); XCTAssertEqual(new.received, 10)
+        XCTAssertEqual(old.periods["day"]?.first?.sent, 3072); XCTAssertEqual(new.periods["day"]?.first?.label, "2026-11-07")
+        XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "3.0").utf8)))
+        XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "2.13").replacingOccurrences(of: "\"rx\":2,", with: "\"rx\":-2,").utf8)))
+    }
+}

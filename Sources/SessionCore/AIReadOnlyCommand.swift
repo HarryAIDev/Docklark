@@ -36,7 +36,12 @@ public enum AIReadOnlyCommand {
         case "uname": valid = flags("asnrvmpio") || args.isEmpty
         case "hostname", "whoami", "uptime": valid = args.isEmpty
         case "id": valid = only(["-u", "-g", "-un", "-gn", "-G", "-Gn"])
-        case "df": valid = flags("hHkPTia") || args.isEmpty
+        case "df":
+            let paths = args.filter { !$0.hasPrefix("-") }
+            valid = paths.count <= 1 && args.allSatisfy { value in
+                if value.hasPrefix("-") { return value.count > 1 && value.dropFirst().allSatisfy("hHkPTia".contains) }
+                return value == "." || (value.hasPrefix("/") && !value.components(separatedBy: "/").contains(".."))
+            }
         case "free": valid = only(["-h", "-m", "-g", "-b", "-k", "-t", "--wide"])
         case "ss": valid = flags("alntup46Hse") || args.isEmpty
         case "ip": valid = [["addr"], ["address"], ["addr", "show"], ["address", "show"], ["-o", "addr"], ["route"], ["route", "show"], ["link", "show"]].contains(args)

@@ -73,6 +73,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     let preferences: TerminalBehaviorSettings
     private var oscObservation: TerminalOscObservation?
     private(set) var shellIntegration = ShellIntegrationState()
+    private var aiCommand: AITerminalOperation?
+    var isAIExecuting: Bool { aiCommand != nil }
+    private(set) var hasPendingTerminalInput = false
     private var lastBell = -TimeInterval.infinity
     private var clipboardPromptActive = false
     private var lastClipboardRead = -TimeInterval.infinity
@@ -131,8 +134,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var onFinished: (() -> Void)?
     var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && (!state.isRemote || !transfer.isBusy) }
-    var canSendCommands: Bool { canAcceptInput && (state == .connected || state == .local) }
-    var canUpload: Bool { !isAuxiliaryTool && state == .connected && canAcceptInput }
+    var canSendCommands: Bool { canAcceptInput && !isAIExecuting && (state == .connected || state == .local) }
+    var canUpload: Bool { !isAuxiliaryTool && state == .connected && canAcceptInput && !isAIExecuting }
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
 
@@ -203,7 +206,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         terminal.terminalDelegate = self
         terminal.onHistoryChanged = { [weak self] in self?.onOutputChanged?() }
         terminal.notifyUpdateChanges = true
-        terminal.canPaste = { [weak self] in self?.canAcceptInput == true }
+        terminal.canPaste = { [weak self] in self?.canAcceptInput == true && (self?.isAIExecuting == false || self?.aiCommand?.allowsInteractiveInput == true) }
         terminal.canUpload = { [weak self] in self?.canUpload == true }
         terminal.canReconnect = { [weak self] in self?.isClosing == false }
         terminal.canDisconnect = { [weak self] in self?.canDisconnect == true }
@@ -261,6 +264,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func feed(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
+        if let operation = aiCommand, operation.generation == inputGeneration {
+            operation.capture.consume(Data(bytes))
+            if let result = operation.capture.result {
+                aiCommand = nil; operation.finish(.success(result)); onChanged?()
+            }
+        }
         terminal.feed(byteArray: bytes[...]); onOutputChanged?()
         workbench?.consume(bytes)
         activity.recordOutput(generation: inputGeneration)
@@ -275,8 +284,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     #endif
     private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
         if newTarget {
+            cancelAICommand(error: AIError.toolDenied("连接已变化，终端执行结果未确认。"), interrupt: false)
             (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
             inputGeneration = UUID(); clearWriter()
+            hasPendingTerminalInput = false
             activity.resetTransport(generation: inputGeneration)
             oscObservation?.cancel(); shellIntegration = ShellIntegrationState()
             terminal.resetConnectionState()
@@ -627,11 +638,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     /// Composer/broadcast delivery must continue to use sendCommand and canSendCommands.
     @discardableResult
     func sendInteractiveInput(_ text: String, execute: Bool, expectedGeneration: UUID) throws -> Bool {
-        guard canAcceptInput, expectedGeneration == inputGeneration else { return false }
+        guard canAcceptInput, !isAIExecuting, expectedGeneration == inputGeneration else { return false }
         return try enqueueCommandText(text, execute: execute)
     }
     private func enqueueCommandText(_ text: String, execute: Bool) throws -> Bool {
         try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
+        hasPendingTerminalInput = !execute && !text.isEmpty
         return enqueue(Array(text.utf8) + (execute ? [13] : []))
     }
     @discardableResult
@@ -809,8 +821,50 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         onChanged?(); onOutputChanged?()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if isAIExecuting {
+            if Array(data) == [3] { cancelAICommand(error: CancellationError(), interrupt: true) }
+            else if aiCommand?.allowsInteractiveInput == true { _ = enqueue(Array(data)) }
+            else { NSSound.beep() }
+            return
+        }
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
-        guard canAcceptInput else { return }; enqueue(Array(data))
+        guard canAcceptInput else { return }
+        if data.last == 13 || data.last == 10 || Array(data) == [3] || Array(data) == [21] { hasPendingTerminalInput = false }
+        else if !data.isEmpty { hasPendingTerminalInput = true }
+        enqueue(Array(data))
+    }
+    func executeAICommand(_ command: String, generation: UUID, timeout: TimeInterval = 30, allowsInteractiveInput: Bool = false) async throws -> AITerminalResult {
+        guard generation == inputGeneration, state == .connected, canSendCommands, !hasPendingTerminalInput else {
+            throw AIError.toolDenied("当前终端不可执行命令、存在未提交输入，或已有 AI 命令正在运行。请回到空闲 Shell 提示符后重试。")
+        }
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
+                let operation = AITerminalOperation(id: id, generation: generation, allowsInteractiveInput: allowsInteractiveInput)
+                operation.completion = { continuation.resume(with: $0) }
+                aiCommand = operation
+                operation.timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.cancelAICommand(error: AIError.toolDenied("终端命令等待超时，已发送中断；请核对终端状态。"), interrupt: true) }
+                }
+                do {
+                    guard try enqueueCommandText(operation.capture.commandLine(command), execute: true) else {
+                        cancelAICommand(error: AIError.toolDenied("终端未接受命令。"), interrupt: false); return
+                    }
+                    onChanged?()
+                } catch { cancelAICommand(error: error, interrupt: false) }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard self?.aiCommand?.id == id else { return }
+                self?.cancelAICommand(error: CancellationError(), interrupt: true)
+            }
+        }
+    }
+    private func cancelAICommand(error: Error, interrupt: Bool) {
+        guard let operation = aiCommand else { return }; aiCommand = nil
+        if interrupt, operation.generation == inputGeneration, canAcceptInput { _ = enqueue([3]) }
+        operation.finish(.failure(error)); onChanged?()
     }
     func setTerminalTitle(source: TerminalView, title: String) {
         guard state == .connected, tabName.updateTerminalTitle(title) else { return }

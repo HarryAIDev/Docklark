@@ -40,6 +40,9 @@ public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendabl
     public var systemPrompt = ""
     public var maxOutputTokens = 4096
     public var inputBudget = 16384
+    /// Nil preserves legacy catalog access. An explicit list is the user's chat menu.
+    public var enabledModels: [String]?
+    public var modelContextWindows: [String: Int]?
     public var timeout: Double = 180
     public var temperature: Double?
     public var streaming = true
@@ -54,7 +57,9 @@ public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendabl
               !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               (1...131072).contains(maxOutputTokens), (1024...1048576).contains(inputBudget),
               timeout.isFinite, (10...1800).contains(timeout), systemPrompt.utf8.count <= 32768,
-              temperature.map({ $0.isFinite && (0...2).contains($0) }) ?? true else { throw AIError.invalidConfiguration }
+              temperature.map({ $0.isFinite && (0...2).contains($0) }) ?? true,
+              enabledModels.map({ $0.count <= 10000 && Set($0).count == $0.count && $0.allSatisfy { !$0.isEmpty && $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) } }) ?? true,
+              modelContextWindows.map({ $0.count <= 10000 && $0.values.allSatisfy { (1024...4_000_000).contains($0) } }) ?? true else { throw AIError.invalidConfiguration }
         _ = try checkedURL(baseURL)
         if !endpointOverride.isEmpty { _ = try checkedURL(endpointOverride) }
         if authentication == .custom, !Self.validHeaderName(authenticationHeader) { throw AIError.invalidConfiguration }
@@ -179,7 +184,7 @@ public enum AIError: Error, LocalizedError, Equatable, Sendable {
         case .incompleteResponse: "响应提前中断，命令尚未完整生成，请重试 / Incomplete response; retry before using commands."
         case .responseTooLarge: "响应超过大小限制，请缩小问题范围 / Response exceeded the size limit."
         case .invalidHistory: "聊天记录无效，原文件已保留 / Invalid conversation; original file preserved."
-        case .contextTooLarge: "本次问题或上下文超过预算，请减少附件或提高输入预算 / Input exceeds the context budget."
+        case .contextTooLarge: "这条消息超出了当前模型可接收的长度，请缩短内容或选择容量更大的模型。"
         case .invalidCommand: "命令为空、过长或含终端控制字符 / Invalid shell command."
         case .http(let code): "AI 请求失败（HTTP \(code)）。401/403：认证；404：地址或模型；429：限流；5xx：服务异常 / AI HTTP error."
         case .network(let code): "AI 网络请求失败（\(code)），请检查地址、网络和系统代理 / AI network error."

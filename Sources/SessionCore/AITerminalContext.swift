@@ -9,8 +9,10 @@ public struct AITerminalContext: Codable, Equatable, Sendable {
     public let process: String
     public let pid: Int
     public let tty: Int
-    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int) {
+    public var acceptsCommands: Bool?
+    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int, acceptsCommands: Bool = true) {
         self.directory = directory; self.hostname = hostname; self.username = username; self.process = process; self.pid = pid; self.tty = tty
+        self.acceptsCommands = acceptsCommands
     }
 
     public static func decode(_ data: Data) throws -> Self {
@@ -60,6 +62,11 @@ try:
     for namespace in ('mnt', 'pid', 'net'):
         if os.stat('/proc/self/ns/' + namespace).st_ino != os.stat('/proc/' + str(pid) + '/ns/' + namespace).st_ino:
             raise ValueError('Foreground terminal is in a different namespace')
+    idle = False
+    if row[4] in ('bash', 'zsh', 'sh', 'dash', 'fish', 'ksh', 'tcsh', 'csh'):
+        with open('/proc/' + str(pid) + '/cmdline', 'rb') as f: arguments = f.read(65536).split(b'\x00')
+        arguments = [a for a in arguments if a]
+        idle = all(a in (b'-i', b'-l', b'-il', b'-li', b'--login', b'--norc', b'--noprofile', b'-f') for a in arguments[1:])
     cwd_path = ('/proc/' + str(pid) + '/cwd').encode('ascii')
     cwd_bytes = os.readlink(cwd_path)
     directory = cwd_bytes.decode('utf-8')
@@ -67,7 +74,7 @@ try:
     fields = latest[latest.rfind(')') + 2:].split()
     if fields[19] != row[5] or int(fields[5]) != pid or latest[latest.find('(') + 1:latest.rfind(')')] != row[4] or os.readlink(cwd_path) != cwd_bytes or not os.path.isdir(cwd_bytes):
         raise ValueError('Terminal changed during capture')
-    print(json.dumps(dict(directory=directory, hostname=socket.gethostname(), username=pwd.getpwuid(os.stat('/proc/' + str(pid)).st_uid).pw_name, process=row[4], pid=pid, tty=row[2])))
+    print(json.dumps(dict(directory=directory, hostname=socket.gethostname(), username=pwd.getpwuid(os.stat('/proc/' + str(pid)).st_uid).pw_name, process=row[4], pid=pid, tty=row[2], acceptsCommands=idle)))
 except Exception:
     sys.stderr.write('Cannot locate a unique idle Shell on this SSH connection; return to the direct Shell or choose a fixed directory.\n')
     sys.exit(67)

@@ -90,3 +90,44 @@ final class AIQueryInterfaceTests: XCTestCase {
         try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
     }
 }
+
+private final class WorkbenchChainTransport: AIHTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
+        let index = lock.withLock { count += 1; return count }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.response(status: 200, contentType: "application/json"))
+            let output: [[String: Any]] = index <= 6 ? [["type":"reasoning","encrypted_content":String(repeating:"opaque",count:9000)], ["type":"function_call","call_id":"call-\(index)","name":"get_services","arguments":"{}"]] : [["type":"message","role":"assistant","content":[["type":"output_text","text":"执行链完成"]]]]
+            continuation.yield(.data(try! JSONSerialization.data(withJSONObject: ["status":"completed","output":output]))); continuation.finish()
+        }
+    }
+}
+
+extension AIQueryInterfaceTests {
+    func testLongToolChainFitsSelectedModelInsteadOfLegacyBudget() async throws {
+        let store = AIStore(directory: try directory(), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"; provider.inputBudget = 16384
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let model = AIAssistantModel(store: store, client: AIClient(transport: WorkbenchChainTransport()))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture")
+        model.follow(.init(target: target, profileID: nil, endpoint: "fixture", title: "fixture", context: "")); try model.confirmDirectory("/tmp")
+        var count = 0
+        model.toolExecutor = { call, _, root, _ in count += 1; return .init(name: call.name, command: "service status", directory: root, state: "完成", output: String(repeating:"真实结果 ",count:1000)) }
+        XCTAssertTrue(model.send("执行多步只读查询并给我结论"))
+        try await wait { !model.isGenerating }
+        XCTAssertEqual(count, 6); XCTAssertEqual(model.active?.messages.last?.text, "执行链完成")
+        XCTAssertFalse(model.notice.contains("预算")); await model.flush()
+    }
+    func testCheckedModelListPersistsAndFiltersChatChoices() async throws {
+        let store = AIStore(directory: try directory(), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"; provider.enabledModels = ["gpt-6.1-terra", "gpt-4.1-mini"]
+        provider.modelContextWindows = ["gpt-4.1-mini":64000]
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        try store.cacheModels(["gpt-6.1-terra", "gpt-4.1-mini", "gpt-5-mini"], providerID: provider.id)
+        XCTAssertEqual(Set(store.modelIDs(for: provider)), Set(provider.enabledModels!)); XCTAssertEqual(store.cachedModelIDs(for: provider).count, 3)
+        let reopened = AIStore(directory: store.directory, vault: TestAIVault())
+        let saved = try XCTUnwrap(reopened.configuration.providers.first)
+        XCTAssertEqual(saved.enabledModels, provider.enabledModels); XCTAssertEqual(saved.modelContextWindows?["gpt-4.1-mini"],64000)
+    }
+}

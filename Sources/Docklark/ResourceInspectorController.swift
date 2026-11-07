@@ -34,6 +34,11 @@ final class ResourceInspectorController: NSViewController {
     private let ioDetails = NSTextField(wrappingLabelWithString: "—")
     private let coreUsage = CoreUsageView()
     private let loadTrend = LoadTrendView()
+    private let cpuValue = NSTextField(labelWithString: "—")
+    private let systemLabel = NSTextField(labelWithString: "")
+    private let memoryOverview = MemoryOverviewView(frame: .zero)
+    private let networkOverview = NetworkOverviewView(frame: .zero)
+    private let processOverview = ProcessOverviewView(frame: .zero)
     var onOpenProcesses: (() -> Void)?
     private let host = NSTextField(wrappingLabelWithString: "")
     private let state = NSTextField(wrappingLabelWithString: "")
@@ -82,6 +87,8 @@ final class ResourceInspectorController: NSViewController {
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -10),
         ])
         host.font = .systemFont(ofSize: 12, weight: .semibold); host.maximumNumberOfLines = 3
+        systemLabel.font = .systemFont(ofSize: 10, weight: .medium); systemLabel.textColor = .systemPurple; systemLabel.lineBreakMode = .byTruncatingMiddle
+        cpuValue.font = .monospacedDigitSystemFont(ofSize: 30, weight: .bold)
         host.lineBreakMode = .byTruncatingMiddle
         for field in [host, state, metrics, network, details, diskStatus, processRows, processStatus] {
             field.isSelectable = true
@@ -110,9 +117,9 @@ final class ResourceInspectorController: NSViewController {
             child.widthAnchor.constraint(equalTo: historySection.widthAnchor).isActive = true
         }
         processSort.selectedSegment = 0; processSort.target = self; processSort.action = #selector(updateProcesses)
-        let open = ToolActionButton(toolText("完整进程列表…", "All processes…")) { [weak self] in self?.onOpenProcesses?() }
+        let open = ToolActionButton(toolText("完整进程列表…", "All processes…")) { [weak self] in self?.openDetails(.processes) }
         open.identifier = .init("Docklark.Resources.AllProcesses")
-        for child in [processSort, processRows, processStatus, open] as [NSView] {
+        for child in [processSort, processOverview, processStatus, open] as [NSView] {
             processSection.addArrangedSubview(child)
             child.widthAnchor.constraint(equalTo: processSection.widthAnchor).isActive = true
         }
@@ -121,17 +128,21 @@ final class ResourceInspectorController: NSViewController {
             onAnalyze?(monitoring.presentation(for: session).aiSnapshot(endpoint: session.monitoringEndpointLabel))
         }
         analyze.identifier = .init("Docklark.Resources.Analyze")
+        analyze.controlSize = .small; analyze.isBordered = false
+        processToggle.state = .on; processSection.isHidden = false
         for field in [cpuDetails, memoryDetails, ioDetails] { field.isSelectable = true; field.font = .systemFont(ofSize: 12) }
         let cards: [NSView] = [
-            ResourceMetricCard("主机", symbol: "server.rack", views: [host, state, metrics, analyze]),
-            ResourceMetricCard("CPU 与负载", symbol: "cpu", views: [cpuDetails, coreUsage, loadTrend]),
-            ResourceMetricCard("内存", symbol: "memorychip", views: [memoryDetails]),
-            ResourceMetricCard("网络", symbol: "network", views: [interface, network]),
-            ResourceMetricCard("存储", symbol: "internaldrive", views: [allMounts, disks, diskStatus, ioDetails]),
-            ResourceMetricCard("进程", symbol: "list.bullet.rectangle", views: [processToggle, processSection]),
+            ResourceMetricCard("主机", symbol: "server.rack", views: [host, systemLabel, state, analyze], accent: .systemPurple),
+            ResourceMetricCard("CPU 利用率", symbol: "cpu", views: [cpuValue, cpuDetails, coreUsage], accent: .systemCyan, open: { [weak self] in self?.openDetails(.cpu) }),
+            ResourceMetricCard("CPU 负载", symbol: "waveform.path.ecg", views: [loadTrend], accent: .systemYellow, open: { [weak self] in self?.openDetails(.cpu) }),
+            ResourceMetricCard("进程", symbol: "slider.horizontal.3", views: [processSection], accent: .systemPink, open: { [weak self] in self?.openDetails(.processes) }),
+            ResourceMetricCard("内存利用", symbol: "memorychip", views: [memoryOverview], accent: .systemPink, open: { [weak self] in self?.openDetails(.memory) }),
+            ResourceMetricCard("网络使用情况", symbol: "network", views: [interface, networkOverview], accent: .systemOrange, open: { [weak self] in self?.openDetails(.network) }),
+            ResourceMetricCard("IP 位置", symbol: "globe", views: [NSTextField(wrappingLabelWithString: "点击查看公网出口、城市与网络信息")], accent: .systemTeal, open: { [weak self] in self?.openDetails(.ip) }),
+            ResourceMetricCard("存储", symbol: "internaldrive", views: [disks, diskStatus], accent: .systemGreen, open: { [weak self] in self?.openDetails(.storage) }),
             ResourceMetricCard("历史与统计口径", symbol: "chart.xyaxis.line", views: [historyToggle, historySection, detailsToggle, details]), settings]
         for item in cards { stack.addArrangedSubview(item); item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        historySection.isHidden = true; details.isHidden = true; processSection.isHidden = true
+        historySection.isHidden = true; details.isHidden = true
         settings.onRefresh = { [weak self] in
             if let self, let s = self.sessionProvider() { self.monitoring.monitor(for: s).refreshNow() }
         }
@@ -139,6 +150,10 @@ final class ResourceInspectorController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(processesChanged(_:)), name: ProcessSnapshotService.changed, object: processes)
     }
     required init?(coder: NSCoder) { fatalError("Use init(sessionProvider:)") }
+    private func openDetails(_ section: ResourceDetailSection) {
+        guard let session = sessionProvider() else { return }
+        ResourceDetailCoordinator.shared.open(section, session: session)
+    }
     isolated deinit {
         visibilityTimer?.invalidate(); processes.release(processConsumer)
         NotificationCenter.default.removeObserver(self)
@@ -175,9 +190,10 @@ final class ResourceInspectorController: NSViewController {
         if processToggle.state == .on { renderProcesses() }
     }
     private func renderProcesses() {
-        guard let session = sessionProvider() else { processRows.stringValue = "—"; processStatus.stringValue = "—"; return }
+        guard let session = sessionProvider() else { processRows.stringValue = "—"; processStatus.stringValue = "—"; processOverview.update([]); return }
         let snapshot = processes.snapshot(for: session)
         guard session.canOpenSFTP || snapshot.isSynthetic else {
+            processOverview.update([])
             processRows.stringValue = "—"; processStatus.stringValue = toolText("请选择已连接的 SSH 会话", "Select a connected SSH session"); return
         }
         let sorted = snapshot.entries.sorted {
@@ -186,11 +202,12 @@ final class ResourceInspectorController: NSViewController {
             }
             return $0.cpu == $1.cpu ? $0.pid < $1.pid : $0.cpu > $1.cpu
         }
-        processRows.stringValue = sorted.prefix(5).map {
+        processOverview.update(sorted)
+        processRows.stringValue = sorted.prefix(10).map {
             let command = $0.command.split(separator: " ").first.map(String.init) ?? $0.command
-            return String($0.pid) + "  " + String(format: "%.1f%%", $0.cpu) + "  " + MetricFormat.bytes($0.memoryKiB * 1024) + "  " + command
+            return String($0.pid) + "  " + String(format: "%.1f%%", $0.cpu) + "  " + MetricFormat.bytes($0.memoryKiB * 1024) + "  " + (command as NSString).lastPathComponent
         }.joined(separator: "\n")
-        processRows.maximumNumberOfLines = 5; processRows.lineBreakMode = .byTruncatingMiddle
+        processRows.maximumNumberOfLines = 10; processRows.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular); processRows.lineBreakMode = .byTruncatingMiddle
         processStatus.stringValue = snapshot.error ?? snapshot.updatedAt.map {
             "CPU (ps) · RSS · " + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium)
         } ?? toolText("采集中…", "Loading…")
@@ -200,6 +217,7 @@ final class ResourceInspectorController: NSViewController {
         cpuTrend.sourceID = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }; netTrend.sourceID = cpuTrend.sourceID
         cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval); netTrend.samplingInterval = cpuTrend.samplingInterval
         guard let session else {
+            systemLabel.stringValue = ""; cpuValue.stringValue = "—"; memoryOverview.update(nil); networkOverview.update(nil, rate: nil)
             host.stringValue = toolText("请选择已连接的 SSH 会话", "Select a connected SSH session")
             cpuDetails.stringValue = "—"; memoryDetails.stringValue = "—"; ioDetails.stringValue = "—"; coreUsage.cores = []; loadTrend.points = []; loadTrend.isHidden = true
             state.stringValue = "—"; metrics.stringValue = "—"; network.stringValue = "—"; details.stringValue = "—"
@@ -222,6 +240,7 @@ final class ResourceInspectorController: NSViewController {
         let minutes = [1.0, 5, 15][max(0, duration.selectedSegment)]
         cpuTrend.minutes = minutes; netTrend.minutes = minutes; cpuTrend.points = p.history.points
         guard let sample = p.sample else {
+            systemLabel.stringValue = ""; cpuValue.stringValue = "—"; memoryOverview.update(nil); networkOverview.update(nil, rate: nil)
             cpuDetails.stringValue = "采集中或不支持"; memoryDetails.stringValue = "—"; ioDetails.stringValue = "—"; coreUsage.cores = []; loadTrend.points = []; loadTrend.isHidden = true
             metrics.stringValue = "CPU — · RAM — · Swap —"; network.stringValue = "—"; details.stringValue = p.message
             interface.removeAllItems(); interface.isEnabled = false
@@ -231,11 +250,17 @@ final class ResourceInspectorController: NSViewController {
         metrics.stringValue = "CPU " + MetricFormat.percent(p.cpuPercent) + "   RAM " + MetricFormat.percent(sample.memoryPercent)
             + "\n" + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
             + "\nSwap " + (sample.swapTotalKiB == 0 ? toolText("未启用", "Disabled") : MetricFormat.percent(sample.swapPercent))
-        cpuDetails.stringValue = "CPU " + MetricFormat.percent(p.cpuPercent) + " · " + String(sample.cpuCount) + " 核"
+        systemLabel.stringValue = sample.systemName ?? (sample.platform == .linux ? "Linux" : "macOS")
+        cpuValue.stringValue = MetricFormat.percent(p.cpuPercent)
+        memoryOverview.update(sample)
+        cpuDetails.stringValue = (sample.cpuModel ?? "CPU 型号未提供") + "\n" + String(sample.cpuCount) + " 核"
             + "\n温度 " + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) } ?? "不支持")
             + "\n负载 1/5/15m：" + sample.load.map { String(format: "%.2f", $0) }.joined(separator: " / ")
             + "\n" + (p.cpuBreakdown.map { "用户 / 系统 / IO 等待：" + $0.map { MetricFormat.percent($0) }.joined(separator: " / ") } ?? "等待 CPU 采样")
             + "\n" + sample.uptimeLabel
+        if let parts = p.detailedCPUBreakdown {
+            cpuDetails.stringValue = (sample.cpuModel ?? "CPU 型号未提供") + "\n" + String(sample.cpuCount) + " 核 · " + (sample.temperatureCelsius.map { String(format: "%.1f °C", $0) } ?? "温度不支持") + "\n" + zip(["User", "System", "Nice", "IOWait", "Steal"], parts).map { $0 + " " + String(format: "%.0f%%", $1) }.joined(separator: " · ")
+        }
         coreUsage.cores = p.perCorePercent.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { ($0.key, $0.value) }
         loadTrend.points = p.history.points; loadTrend.isHidden = p.history.points.allSatisfy { $0.load.isEmpty }
         memoryDetails.stringValue = "已用 " + MetricFormat.bytes(sample.memoryUsedKiB * 1024) + " / " + MetricFormat.bytes(sample.memoryTotalKiB * 1024)
@@ -259,12 +284,13 @@ final class ResourceInspectorController: NSViewController {
         if let chosen, names.contains(chosen) { interface.selectItem(withTitle: chosen) } else { interface.selectItem(at: 0) }
         interface.isEnabled = !names.isEmpty
         let net = sample.networkInterfaces.first { $0.name == chosen }, rate = chosen.flatMap { p.networkRates[$0] }
+        networkOverview.update(net, rate: rate)
         network.stringValue = "↓ " + MetricFormat.rate(rate?.received) + "   ↑ " + MetricFormat.rate(rate?.sent)
             + (net.map { "\n累计接收 " + MetricFormat.bytes($0.received) + "\n累计发送 " + MetricFormat.bytes($0.sent)
                 + ($0.addresses.isEmpty ? "" : "\n" + $0.addresses.joined(separator: "\n")) } ?? "")
         netTrend.interfaceName = chosen; netTrend.points = chosen.flatMap { p.networkHistory[$0]?.points } ?? []
         let filesystems = sample.filesystems.filter { allMounts.state == .on || !$0.isAuxiliary }
-        renderDisks(filesystems)
+        renderDisks(allMounts.state == .on ? filesystems : Array((filesystems.first(where: { $0.mount == "/" }).map { [$0] } ?? Array(filesystems.prefix(1)))))
         diskStatus.stringValue = p.filesystemError.map { toolText("容量已过期：", "Capacity stale: ") + $0 }
             ?? p.filesystemUpdatedAt.map { toolText("容量更新 ", "Capacity updated ") + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
             ?? toolText("容量采集中或不支持（每 30 秒）", "Capacity collecting or unsupported (30s)")
@@ -281,15 +307,11 @@ final class ResourceInspectorController: NSViewController {
         updateProcesses()
     }
     private func renderDisks(_ values: [FilesystemUsage]) {
-        guard values != displayedDisks else { return }; displayedDisks = values
+        displayedDisks = values
         disks.arrangedSubviews.forEach { disks.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let presentation = sessionProvider().map { monitoring.presentation(for: $0) } ?? ResourceMonitorPresentation()
         for disk in values {
-            let warning = disk.usedPercent >= 90 || (disk.inodePercent ?? 0) >= 90
-            let field = NSTextField(wrappingLabelWithString: (warning ? "⚠ " : "") + disk.mount + " · " + MetricFormat.percent(disk.usedPercent)
-                + "\n" + MetricFormat.bytes(disk.availableKiB * 1024) + toolText(" 可用 / ", " free / ") + MetricFormat.bytes(disk.totalKiB * 1024) + "\ninode " + MetricFormat.percent(disk.inodePercent))
-            field.font = .systemFont(ofSize: 12); field.isSelectable = true; field.maximumNumberOfLines = 3
-            field.lineBreakMode = .byTruncatingMiddle; field.textColor = warning ? .systemOrange : .labelColor
-            field.toolTip = disk.mount + "\n" + (disk.fileSystemType ?? disk.device) + " · inode " + MetricFormat.percent(disk.inodePercent)
+            let field = StorageOverviewView(disk, presentation: presentation)
             disks.addArrangedSubview(field); field.widthAnchor.constraint(equalTo: disks.widthAnchor).isActive = true
         }
     }

@@ -116,6 +116,9 @@ public struct AIClient: Sendable {
         }
     }
     public func models(provider: AIProviderConfiguration, credentials: AICredentials) async throws -> [String] {
+        try await modelCatalog(provider: provider, credentials: credentials).map(\.id)
+    }
+    public func modelCatalog(provider: AIProviderConfiguration, credentials: AICredentials) async throws -> [AIModelDescriptor] {
         let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: [], system: "", models: true)
         try Task.checkCancellation()
         var data = Data()
@@ -126,6 +129,6 @@ public struct AIClient: Sendable {
             case .data(let chunk): data.append(chunk); guard data.count <= 2 * 1024 * 1024 else { throw AIError.responseTooLarge }
             }
         }
-        return try AIWireProtocol.models(from: data, kind: provider.kind)
+        return try AIWireProtocol.modelCatalog(from: data, kind: provider.kind)
     }
 }

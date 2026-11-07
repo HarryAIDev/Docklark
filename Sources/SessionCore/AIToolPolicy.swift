@@ -2,8 +2,8 @@ import Foundation
 
 public enum AIAgentMode: String, Codable, CaseIterable, Sendable { case readOnly, confirm, suggest }
 public enum AIToolPolicy {
-    public static let maximumCalls = 8
-    public static let maximumDuration: TimeInterval = 120
+    public static let maximumCalls = 20
+    public static let maximumDuration: TimeInterval = 300
     public static let definitions: [AIToolDefinition] = [
         .init("get_environment", "Read OS, hostname and login user of the confirmed SSH entry host. Does not establish the foreground terminal cwd."),
         .init("list_directory", "List one directory within the task working directory captured from the terminal (or explicitly fixed by the user). Path is relative; use . for the working directory.", parameters: ["path": "Relative directory"]),

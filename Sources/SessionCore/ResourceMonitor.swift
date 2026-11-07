@@ -40,6 +40,7 @@ public struct ResourceMonitorPresentation: Equatable, Sendable {
     public var collectionError: String?
     public var filesystemError: String?
     public var cpuBreakdown: [Double]?
+    public var detailedCPUBreakdown: [Double]?
     public var perCorePercent: [String: Double] = [:]
     public var diskActivity: [String: DiskActivity] = [:]
     public var blockRates: [String: NetworkRate] = [:]
@@ -172,6 +173,7 @@ public final class ResourceMonitor {
                 self.presentation.cpuPercent = sample.cpuPercent(since: self.previous)
                 self.presentation.networkRates = sample.networkRates(since: self.previous)
                 self.presentation.cpuBreakdown = sample.cpuBreakdown(since: self.previous)
+                self.presentation.detailedCPUBreakdown = sample.detailedCPUBreakdown(since: self.previous)
                 self.presentation.perCorePercent = [:]; self.presentation.blockRates = [:]
                 self.presentation.diskActivity = sample.diskActivity(since: self.previous)
                 if let old = self.previous, old.bootTime == sample.bootTime, old.hostname == sample.hostname, sample.uptime > old.uptime {

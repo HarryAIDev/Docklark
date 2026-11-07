@@ -179,8 +179,19 @@ final class AIStore {
         } catch { configuration = AIConfigurationFile(); self.error = toolText("AI 配置无法读取，原文件已保留。", "AI configuration is unreadable; the original file is preserved.") }
     }
     func modelIDs(for provider: AIProviderConfiguration) -> [String] {
+        if let enabled = provider.enabledModels { return AIModelDescriptor.conversations(enabled).map(\.id) }
+        return cachedModelIDs(for: provider)
+    }
+    func cachedModelIDs(for provider: AIProviderConfiguration) -> [String] {
         let id = provider.id.uuidString
-        return AIModelDescriptor.conversations((modelLibrary.models[id] ?? []) + (modelLibrary.recent[id] ?? []) + [provider.model]).map(\.id).filter { !$0.isEmpty }
+        return AIModelDescriptor.conversations((modelLibrary.models[id] ?? []) + (modelLibrary.recent[id] ?? []) + (provider.enabledModels ?? []) + [provider.model]).map(\.id).filter { !$0.isEmpty }
+    }
+    func cacheCatalog(_ catalog: [AIModelDescriptor], providerID: UUID) throws {
+        var next = modelLibrary; let id = providerID.uuidString
+        next.models[id] = catalog.filter(\.isConversation).map(\.id)
+        var capacities = next.capacities ?? [:]
+        capacities[id] = Dictionary(catalog.compactMap { value in value.contextWindow.map { (value.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        next.capacities = capacities; try saveModels(next)
     }
     private func saveModels(_ next: AIModelLibrary) throws {
         guard writable(), error == nil else { throw AIError.storageUnavailable }

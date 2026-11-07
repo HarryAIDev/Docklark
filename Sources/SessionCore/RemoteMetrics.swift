@@ -116,6 +116,8 @@ public struct RemoteMetricsSample: Equatable, Sendable {
     public var temperatureCelsius: Double? = nil
     public var memoryFreeKiB: UInt64? = nil
     public var memoryCacheKiB: UInt64? = nil
+    public var systemName: String? = nil
+    public var cpuModel: String? = nil
     public var memoryPercent: Double { 100 * Double(memoryUsedKiB) / Double(memoryTotalKiB) }
     public var swapPercent: Double? { swapTotalKiB == 0 ? nil : 100 * Double(swapUsedKiB) / Double(swapTotalKiB) }
 

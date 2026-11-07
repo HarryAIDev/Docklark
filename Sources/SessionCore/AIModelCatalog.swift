@@ -2,6 +2,7 @@ import Foundation
 
 public struct AIModelDescriptor: Codable, Equatable, Identifiable, Sendable {
     public let id: String
+    public var contextWindow: Int?
     public var isConversation: Bool {
         let name = id.lowercased()
         return !["embedding", "whisper", "tts", "transcribe", "image", "dall-e", "moderation", "realtime", "audio", "instruct"].contains(where: name.contains)
@@ -12,7 +13,7 @@ public struct AIModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         if ["gpt-", "claude-", "gemini-", "qwen3", "llama3.1", "llama3.3"].contains(where: name.hasPrefix) { return true }
         return nil
     }
-    public init(id: String) { self.id = id }
+    public init(id: String, contextWindow: Int? = nil) { self.id = id; self.contextWindow = contextWindow }
     public static func conversations(_ ids: [String]) -> [Self] {
         Array(Set(ids)).sorted().map { Self(id: $0) }.filter(\.isConversation)
     }

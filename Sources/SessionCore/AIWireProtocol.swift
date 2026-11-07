@@ -98,12 +98,20 @@ public enum AIWireProtocol {
     }
 
     public static func models(from data: Data, kind: AIProtocolKind) throws -> [String] {
+        try modelCatalog(from: data, kind: kind).map(\.id)
+    }
+    public static func modelCatalog(from data: Data, kind: AIProtocolKind) throws -> [AIModelDescriptor] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = object[kind == .ollama || kind == .gemini ? "models" : "data"] as? [[String: Any]] else { throw AIError.invalidResponse }
-        return Array(Set(list.compactMap { item -> String? in
-            guard let value = (item["id"] ?? item["name"] ?? item["model"]) as? String, !value.isEmpty, value.utf8.count <= 256 else { return nil }
-            return kind == .gemini && value.hasPrefix("models/") ? String(value.dropFirst(7)) : value
-        })).sorted()
+        var result: [String: AIModelDescriptor] = [:]
+        for item in list.prefix(10000) {
+            guard let value = (item["id"] ?? item["name"] ?? item["model"]) as? String, !value.isEmpty, value.utf8.count <= 256 else { continue }
+            let name = kind == .gemini && value.hasPrefix("models/") ? String(value.dropFirst(7)) : value
+            let keys = ["context_window", "context_length", "contextWindow", "inputTokenLimit", "max_context_length"]
+            let capacity = keys.compactMap { item[$0] as? Int }.first { (1024...4_000_000).contains($0) }
+            result[name] = AIModelDescriptor(id: name, contextWindow: capacity)
+        }
+        return result.values.sorted { $0.id < $1.id }
     }
 }
 
