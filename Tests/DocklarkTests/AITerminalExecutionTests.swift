@@ -43,6 +43,7 @@ final class AITerminalExecutionTests: XCTestCase {
         let first = try await f.session.readAIContextFromTerminal(generation: generation)
         XCTAssertEqual(first.directory, directory.hasPrefix("/var/") ? "/private" + directory : directory)
         XCTAssertEqual(first.source, "foreground-terminal")
+        XCTAssertTrue(first.terminalDevice?.hasPrefix("/dev/") == true)
         let repeated = try await f.session.readAIContextFromTerminal(generation: generation)
         XCTAssertTrue(first.isSameShell(as: repeated), "每次探测必须保留同一个真实 Shell PID")
         f.type("/bin/sh\r")

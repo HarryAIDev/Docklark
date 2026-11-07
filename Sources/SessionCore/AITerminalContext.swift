@@ -10,10 +10,11 @@ public struct AITerminalContext: Codable, Equatable, Sendable {
     public let pid: Int
     public let tty: Int
     public let source: String?
+    public let terminalDevice: String?
     public var acceptsCommands: Bool?
-    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int, acceptsCommands: Bool = true, source: String? = nil) {
+    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int, acceptsCommands: Bool = true, source: String? = nil, terminalDevice: String? = nil) {
         self.directory = directory; self.hostname = hostname; self.username = username; self.process = process; self.pid = pid; self.tty = tty
-        self.acceptsCommands = acceptsCommands; self.source = source
+        self.acceptsCommands = acceptsCommands; self.source = source; self.terminalDevice = terminalDevice
     }
 
     public static func decode(_ data: Data) throws -> Self {
@@ -22,7 +23,10 @@ public struct AITerminalContext: Codable, Equatable, Sendable {
         return try validate(value)
     }
     private static func validate(_ value: Self) throws -> Self {
-        guard value.pid > 1, value.tty > 0, value.directory.hasPrefix("/"), value.directory.utf8.count <= 4096,
+        let validTerminal = value.source == "foreground-terminal"
+            ? value.terminalDevice.map { $0.hasPrefix("/dev/") && $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) } == true
+            : value.tty > 0
+        guard value.pid > 1, validTerminal, value.directory.hasPrefix("/"), value.directory.utf8.count <= 4096,
               !value.directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !value.hostname.isEmpty, value.hostname.utf8.count <= 256, !value.username.isEmpty, value.username.utf8.count <= 256,
               !value.hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
@@ -34,24 +38,23 @@ public struct AITerminalContext: Codable, Equatable, Sendable {
         return value
     }
     public func isSameShell(as other: Self) -> Bool {
-        hostname == other.hostname && username == other.username && pid == other.pid && tty == other.tty && process == other.process
+        let sameTerminal = source == "foreground-terminal" || other.source == "foreground-terminal"
+            ? source == other.source && terminalDevice == other.terminalDevice
+            : tty == other.tty
+        return hostname == other.hostname && username == other.username && pid == other.pid && sameTerminal && process == other.process
     }
     public static func decodeForeground(_ receipt: AITerminalResult) throws -> Self {
         guard receipt.exitCode == 0, !receipt.truncated, receipt.output.utf8.count <= 16384 else { throw AIError.toolDenied("当前终端未能完成目标识别。请确认已进入目标机器的空闲 Shell。") }
         let fields = receipt.output.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
-        guard fields.count == 6, let pid = Int(fields[4]), let tty = Int(fields[5]) else { throw AIError.toolDenied("当前终端未返回完整的主机和目录信息；未执行后续查询。") }
+        guard fields.count == 6, let pid = Int(fields[4]) else { throw AIError.toolDenied("当前终端未返回完整的主机和目录信息；未执行后续查询。") }
         let process = String(fields[3].trimmingCharacters(in: .whitespaces).split(separator: "/").last ?? "").drop(while: { $0 == "-" })
-        let value = try validate(.init(directory: fields[0], hostname: fields[1], username: fields[2], process: String(process), pid: pid, tty: tty, source: "foreground-terminal"))
+        let value = try validate(.init(directory: fields[0], hostname: fields[1], username: fields[2], process: String(process), pid: pid, tty: 0, source: "foreground-terminal", terminalDevice: fields[5]))
         guard ["bash", "zsh", "sh", "dash", "ksh"].contains(value.process) else { throw AIError.toolDenied("当前终端不是兼容的空闲 Shell；未执行后续查询。") }
         return value
     }
     /// A single line preserves the interactive shell's $$ in the capture
     /// subshell. No Python, exec channel or prompt parsing is required.
-    public static let foregroundCommand = [
-        "__dl_tty=$(command tty) || exit 67",
-        "__dl_tty_id=$(command stat -L -c '%r' \"$__dl_tty\" 2>/dev/null) || __dl_tty_id=$(command stat -f '%r' \"$__dl_tty\" 2>/dev/null) || exit 67",
-        "printf '%s\\n' \"$(pwd -P)\" \"$(command hostname)\" \"$(command id -un)\" \"$(command ps -p $$ -o comm=)\" \"$$\" \"$__dl_tty_id\""
-    ].joined(separator: "; ")
+    public static let foregroundCommand = "printf '%s\\n' \"$(pwd -P)\" \"$(command hostname)\" \"$(command id -un)\" \"$(command ps -p $$ -o comm=)\" \"$$\" \"$(command tty)\""
     public var summary: String {
         "Host: \(hostname)\nUser: \(username)\nTerminal directory: \(directory)\nForeground process: \(process)\nSource: \(source == "foreground-terminal" ? "actual foreground terminal receipt" : "authenticated SSH PTY process"), PID \(pid)"
     }
