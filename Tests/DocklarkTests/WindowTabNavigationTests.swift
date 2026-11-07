@@ -201,7 +201,9 @@ final class WindowTabNavigationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
         controller.approveDelivery = { _, _ in confirmations += 1; return true }
         controller.sendComposer()
-        try await fixture.wait { FileManager.default.fileExists(atPath: marker.path) }
+        // Creation/truncation precedes printf's write. Wait for the receipt,
+        // not merely the file, so a valid delivery cannot be read while empty.
+        try await fixture.wait { (try? String(contentsOf: marker, encoding: .utf8)) == "ORIGINAL" }
         XCTAssertEqual(confirmations, 2)
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "ORIGINAL")
         XCTAssertTrue(controller.composer.string.isEmpty); XCTAssertFalse(controller.hasTemporaryScope)
