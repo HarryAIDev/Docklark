@@ -12,6 +12,7 @@ final class AIAssistantController: NSViewController {
     let contextLabel = NSTextField(wrappingLabelWithString: "")
     private let capacityLabel = NSTextField(labelWithString: "")
     private let modePicker = NSPopUpButton()
+    private let runtimePicker = NSPopUpButton()
     private var modelChooser: AIModelChooser?
     private var remoteExecutor: AIRemoteExecutor?
     private var pickerSignature = ""
@@ -46,6 +47,7 @@ final class AIAssistantController: NSViewController {
         }
         build(); model.onChanged = { [weak self] in self?.refresh() }; refreshSession()
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: AIStore.changed, object: model.store)
+        NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: CodexConfiguration.changed, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:)") }
     private func build() {
@@ -64,7 +66,11 @@ final class AIAssistantController: NSViewController {
         let new = icon("新建对话", "plus", "Docklark.AI.New") { [weak self] in self?.model.newConversation() }
         let history = icon("对话历史", "clock.arrow.circlepath", "Docklark.AI.History") { [weak self] in self?.historyMenu() }
         let settings = icon("AI 设置", "gearshape", "Docklark.AI.Settings") { [weak self] in self?.showSettings() }
-        let titleRow = NSStackView(views: [symbol, title, NSView(), new, history, settings]); titleRow.spacing = 5
+        runtimePicker.addItems(withTitles: ["内置助手", "Codex"]); runtimePicker.controlSize = .small; runtimePicker.isBordered = false
+        runtimePicker.identifier = .init("Docklark.AI.Agent"); runtimePicker.setAccessibilityLabel("AI Agent")
+        runtimePicker.item(at: 1)?.image = AIProviderBrandView.icon("codex")
+        runtimePicker.target = self; runtimePicker.action = #selector(runtimeChanged)
+        let titleRow = NSStackView(views: [symbol, title, runtimePicker, NSView(), new, history, settings]); titleRow.spacing = 5
         let range = icon("工作目录：跟随终端或固定目录", "folder", "Docklark.AI.Scope") { [weak self] in self?.chooseDirectory() }
         contextLabel.font = .systemFont(ofSize: 10); contextLabel.textColor = .secondaryLabelColor; contextLabel.lineBreakMode = .byTruncatingMiddle
         contextLabel.maximumNumberOfLines = 1
@@ -157,6 +163,7 @@ final class AIAssistantController: NSViewController {
             }
         } else { showSettings() }
     }
+    @objc private func runtimeChanged() { model.selectRuntime(runtimePicker.indexOfSelectedItem == 1) }
     private func chooseDirectory() {
         guard !model.isGenerating else { return }
         let menu = NSMenu()
@@ -189,9 +196,22 @@ final class AIAssistantController: NSViewController {
         }
         targetLabel.stringValue = (model.environment?.title ?? "") + " · " + (model.environment?.endpoint ?? toolText("未关联终端", "No terminal"))
         targetLabel.toolTip = toolText("这里显示连接入口；堡垒机、二次 SSH 或容器环境可能不同。", "This is the connection entry; a nested SSH, bastion or container may have a different environment.")
-        let signature = (model.provider.map { $0.id.uuidString + $0.model } ?? "") + model.store.configuration.providers.map { $0.id.uuidString + $0.name + model.store.modelIDs(for: $0).joined() }.joined()
+        runtimePicker.selectItem(at: model.usingCodex ? 1 : 0); runtimePicker.isEnabled = !model.isGenerating
+        let signature = (model.usingCodex ? "codex" : "builtin") + CodexConfiguration.shared.models.joined() + (model.provider.map { $0.id.uuidString + $0.model } ?? "") + model.store.configuration.providers.map { $0.id.uuidString + $0.name + model.store.modelIDs(for: $0).joined() }.joined()
         if signature != pickerSignature || providerPicker.numberOfItems == 0 {
             pickerSignature = signature; providerPicker.removeAllItems()
+            if model.usingCodex {
+                if let provider = model.provider {
+                    let models = CodexConfiguration.shared.models.isEmpty ? [provider.model, "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra"] : CodexConfiguration.shared.models
+                    var seen = Set<String>()
+                    for name in ([provider.model] + models).filter({ seen.insert($0).inserted }) {
+                        let item = NSMenuItem(title: "Codex · " + name, action: nil, keyEquivalent: "")
+                        item.image = AIProviderBrandView.icon("codex"); item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
+                        if name == provider.model { providerPicker.select(item) }
+                    }
+                }
+                providerPicker.menu?.addItem(.separator()); providerPicker.addItem(withTitle: "Codex 设置…")
+            } else {
             for provider in model.store.configuration.providers {
                 let ids = model.store.modelIDs(for: provider)
                 let recent = model.store.modelLibrary.recent[provider.id.uuidString] ?? []
@@ -202,11 +222,13 @@ final class AIAssistantController: NSViewController {
                     let info = AIModelDescriptor(id: name)
                     let item = NSMenuItem(title: (favorite.contains(name) ? "★ " : "") + provider.name + " · " + name + (info.toolSupport == nil ? " · 未验证" : ""), action: nil, keyEquivalent: "")
                     item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
+                    item.image = AIProviderBrandView.icon(AIProviderPreset.inferred(provider).id)
                     if model.provider?.id == provider.id && model.provider?.model == name { providerPicker.select(item) }
                 }
             }
             if model.store.configuration.providers.isEmpty { providerPicker.addItem(withTitle: "添加供应商…") }
             else { providerPicker.menu?.addItem(.separator()); providerPicker.addItem(withTitle: "搜索／管理模型…") }
+            }
         }
         starters.isHidden = model.active?.messages.isEmpty != true
         modePicker.isEnabled = !model.isGenerating
@@ -286,7 +308,7 @@ final class AIAssistantController: NSViewController {
     }
     func showSettings() {
         if settings == nil { settings = AISettingsController(store: model.store) }
-        settings?.present()
+        settings?.present(showAgents: model.usingCodex)
     }
     private func stage(_ text: String, source: AIMessage) {
         guard source.status == .complete, let workspace, let target = AIEnvironmentSnapshot.capture(workspace).target else { return }

@@ -1,0 +1,20 @@
+{
+  "package": "@lobehub/icons-static-png",
+  "version": "2.6.0",
+  "source": "https://github.com/lobehub/lobe-icons",
+  "license": "MIT",
+  "brands": [
+    "openai",
+    "anthropic",
+    "gemini",
+    "ollama",
+    "openrouter",
+    "qwen",
+    "deepseek",
+    "kimi",
+    "zhipu",
+    "doubao",
+    "xiaomimimo",
+    "codex"
+  ]
+}

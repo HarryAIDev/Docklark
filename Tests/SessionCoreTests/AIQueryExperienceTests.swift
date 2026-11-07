@@ -33,6 +33,14 @@ final class AIQueryExperienceTests: XCTestCase {
         let export = AIMarkdownTable(headers: ["值", "备注"], rows: [["=1+2", "a\"b"], ["-3", "@SUM(A1)"]])
         XCTAssertTrue(export.csv.contains("\"'=1+2\",\"a\"\"b\"")); XCTAssertTrue(export.csv.contains("\"-3\",\"'@SUM(A1)\""))
     }
+    func testMarkdownExportIncludesAllRowsAndEscapesDelimiters() throws {
+        let table = AIMarkdownTable(headers: ["项目", "值"], rows: (0..<140).map { [String($0), $0 == 0 ? "a|b\\c" : "正常"] })
+        XCTAssertTrue(table.markdown.contains("| --- | --- |")); XCTAssertTrue(table.markdown.contains("a\\|b\\\\c"))
+        let sections = AIMarkdownSection.parse(table.markdown)
+        guard case .table(let restored) = sections.first else { return XCTFail("Export must remain a Markdown table") }
+        XCTAssertEqual(restored, table)
+        for preset in AIProviderPreset.all where preset.id != "custom" { XCTAssertNotNil(AIProviderPreset.iconData(preset.id, dark: true)); XCTAssertNotNil(AIProviderPreset.iconData(preset.id, dark: false)) }
+    }
     func testServicesPortsAndNetworkHaveReadOnlyToolsOnLegacyHosts() throws {
         for name in ["get_services", "get_listening_ports", "get_network"] {
             let command = try AIToolPolicy.command(for: .init(id: "c", name: name, arguments: "{}"), root: "")

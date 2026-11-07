@@ -30,6 +30,7 @@ public enum AIChatTokenField: String, Codable, CaseIterable, Sendable { case max
 public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
     public var name: String
+    public var brandID: String?
     public var kind: AIProtocolKind
     public var baseURL: String
     public var endpointOverride = ""
@@ -147,10 +148,15 @@ public struct AIConversation: Codable, Equatable, Identifiable, Sendable {
     public var messages: [AIMessage] = []
     public var providerID: UUID?
     public var selectedModel: String?
+    public var agentRuntime: String?
+    public var codexModel: String?
+    public var codexProviderID: UUID?
     public var updatedAt = Date()
     public init(profileID: UUID?, endpoint: String, title: String) { self.profileID = profileID; self.endpoint = endpoint; self.title = title }
     public func validate() throws {
         guard version == 1, selectedModel.map({ $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) ?? true,
+              codexModel.map({ $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) ?? true,
+              agentRuntime.map({ ["builtin", "codex"].contains($0) }) ?? true,
               messages.count <= 2000, title.utf8.count <= 512, endpoint.utf8.count <= 4096,
               Set(messages.map(\.id)).count == messages.count,
               messages.allSatisfy({ $0.text.utf8.count <= 1048576 && $0.context.utf8.count <= 65536 })

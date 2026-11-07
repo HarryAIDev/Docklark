@@ -51,7 +51,7 @@ final class AIMessageRow: NSView {
             let body = NSTextField(wrappingLabelWithString: message.text); body.isSelectable = true; body.font = .systemFont(ofSize: 13)
             add(Self.surface(body, accent: true)); return
         }
-        for part in AIMessagePart.parse(AIContextPolicy.bounded(message.text.isEmpty ? "正在思考…" : message.text, maximumBytes: 65536)) {
+        for part in AIMessagePart.parse(message.text.isEmpty ? "正在思考…" : message.text) {
             switch part {
             case .text(let text):
                 for section in AIMarkdownSection.parse(text) {
@@ -145,65 +145,6 @@ final class AIMessageRow: NSView {
         for child in body.arrangedSubviews { child.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true }
         add(Self.surface(body))
     }
-}
-
-@MainActor
-final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let result: AIMarkdownTable
-    private let table = NSTableView()
-    private let scroll = AIResultScrollView()
-    private var fittedWidth: CGFloat = -1
-    init(_ result: AIMarkdownTable, allowsExport: Bool = true) {
-        self.result = result; super.init(frame: .zero)
-        table.dataSource = self; table.delegate = self; table.rowHeight = 30; table.style = .fullWidth
-        table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.identifier = .init("Docklark.AI.ResultTable"); table.setAccessibilityLabel("AI 查询结果表格")
-        for (i, title) in result.headers.enumerated() {
-            let column = NSTableColumn(identifier: .init(String(i))); column.title = title; column.width = 130; column.minWidth = 90; table.addTableColumn(column)
-        }
-        scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true
-        scroll.borderType = .bezelBorder
-        scroll.heightAnchor.constraint(equalToConstant: min(260, CGFloat(min(100, result.rows.count)) * 30 + 42)).isActive = true
-        let copy = ActionButton("复制表格") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(result.tsv, forType: .string) }
-        let export = ActionButton("导出 CSV…") { [weak self] in AIMessageRow.export(result.csv, name: "Docklark-AI.csv", window: self?.window) }
-        copy.controlSize = .small; export.controlSize = .small
-        copy.isEnabled = allowsExport; export.isEnabled = allowsExport
-        let tools = NSStackView(views: [NSView(), copy, export]); tools.spacing = 6
-        let root = NSStackView(views: [tools, scroll]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 4; root.distribution = .fill
-        for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        pin(root, to: self)
-        scroll.onLayout = { [weak self] in self?.fitColumns() }
-        if result.rows.count > 100 { let note = NSTextField(wrappingLabelWithString: "显示前 100 行，复制和导出包含全部结果。"); note.font = .systemFont(ofSize: 10); root.addArrangedSubview(note); note.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-    }
-    required init?(coder: NSCoder) { fatalError("Use init") }
-    override func layout() {
-        super.layout()
-        fitColumns()
-    }
-    private func fitColumns() {
-        let width = scroll.contentView.bounds.width
-        guard width > 0, abs(width - fittedWidth) > 1 else { return }; fittedWidth = width
-        let gaps = table.intercellSpacing.width * CGFloat(result.headers.count + 1)
-        let columnWidth = max(90, (width - gaps) / CGFloat(max(1, result.headers.count)))
-        for column in table.tableColumns { column.width = columnWidth }
-        table.setFrameSize(NSSize(width: max(width, columnWidth * CGFloat(result.headers.count) + gaps), height: table.frame.height))
-    }
-    func numberOfRows(in tableView: NSTableView) -> Int { min(100, result.rows.count) }
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let i = column.flatMap({ Int($0.identifier.rawValue) }), result.rows[row].indices.contains(i) else { return nil }
-        let value = result.rows[row][i]
-        let label = NSTextField(labelWithString: ""); let rendered = AIMarkdownRenderer.render(value)
-        label.attributedStringValue = rendered.length > 0 ? rendered.attributedSubstring(from: NSRange(location: 0, length: rendered.length - 1)) : rendered
-        label.lineBreakMode = .byTruncatingTail; label.toolTip = value; label.isSelectable = true
-        return label
-    }
-}
-
-@MainActor
-private final class AIResultScrollView: NSScrollView {
-    var onLayout: (() -> Void)?
-    override func layout() { super.layout(); onLayout?() }
-    override func tile() { super.tile(); onLayout?() }
 }
 
 @MainActor

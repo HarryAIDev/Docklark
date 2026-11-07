@@ -1,0 +1,154 @@
+import AppKit
+import SessionCore
+
+/// A full-height table in the answer. Only horizontal scrolling belongs to the
+/// table; vertical wheel events always reach the containing conversation.
+@MainActor
+final class AIResultTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private let result: AIMarkdownTable
+    private let table = AIAnswerTable()
+    private let scroll = AIAnswerScrollView()
+    private var height: NSLayoutConstraint!
+    private var fittedWidth: CGFloat = -1
+    private var fitting = false
+    private var rowHeights: [CGFloat] = []
+    private let rendered: [[NSAttributedString]]
+    override var isFlipped: Bool { true }
+    init(_ result: AIMarkdownTable, allowsExport: Bool = true, allowsExpansion: Bool = true) {
+        self.result = result
+        rendered = result.rows.map { row in row.map { value in
+            let text = AIMarkdownRenderer.render(value)
+            return text.length > 0 ? text.attributedSubstring(from: NSRange(location: 0, length: text.length - 1)) : text
+        } }
+        super.init(frame: .zero)
+        table.dataSource = self; table.delegate = self; table.style = .plain
+        table.columnAutoresizingStyle = .noColumnAutoresizing; table.intercellSpacing = .zero
+        table.gridStyleMask = [.solidHorizontalGridLineMask, .solidVerticalGridLineMask]
+        table.gridColor = .separatorColor; table.backgroundColor = .controlBackgroundColor
+        table.selectionHighlightStyle = .none; table.allowsColumnReordering = false
+        table.identifier = .init("Docklark.AI.ResultTable"); table.setAccessibilityLabel("AI 查询结果表格")
+        for (i, title) in result.headers.enumerated() {
+            let column = NSTableColumn(identifier: .init(String(i))); column.title = title
+            column.width = 130; column.minWidth = 80; column.resizingMask = []
+            table.addTableColumn(column)
+        }
+        table.headerView?.frame.size.height = 30
+        scroll.contentView = AIAnswerClipView()
+        scroll.documentView = table; scroll.hasVerticalScroller = false; scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
+        height = scroll.heightAnchor.constraint(equalToConstant: CGFloat(result.rows.count) * 32 + 32); height.isActive = true
+        let copy = ActionButton("复制表格") { [weak self] in self?.copyMenu() }
+        copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        copy.identifier = .init("Docklark.AI.Table.Copy")
+        copy.toolTip = "复制表格：Markdown、CSV 或电子表格"; copy.setAccessibilityLabel("复制表格")
+        let export = ActionButton("导出…") { [weak self] in self?.exportMenu() }
+        export.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
+        export.identifier = .init("Docklark.AI.Table.Export")
+        export.toolTip = "导出表格：CSV 或 Markdown"; export.setAccessibilityLabel("导出表格")
+        let tools = NSStackView(views: [NSView(), copy, export]); tools.spacing = 5
+        if allowsExpansion {
+            let expand = ActionButton("放大查看") { [result] in AIResultTableWindows.shared.open(result) }
+            expand.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
+            expand.imagePosition = .imageOnly; expand.toolTip = "放大查看完整表格"; expand.setAccessibilityLabel("放大查看表格")
+            expand.identifier = .init("Docklark.AI.Table.Expand"); tools.addArrangedSubview(expand)
+        }
+        for control in tools.arrangedSubviews.compactMap({ $0 as? NSButton }) { control.controlSize = .small; control.isBordered = false; control.isEnabled = allowsExport }
+        let card = NSBox(); card.boxType = .custom; card.titlePosition = .noTitle; card.cornerRadius = 9
+        card.borderColor = .separatorColor; card.borderWidth = 1; card.fillColor = .controlBackgroundColor
+        card.contentViewMargins = .zero; pin(scroll, to: card.contentView!, inset: 1)
+        let root = NSStackView(views: [tools, card]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 5
+        for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
+        pin(root, to: self)
+        scroll.onLayout = { [weak self] in self?.fitColumns() }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init") }
+    override func layout() { super.layout(); fitColumns() }
+    private func fitColumns() {
+        let width = scroll.contentSize.width
+        guard !fitting, width > 0, abs(width - fittedWidth) > 0.5 else { return }
+        fitting = true; defer { fitting = false }; fittedWidth = width
+        let columnWidth = max(80, width / CGFloat(max(1, result.headers.count)))
+        for column in table.tableColumns { column.width = columnWidth }
+        rowHeights = rendered.map { cells in
+            max(32, cells.map { ceil($0.boundingRect(with: NSSize(width: max(1, columnWidth - 16), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 14 }.max() ?? 32)
+        }
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<result.rows.count))
+        let rowsHeight = rowHeights.reduce(0, +)
+        table.setFrameSize(NSSize(width: max(width, columnWidth * CGFloat(result.headers.count)), height: rowsHeight))
+        let horizontal = columnWidth * CGFloat(result.headers.count) > width + 0.5 ? NSScroller.scrollerWidth(for: .small, scrollerStyle: .legacy) : 0
+        height.constant = rowsHeight + 32 + horizontal
+        table.reloadData()
+        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: 0)); scroll.reflectScrolledClipView(scroll.contentView)
+    }
+    private func copyMenu() {
+        let menu = NSMenu()
+        for (name, value) in [("复制 Markdown", result.markdown), ("复制 CSV", result.csv), ("复制到电子表格", result.tsv)] {
+            menu.addItem(ActionMenuItem(name) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string) })
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: max(0, bounds.width - 220), y: 26), in: self)
+    }
+    private func exportMenu() {
+        let menu = NSMenu()
+        menu.addItem(ActionMenuItem("CSV (.csv)…") { [weak self] in AIMessageRow.export(self?.result.csv ?? "", name: "Docklark-AI.csv", window: self?.window) })
+        menu.addItem(ActionMenuItem("Markdown (.md)…") { [weak self] in AIMessageRow.export(self?.result.markdown ?? "", name: "Docklark-AI.md", window: self?.window) })
+        menu.popUp(positioning: nil, at: NSPoint(x: max(0, bounds.width - 160), y: 26), in: self)
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { result.rows.count }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rowHeights.indices.contains(row) ? rowHeights[row] : 32 }
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        guard let i = column.flatMap({ Int($0.identifier.rawValue) }), rendered[row].indices.contains(i) else { return nil }
+        let field = NSTextField(wrappingLabelWithString: ""); field.attributedStringValue = rendered[row][i]
+        field.isSelectable = true; field.maximumNumberOfLines = 0; field.lineBreakMode = .byWordWrapping
+        field.toolTip = result.rows[row][i]
+        let cell = NSTableCellView(); cell.textField = field; pin(field, to: cell, inset: 7); return cell
+    }
+}
+
+@MainActor
+private final class AIAnswerTable: NSTableView {
+    override func scrollWheel(with event: NSEvent) { enclosingScrollView?.scrollWheel(with: event) }
+}
+
+@MainActor
+private final class AIAnswerClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var result = super.constrainBoundsRect(proposedBounds); result.origin.y = 0; return result
+    }
+}
+
+@MainActor
+private final class AIAnswerScrollView: NSScrollView {
+    var onLayout: (() -> Void)?
+    override func layout() { super.layout(); onLayout?() }
+    override func tile() { super.tile(); onLayout?() }
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
+            var parent = superview
+            while let current = parent {
+                if let outer = current as? NSScrollView { outer.scrollWheel(with: event); return }
+                parent = current.superview
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
+@MainActor
+private final class AIResultTableWindows: NSObject, NSWindowDelegate {
+    static let shared = AIResultTableWindows()
+    private var windows: [NSWindow] = []
+    func open(_ result: AIMarkdownTable) {
+        let area = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 900)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(1400, area.width * 0.94), height: min(900, area.height * 0.9)), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "AI 查询结果 · 表格"; window.minSize = NSSize(width: 520, height: 360)
+        window.isReleasedWhenClosed = false; window.delegate = self; window.collectionBehavior = [.fullScreenPrimary]
+        let outer = NSScrollView(); outer.hasVerticalScroller = true; outer.drawsBackground = false
+        let document = ToolDocumentStack(); document.orientation = .vertical; document.alignment = .leading; document.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        let table = AIResultTableView(result, allowsExpansion: false); document.addArrangedSubview(table)
+        table.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -28).isActive = true
+        outer.documentView = document; document.translatesAutoresizingMaskIntoConstraints = false
+        document.widthAnchor.constraint(equalTo: outer.contentView.widthAnchor).isActive = true
+        pin(outer, to: window.contentView!); windows.append(window); window.center(); window.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ notification: Notification) { if let window = notification.object as? NSWindow { windows.removeAll { $0 === window } } }
+}

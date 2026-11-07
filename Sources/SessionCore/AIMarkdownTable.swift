@@ -3,6 +3,13 @@ import Foundation
 public struct AIMarkdownTable: Equatable, Sendable {
     public let headers: [String]
     public let rows: [[String]]
+    public init(headers: [String], rows: [[String]]) { self.headers = headers; self.rows = rows }
+    public var markdown: String {
+        func line(_ cells: [String]) -> String {
+            "| " + cells.map { $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>") }.joined(separator: " | ") + " |"
+        }
+        return ([line(headers), line(headers.map { _ in "---" })] + rows.map(line)).joined(separator: "\n") + "\n"
+    }
     public var csv: String {
         ([headers] + rows).map { $0.map { "\"" + Self.exportCell($0).replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: ",") }.joined(separator: "\r\n") + "\r\n"
     }

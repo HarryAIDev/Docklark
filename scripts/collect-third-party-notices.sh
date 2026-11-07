@@ -13,6 +13,11 @@ fi
 if [[ -f "$repository_root/Sources/SessionCore/Resources/ThemeSources.json" ]]; then
   /usr/bin/install -m 0644 "$repository_root/Sources/SessionCore/Resources/ThemeSources.json" "$output_directory/ThemeSources.json"
 fi
+for notice in ProviderIconLicenses.txt ProviderIconSources.json; do
+  if [[ -f "$repository_root/Sources/SessionCore/Resources/AIProviderIcons/$notice" ]]; then
+    /usr/bin/install -m 0644 "$repository_root/Sources/SessionCore/Resources/AIProviderIcons/$notice" "$output_directory/$notice"
+  fi
+done
 
 shopt -s nullglob
 for dependency in "$repository_root"/Vendor/* "$repository_root"/.build/checkouts/*; do

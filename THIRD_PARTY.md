@@ -41,3 +41,9 @@ CI 中的 Ubuntu lrzsz 包是独立测试对端；只安装在临时测试环境
 ## 终端配色数据
 
 新增 Nord、Dracula、Solarized Dark/Light 和 Tokyo Night Night/Day，仅包含 RGB 配色数据，不引入上游可执行代码或字体。来源为 nordtheme/iterm2、dracula/iterm、altercation/solarized、folke/tokyonight.nvim；上游许可全文保存在 `Sources/SessionCore/Resources/ThemeLicenses.txt`，随 SessionCore 资源包和应用 ThirdPartyNotices 一同分发。Tokyo Night 使用 Apache-2.0，其余方案使用对应上游 MIT 许可。
+
+## AI 供应商与 Agent 品牌图标
+
+使用 LobeHub `@lobehub/icons-static-png` 2.6.0 中的品牌 PNG，按深浅主题分别随应用打包，不在运行时下载。来源与 MIT 许可全文保存在 `Sources/SessionCore/Resources/AIProviderIcons/ProviderIconSources.json`、`ProviderIconLicenses.txt`，并复制到应用 ThirdPartyNotices。品牌标志用于识别所连接服务，不表示服务商背书。
+
+Codex 集成调用用户本机的独立官方 CLI，并依据公开的 app-server 协议实现 Swift 客户端；不复制或随应用分发 Codex、Netcatty 的实现代码。

@@ -18,6 +18,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     let endpointField = NSTextField()
     let modelField = NSComboBox()
     let keyField = NSSecureTextField()
+    private let keyLabel = NSTextField(labelWithString: "API Key")
     let modelSelection = AIModelSelectionView(frame: .zero)
     private let authPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let authHeader = NSTextField()
@@ -35,42 +36,35 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var controls: [NSControl] = []
     private var buttons: [NSButton] = []
+    private let sidebar = ToolDocumentStack()
+    private let sectionPicker = NSSegmentedControl(labels: ["供应商与模型", "Agent"], trackingMode: .selectOne, target: nil, action: nil)
+    private let providerPage = NSView()
+    private var agentPage: CodexSettingsView!
+    private let brand = AIProviderBrandView("openai", size: 44)
+    private let brandTitle = NSTextField(labelWithString: "OpenAI")
+    private let brandDetail = NSTextField(labelWithString: "")
 
     init(store: AIStore, client: AIClient = AIClient()) {
         self.store = store; self.client = client
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 740), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = toolText("AI 供应商与模型", "AI providers and models"); window.isReleasedWhenClosed = false
         window.contentView = ToolPanelSurface(frame: NSRect(x: 0, y: 0, width: 660, height: 560))
-        window.minSize = NSSize(width: 580, height: 440)
+        window.minSize = NSSize(width: 760, height: 560)
         super.init(window: window); window.delegate = self
-        build(); reloadProviders(); load(nil); window.setContentSize(NSSize(width: 760, height: 740)); window.center()
+        build(); reloadProviders(); load(nil); window.setContentSize(NSSize(width: 960, height: 800)); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     private func build() {
-        vendorPicker.addItems(withTitles: ["OpenAI", "Anthropic", "Gemini", "Ollama", "自定义兼容服务"])
+        for preset in AIProviderPreset.all {
+            vendorPicker.addItem(withTitle: preset.title); vendorPicker.lastItem?.image = AIProviderBrandView.icon(preset.id)
+        }
         vendorPicker.target = self; vendorPicker.action = #selector(vendorChanged)
         providerPicker.target = self; providerPicker.action = #selector(providerChanged)
         protocolPicker.addItems(withTitles: AIProtocolKind.allCases.map(\.title)); protocolPicker.target = self; protocolPicker.action = #selector(protocolChanged)
         authPicker.addItems(withTitles: [toolText("协议默认", "Protocol default"), "Bearer", "x-api-key", "x-goog-api-key", toolText("自定义 Header", "Custom header"), toolText("无需认证", "No authentication")])
         tokenField.addItems(withTitles: AIChatTokenField.allCases.map(\.rawValue))
-        modelField.usesDataSource = false; modelField.completes = true
-        modelField.placeholderString = "留空自动选择可用模型；聊天中可随时切换"
-        let add = ActionButton(toolText("新增", "New")) { [weak self] in self?.load(nil) }
-        let duplicate = ActionButton(toolText("复制配置", "Duplicate")) { [weak self] in
-            guard let self, var value = try? readProvider() else { return }
-            value.id = UUID(); value.secretReference = UUID(); value.name += toolText(" 副本", " Copy"); draft = value
-            nameField.stringValue = value.name; providerPicker.selectItem(at: 0); defaultButton.state = .off
-        }
-        let remove = ActionButton(toolText("删除", "Delete")) { [weak self] in self?.remove() }
-        let fetch = ActionButton(toolText("获取模型列表", "Fetch models")) { [weak self] in self?.fetchModels() }
-        let test = ActionButton(toolText("测试连接", "Test connection")) { [weak self] in self?.testConnection() }
-        let save = ActionButton(toolText("连接并保存", "Connect and save")) { [weak self] in self?.save() }
-        save.identifier = .init("Docklark.AI.Settings.Save")
-        buttons = [add, duplicate, remove, fetch, test, save]
-        let top = NSStackView(views: [providerPicker, add, duplicate, remove]); top.spacing = 8
-        providerPicker.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let modelRow = NSStackView(views: [modelField, fetch]); modelRow.spacing = 8
-        modelField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        modelField.usesDataSource = false; modelField.completes = true; modelField.placeholderString = "留空自动选择；聊天中可切换已勾选模型"
+        func label(_ title: String) -> NSTextField { let view = NSTextField(labelWithString: title); view.font = .systemFont(ofSize: 11); view.textColor = .secondaryLabelColor; return view }
         func editor(_ text: NSTextView, height: CGFloat) -> NSScrollView {
             text.isRichText = false; text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             text.isAutomaticQuoteSubstitutionEnabled = false; text.isAutomaticDashSubstitutionEnabled = false
@@ -78,57 +72,98 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             let scroll = NSScrollView(); scroll.documentView = text; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
             scroll.heightAnchor.constraint(equalToConstant: height).isActive = true; return scroll
         }
-        let rows: [(String, NSView)] = [
-            (toolText("配置名称", "Name"), nameField), (toolText("协议", "Protocol"), protocolPicker),
-            (toolText("API 根地址", "API base URL"), baseField), (toolText("模型 ID", "Model ID"), modelRow),
-            ("API Key", keyField), (toolText("认证方式", "Authentication"), authPicker),
-            (toolText("自定义认证头名称", "Custom auth header name"), authHeader),
-            (toolText("完整端点覆盖（可空）", "Full endpoint override (optional)"), endpointField),
-            (toolText("自定义请求头 JSON · 钥匙串", "Extra headers JSON · Keychain"), editor(headers, height: 75)),
-            (toolText("附加系统提示词", "Additional system instructions"), editor(systemPrompt, height: 90)),
-            (toolText("最大输出 Token", "Maximum output tokens"), output),
-            (toolText("Chat 输出字段（官方端点自动选择）", "Chat token field (automatic for official OpenAI)"), tokenField),
-            (toolText("超时（秒）", "Timeout (seconds)"), timeout),
-            (toolText("温度（留空使用模型默认）", "Temperature (blank: model default)"), temperature)
-        ]
-        let form = ToolDocumentStack(); form.orientation = .vertical; form.alignment = .leading; form.spacing = 10
-        form.edgeInsets = NSEdgeInsets(top: 12, left: 4, bottom: 12, right: 4)
-        advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 8
-        advanced.isHidden = true
-        let vendorLabel = NSTextField(labelWithString: "供应商")
-        let welcome = NSTextField(wrappingLabelWithString: "选择供应商并填入 Key，即可连接。模型可自动选择，也可在聊天时自由切换。")
-        welcome.font = .systemFont(ofSize: 12); welcome.textColor = .secondaryLabelColor
-        form.addArrangedSubview(welcome); welcome.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        form.addArrangedSubview(vendorLabel); form.addArrangedSubview(vendorPicker)
-        vendorPicker.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        for (title, control) in rows.sorted(by: { ($0.1 === keyField ? 0 : $0.1 === modelRow ? 1 : 2) < ($1.1 === keyField ? 0 : $1.1 === modelRow ? 1 : 2) }) {
-            let name = NSTextField(labelWithString: title); name.font = .systemFont(ofSize: 11); name.textColor = .secondaryLabelColor
-            let section: NSStackView = control === keyField || control === modelRow ? form : advanced
-            section.addArrangedSubview(name); section.addArrangedSubview(control)
-            control.widthAnchor.constraint(equalTo: section.widthAnchor, constant: section === form ? -8 : 0).isActive = true
-            control.setAccessibilityLabel(title)
+        let add = ActionButton("添加供应商") { [weak self] in self?.addProviderMenu() }; add.identifier = .init("Docklark.AI.Settings.AddProvider")
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        add.imagePosition = .imageLeading
+        let duplicate = ActionButton("复制连接") { [weak self] in
+            guard let self, var value = try? readProvider() else { return }
+            value.id = UUID(); value.secretReference = UUID(); value.name += " 副本"; draft = value
+            nameField.stringValue = value.name; providerPicker.selectItem(at: 0); defaultButton.state = .off; updateBrand()
+        }
+        let remove = ActionButton("删除连接") { [weak self] in self?.remove() }
+        let fetch = ActionButton("获取模型列表") { [weak self] in self?.fetchModels() }
+        let test = ActionButton("测试连接") { [weak self] in self?.testConnection() }
+        let save = ActionButton("连接并保存") { [weak self] in self?.save() }; save.identifier = .init("Docklark.AI.Settings.Save")
+        buttons = [add, duplicate, remove, fetch, test, save]
+        sidebar.orientation = .vertical; sidebar.alignment = .leading; sidebar.spacing = 7
+        let sidebarScroll = NSScrollView(); sidebarScroll.documentView = sidebar; sidebarScroll.hasVerticalScroller = true; sidebarScroll.drawsBackground = false
+        sidebar.translatesAutoresizingMaskIntoConstraints = false; sidebar.widthAnchor.constraint(equalTo: sidebarScroll.contentView.widthAnchor).isActive = true
+        let left = NSStackView(views: [label("已保存的连接"), sidebarScroll, add, NSStackView(views: [duplicate, remove])]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 12; left.distribution = .fill
+        for child in left.arrangedSubviews { child.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true }
+        left.widthAnchor.constraint(equalToConstant: 202).isActive = true
+        brandTitle.font = .systemFont(ofSize: 22, weight: .semibold); brandDetail.font = .systemFont(ofSize: 11); brandDetail.textColor = .secondaryLabelColor
+        let names = NSStackView(views: [brandTitle, brandDetail]); names.orientation = .vertical; names.alignment = .leading; names.spacing = 5
+        let heading = NSStackView(views: [brand, names, NSView()]); heading.spacing = 14
+        let modelRow = NSStackView(views: [modelField, fetch]); modelRow.spacing = 8
+        modelField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let note = NSTextField(wrappingLabelWithString: "选择供应商、填入 Key，获取并勾选需要的模型。聊天切换模型时不必重复配置 Key。")
+        note.font = .systemFont(ofSize: 12); note.textColor = .secondaryLabelColor
+        let keyNote = NSTextField(wrappingLabelWithString: "Key 与自定义认证头只保存在 macOS 钥匙串；请求使用系统网络代理。")
+        keyNote.font = .systemFont(ofSize: 10); keyNote.textColor = .secondaryLabelColor
+        keyField.setAccessibilityLabel("API Key"); modelField.setAccessibilityLabel("模型 ID"); nameField.setAccessibilityLabel("配置名称")
+        keyLabel.font = .systemFont(ofSize: 11); keyLabel.textColor = .secondaryLabelColor
+        let connection = aiSettingsCard("连接", views: [label("供应商"), vendorPicker, label("配置名称"), nameField, keyLabel, keyField, keyNote])
+        let models = aiSettingsCard("模型", views: [label("默认模型"), modelRow, modelSelection, defaultButton])
+        advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 8; advanced.isHidden = true
+        let rows: [(String, NSView)] = [("协议", protocolPicker), ("API 根地址", baseField), ("认证方式", authPicker), ("自定义认证头名称", authHeader), ("完整端点覆盖（可空）", endpointField), ("自定义请求头 JSON · 钥匙串", editor(headers, height: 75)), ("附加系统提示词", editor(systemPrompt, height: 90)), ("最大输出 Token", output), ("Chat 输出字段（官方端点自动选择）", tokenField), ("超时（秒）", timeout), ("温度（留空使用模型默认）", temperature)]
+        for (title, control) in rows {
+            advanced.addArrangedSubview(label(title)); advanced.addArrangedSubview(control); control.widthAnchor.constraint(equalTo: advanced.widthAnchor).isActive = true; control.setAccessibilityLabel(title)
         }
         for control in [streaming, allowHTTP] { advanced.addArrangedSubview(control) }
-        form.addArrangedSubview(modelSelection); modelSelection.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        form.addArrangedSubview(defaultButton)
-        let disclosure = ActionButton("高级设置…") { [weak self] in self?.advanced.isHidden.toggle() }
-        form.addArrangedSubview(disclosure); form.addArrangedSubview(advanced)
-        advanced.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        advanced.addArrangedSubview(endpointLabel)
-        endpointLabel.font = .systemFont(ofSize: 11); endpointLabel.textColor = .secondaryLabelColor
-        endpointLabel.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        let note = NSTextField(wrappingLabelWithString: toolText("请求直接发送到所配置端点；使用 macOS 系统代理。Key 和自定义请求头只保存在钥匙串。测试会发送一条简短消息，不包含终端内容。", "Requests go directly to the configured endpoint using the system proxy. Keys and extra headers stay in Keychain. Testing sends a short message without terminal context."))
-        note.font = .systemFont(ofSize: 11); form.addArrangedSubview(note); note.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
-        let scroll = NSScrollView(); scroll.documentView = form; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
-        form.translatesAutoresizingMaskIntoConstraints = false
-        form.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
-        let bottom = NSStackView(views: [test, save]); bottom.spacing = 10
-        statusLabel.font = .systemFont(ofSize: 12)
-        let root = NSStackView(views: [top, scroll, statusLabel, bottom]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 12
-        for view in [top, scroll, statusLabel, bottom] { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
-        pin(root, to: window!.contentView!, inset: 16)
+        advanced.addArrangedSubview(endpointLabel); endpointLabel.font = .systemFont(ofSize: 10); endpointLabel.textColor = .secondaryLabelColor
+        endpointLabel.widthAnchor.constraint(equalTo: advanced.widthAnchor).isActive = true
+        let disclosure = ActionButton("高级连接选项…") { [weak self] in self?.advanced.isHidden.toggle() }
+        let form = ToolDocumentStack(views: [heading, note, connection, models, disclosure, advanced]); form.orientation = .vertical; form.alignment = .leading; form.spacing = 14
+        form.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 14, right: 4)
+        for child in form.arrangedSubviews { child.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true }
+        let scroll = NSScrollView(); scroll.documentView = form; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        form.translatesAutoresizingMaskIntoConstraints = false; form.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        statusLabel.font = .systemFont(ofSize: 11); statusLabel.maximumNumberOfLines = 3; statusLabel.isSelectable = true
+        let bottom = NSStackView(views: [test, NSView(), save]); bottom.spacing = 10
+        let right = NSStackView(views: [scroll, statusLabel, bottom]); right.orientation = .vertical; right.alignment = .leading; right.spacing = 10; right.distribution = .fill
+        for child in right.arrangedSubviews { child.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true }
+        let split = NSStackView(views: [left, aiSettingsDivider(), right]); split.spacing = 18; split.distribution = .fill
+        left.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true; right.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
+        pin(split, to: providerPage)
+        agentPage = CodexSettingsView(store: store)
+        let agentDocument = ToolDocumentStack(views: [agentPage]); agentDocument.orientation = .vertical; agentDocument.alignment = .leading
+        agentDocument.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 16, right: 6)
+        agentPage.widthAnchor.constraint(equalTo: agentDocument.widthAnchor, constant: -12).isActive = true
+        let agentScroll = NSScrollView(); agentScroll.documentView = agentDocument; agentScroll.hasVerticalScroller = true; agentScroll.drawsBackground = false
+        agentScroll.identifier = .init("Docklark.AI.Settings.AgentPage")
+        agentDocument.translatesAutoresizingMaskIntoConstraints = false; agentDocument.widthAnchor.constraint(equalTo: agentScroll.contentView.widthAnchor).isActive = true
+        let pages = NSView(); pin(providerPage, to: pages); pin(agentScroll, to: pages); agentScroll.isHidden = true
+        self.agentScroll = agentScroll
+        let title = NSTextField(labelWithString: "AI 工作台"); title.font = .systemFont(ofSize: 22, weight: .semibold)
+        let subtitle = NSTextField(labelWithString: "管理模型连接与 Agent，让助手融入当前终端。 "); subtitle.font = .systemFont(ofSize: 12); subtitle.textColor = .secondaryLabelColor
+        sectionPicker.selectedSegment = 0; sectionPicker.target = self; sectionPicker.action = #selector(sectionChanged); sectionPicker.identifier = .init("Docklark.AI.Settings.Sections")
+        let root = NSStackView(views: [title, subtitle, sectionPicker, pages]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 12; root.distribution = .fill
+        pages.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
+        pages.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        pin(root, to: window!.contentView!, inset: 20)
         controls = [vendorPicker, providerPicker, protocolPicker, nameField, baseField, endpointField, modelField, keyField, authPicker, authHeader, output, tokenField, budget, timeout, temperature, streaming, allowHTTP, defaultButton]
         for field in [nameField, baseField, endpointField, authHeader, output, budget, timeout, temperature] { field.delegate = self }
+    }
+    private var agentScroll: NSScrollView!
+    @objc private func sectionChanged() {
+        let agent = sectionPicker.selectedSegment == 1; providerPage.isHidden = agent; agentScroll.isHidden = !agent
+        if agent { agentPage.refresh() }
+    }
+    private func addProviderMenu() {
+        let menu = NSMenu()
+        for (index, preset) in AIProviderPreset.all.enumerated() {
+            let item = ActionMenuItem(preset.title) { [weak self] in
+                guard let self else { return }; load(nil); vendorPicker.selectItem(at: index); vendorChanged()
+            }
+            item.image = AIProviderBrandView.icon(preset.id); item.identifier = .init("Docklark.AI.Settings.New." + preset.id); menu.addItem(item)
+        }
+        if let button = buttons.first { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button) }
+    }
+    private func updateBrand() {
+        let index = vendorPicker.indexOfSelectedItem
+        let preset = AIProviderPreset.all.indices.contains(index) ? AIProviderPreset.all[index] : AIProviderPreset.all.last!
+        brand.brandID = preset.id; brandTitle.stringValue = nameField.stringValue.isEmpty ? preset.title : nameField.stringValue
+        brandDetail.stringValue = preset.id == "custom" ? "自定义服务 · 可在高级选项设置协议与地址" : preset.title + " · " + AIProtocolKind.allCases[protocolPicker.indexOfSelectedItem].title
     }
     private func reloadProviders(selected: UUID? = nil) {
         providerPicker.removeAllItems(); providerPicker.addItem(withTitle: toolText("新配置", "New configuration"))
@@ -137,6 +172,16 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             item.representedObject = provider.id; providerPicker.menu?.addItem(item)
         }
         if let item = providerPicker.itemArray.first(where: { $0.representedObject as? UUID == selected }) { providerPicker.select(item) }
+        sidebar.arrangedSubviews.forEach { sidebar.removeArrangedSubview($0); $0.removeFromSuperview() }
+        for provider in store.configuration.providers {
+            let row = ActionButton(provider.name + (provider.id == store.configuration.defaultProviderID ? " · 默认" : "")) { [weak self] in self?.load(provider.id) }
+            row.image = AIProviderBrandView.icon(AIProviderPreset.inferred(provider).id, size: 24); row.imagePosition = .imageLeading
+            row.font = .systemFont(ofSize: 12, weight: provider.id == selected ? .semibold : .regular)
+            row.setButtonType(.pushOnPushOff); row.state = provider.id == selected ? .on : .off
+            row.identifier = .init("Docklark.AI.Settings.Provider." + provider.id.uuidString)
+            sidebar.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
+        }
+        if store.configuration.providers.isEmpty { let empty = NSTextField(wrappingLabelWithString: "还没有连接。点击下方添加供应商。"); empty.textColor = .secondaryLabelColor; sidebar.addArrangedSubview(empty); empty.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true }
     }
     @objc private func providerChanged() { load(providerPicker.selectedItem?.representedObject as? UUID) }
     private func load(_ id: UUID?) {
@@ -146,9 +191,10 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         modelField.stringValue = draft.model; modelField.removeAllItems(); keyField.stringValue = ""; headers.string = "{}"
         modelSelection.configure(store.cachedModelIDs(for: draft), selected: Set(draft.enabledModels ?? ([draft.model] + (store.modelLibrary.recent[draft.id.uuidString] ?? [])).filter { !$0.isEmpty }), windows: draft.modelContextWindows ?? [:], detected: store.modelLibrary.capacities?[draft.id.uuidString] ?? [:])
         protocolPicker.selectItem(at: AIProtocolKind.allCases.firstIndex(of: draft.kind)!)
-        let vendor = draft.baseURL == draft.kind.defaultBaseURL ? (draft.kind == .anthropic ? 1 : draft.kind == .gemini ? 2 : draft.kind == .ollama ? 3 : 0) : 4
-        vendorPicker.selectItem(at: vendor); advanced.isHidden = vendor != 4
-        keyField.isHidden = draft.kind == .ollama; keyField.placeholderString = "填入 API Key，然后获取模型列表"
+        let preset = AIProviderPreset.inferred(draft)
+        let vendor = AIProviderPreset.all.firstIndex(where: { $0.id == preset.id }) ?? 0
+        vendorPicker.selectItem(at: vendor); advanced.isHidden = preset.id != "custom"; updateBrand()
+        keyField.isHidden = draft.kind == .ollama; keyLabel.isHidden = keyField.isHidden; keyField.placeholderString = "填入 API Key，然后获取模型列表"
         authPicker.selectItem(at: AIAuthentication.allCases.firstIndex(of: draft.authentication)!)
         authHeader.stringValue = draft.authenticationHeader; systemPrompt.string = draft.systemPrompt
         output.stringValue = String(draft.maxOutputTokens); budget.stringValue = String(draft.inputBudget)
@@ -173,15 +219,17 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     }
     @objc private func vendorChanged() {
         let index = vendorPicker.indexOfSelectedItem
-        if index == 4 { advanced.isHidden = false; return }
-        let kind: AIProtocolKind = [.openAIResponses, .anthropic, .gemini, .ollama][index]
+        guard AIProviderPreset.all.indices.contains(index) else { return }
+        let preset = AIProviderPreset.all[index]
+        if preset.id == "custom" { advanced.isHidden = false; updateBrand(); return }
+        let kind = preset.kind
         protocolPicker.selectItem(at: AIProtocolKind.allCases.firstIndex(of: kind)!)
-        baseField.stringValue = kind.defaultBaseURL; endpointField.stringValue = ""
+        baseField.stringValue = preset.baseURL; endpointField.stringValue = ""
         nameField.stringValue = vendorPicker.titleOfSelectedItem ?? "AI"
         modelField.stringValue = ""; keyField.stringValue = ""; headers.string = "{}"
         modelSelection.configure([], selected: [], windows: [:], detected: [:])
-        authPicker.selectItem(at: 0); temperature.stringValue = ""; keyField.isHidden = kind == .ollama
-        updateEndpoint()
+        authPicker.selectItem(at: 0); temperature.stringValue = ""; keyField.isHidden = kind == .ollama; keyLabel.isHidden = keyField.isHidden
+        advanced.isHidden = true; updateBrand(); updateEndpoint()
     }
     @objc private func protocolChanged() {
         let kind = AIProtocolKind.allCases[protocolPicker.indexOfSelectedItem]
@@ -189,7 +237,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         if AIProtocolKind.allCases.contains(where: { $0.title == nameField.stringValue }) || nameField.stringValue == "OpenAI" { nameField.stringValue = kind.title }
         updateEndpoint()
     }
-    func controlTextDidChange(_ obj: Notification) { updateEndpoint() }
+    func controlTextDidChange(_ obj: Notification) { updateBrand(); updateEndpoint() }
     private func updateEndpoint() {
         if let provider = try? readProvider(validate: false), let url = try? AIWireProtocol.endpoint(provider) {
             endpointLabel.stringValue = toolText("最终请求地址：", "Request URL: ") + url.absoluteString
@@ -201,6 +249,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private func readProvider(validate: Bool = true, requireModel: Bool = true) throws -> AIProviderConfiguration {
         var value = draft
         value.name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if AIProviderPreset.all.indices.contains(vendorPicker.indexOfSelectedItem) { value.brandID = AIProviderPreset.all[vendorPicker.indexOfSelectedItem].id }
         value.kind = AIProtocolKind.allCases[protocolPicker.indexOfSelectedItem]
         value.baseURL = baseField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         value.endpointOverride = endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,6 +362,6 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             return toolText("已收到完整模型响应，连接正常。", "Received a complete model response; connection succeeded.")
         }
     }
-    func windowWillClose(_ notification: Notification) { ticket = UUID(); operation?.cancel(); operation = nil; keyField.stringValue = ""; headers.string = "{}" }
-    func present() { load(store.configuration.defaultProviderID); showWindow(nil); window?.makeKeyAndOrderFront(nil) }
+    func windowWillClose(_ notification: Notification) { ticket = UUID(); operation?.cancel(); operation = nil; keyField.stringValue = ""; headers.string = "{}"; agentPage.cancelPending() }
+    func present(showAgents: Bool = false) { load(store.configuration.defaultProviderID); sectionPicker.selectedSegment = showAgents ? 1 : 0; sectionChanged(); showWindow(nil); window?.makeKeyAndOrderFront(nil) }
 }

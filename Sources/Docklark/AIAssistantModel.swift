@@ -53,9 +53,24 @@ final class AIAssistantModel {
     }
     var onChanged: (() -> Void)?
     var active: AIConversation? { activeID.flatMap { conversations[$0] } }
+    var usingCodex: Bool { active?.agentRuntime == "codex" }
     var isGenerating: Bool { activeID.map { runTickets[$0] != nil } ?? false }
     var notice: String { activeID.flatMap { notices[$0] } ?? store.error ?? "" }
     var provider: AIProviderConfiguration? {
+        if usingCodex {
+            let settings = CodexConfiguration.shared.value
+            var chosen: AIProviderConfiguration
+            if settings.authMode == "chatgpt" {
+                chosen = AIProviderConfiguration(name: "ChatGPT")
+                chosen.id = UUID(uuidString: "F81A3470-2D56-40C5-81F3-C88CA311CDF1")!
+            } else {
+                let id = active?.codexProviderID ?? settings.providerID ?? active?.providerID ?? store.configuration.defaultProviderID
+                guard let saved = store.configuration.providers.first(where: { $0.id == id && $0.kind == .openAIResponses }) ?? store.configuration.providers.first(where: { $0.kind == .openAIResponses }) else { return nil }
+                chosen = saved
+            }
+            chosen.model = active?.codexModel ?? settings.model
+            return chosen
+        }
         let id = active?.providerID ?? store.configuration.defaultProviderID
         guard var selected = store.configuration.providers.first(where: { $0.id == id }) else { return nil }
         if let name = active?.selectedModel, selected.enabledModels?.contains(name) != false { selected.model = name }
@@ -80,6 +95,7 @@ final class AIAssistantModel {
         guard let environment else { return }
         var conversation = AIConversation(profileID: environment.profileID, endpoint: environment.endpoint, title: environment.title)
         conversation.providerID = store.configuration.defaultProviderID
+        if CodexConfiguration.shared.value.defaultAgent { conversation.agentRuntime = "codex" }
         if let id = conversation.providerID { conversation.selectedModel = store.modelLibrary.recent[id.uuidString]?.first }
         conversations[conversation.id] = conversation; activeID = conversation.id; bindings[binding] = conversation.id
         onChanged?()
@@ -89,6 +105,11 @@ final class AIAssistantModel {
         conversations[current]?.providerID = id; conversations[current]?.selectedModel = nil; persist(current); onChanged?()
     }
     func selectModel(providerID: UUID, model: String) {
+        if usingCodex {
+            guard !isGenerating, let current = activeID, !model.isEmpty, model.utf8.count <= 256 else { return }
+            conversations[current]?.codexProviderID = providerID; conversations[current]?.codexModel = model
+            persist(current); onChanged?(); return
+        }
         guard !isGenerating, let current = activeID, var configuration = store.configuration.providers.first(where: { $0.id == providerID }) else { return }
         guard configuration.enabledModels?.contains(model) != false else { return }
         configuration.model = model
@@ -96,6 +117,10 @@ final class AIAssistantModel {
         conversations[current]?.providerID = providerID; conversations[current]?.selectedModel = model
         do { try store.rememberModel(model, providerID: providerID) } catch { notices[current] = error.localizedDescription }
         persist(current); onChanged?()
+    }
+    func selectRuntime(_ codex: Bool) {
+        guard !isGenerating, let id = activeID else { return }
+        conversations[id]?.agentRuntime = codex ? "codex" : nil; notices[id] = ""; persist(id); onChanged?()
     }
     func setNotice(_ text: String) { if let id = activeID { notices[id] = text }; onChanged?() }
     func restore(_ conversation: AIConversation) -> Bool {
@@ -163,6 +188,7 @@ final class AIAssistantModel {
         conversations[id]?.messages.append(user)
         if conversations[id]?.messages.count == 1 { conversations[id]?.title = String(user.text.prefix(60)) }
         let taskMode = agentMode
+        let codex = usingCodex, codexSettings = CodexConfiguration.shared.value
         let agent = taskMode != .suggest && toolExecutor != nil && environment.target != nil && environment.endpoint != "local:macOS" && AIModelDescriptor(id: provider.model).toolSupport != false
         let taskBinding = binding, fixedDirectory = directories[binding]
         let token = UUID(); runTickets[id] = token
@@ -175,7 +201,7 @@ final class AIAssistantModel {
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             do {
-                let credentials = try await store.credentials(for: provider)
+                let credentials = codex && codexSettings.authMode == "chatgpt" ? AICredentials() : try await store.credentials(for: provider)
                 guard runTickets[id] == token, !Task.isCancelled else { return }
                 let secrets = [credentials.apiKey] + Array(credentials.headers.values)
                 var directory = fixedDirectory
@@ -208,6 +234,9 @@ final class AIAssistantModel {
                     conversations[id]?.messages[index].context = AIContextPolicy.redact(context, secrets: secrets)
                 }
                 var system = Self.systemInstructions(provider, agent: agent, directory: directory)
+                if codex {
+                    try await runCodex(id: id, ticket: token, settings: codexSettings, provider: provider, credentials: credentials, system: system, target: environment.target, directory: directory ?? "", agent: agent, confirm: taskMode == .confirm)
+                } else {
                 let questionLower = question.lowercased()
                 let expectsVerification = ["核验", "验证", "校验", "核对", "verify"].contains(where: questionLower.contains)
                     && !["不要核验", "无需核验", "不用核验", "不要验证", "无需验证", "do not verify", "don't verify"].contains(where: questionLower.contains)
@@ -310,15 +339,57 @@ final class AIAssistantModel {
                     let bytes = exchanges.reduce(0) { $0 + $1.turn.payload.count + $1.results.reduce(0) { $0 + $1.output.utf8.count } }
                     guard bytes < 8 * 1024 * 1024 else { throw AIError.responseTooLarge }
                 }
+                }
             } catch {
                 guard runTickets[id] == token else { return }
                 if let index = conversations[id]?.messages.lastIndex(where: { $0.status == .streaming }) { conversations[id]?.messages[index].status = .failed; conversations[id]?.messages[index].toolRecord?.state = "未完成 · 结果需核验" }
-                notices[id] = (error as? AIError)?.localizedDescription ?? AIError.invalidResponse.localizedDescription
+                if error is CancellationError {
+                    notices[id] = conversations[id]?.messages.last?.toolRecord?.approvalDenied == true ? "已拒绝该命令，未执行。本轮已结束。" : "已停止；已完成结果保留，未完成操作请核对终端。"
+                } else { notices[id] = (error as? CodexRuntimeError)?.localizedDescription ?? (error as? AIError)?.localizedDescription ?? AIError.invalidResponse.localizedDescription }
             }
             guard runTickets[id] == token else { return }
             deadlines.removeValue(forKey: id)?.cancel(); runTickets.removeValue(forKey: id); tasks.removeValue(forKey: id); conversations[id]?.updatedAt = Date(); persist(id); onChanged?()
         }
         return true
+    }
+    private func runCodex(id: UUID, ticket: UUID, settings: CodexPreferences, provider: AIProviderConfiguration, credentials: AICredentials, system: String, target: AITerminalTarget?, directory: String, agent: Bool, confirm: Bool) async throws {
+        let history = try AIContextPolicy.requestMessages(conversations[id]!.messages, system: system, budget: AIContextCapacity.inputBytes(provider)).messages
+        let text = history.map { "\($0.role.rawValue):\n\($0.requestText)" }.joined(separator: "\n\n")
+        let secrets = [credentials.apiKey] + Array(credentials.headers.values)
+        var messageIDs: [String: UUID] = [:]
+        notices[id] = "正在连接 Codex…"; onChanged?()
+        let runner = CodexAgentRun()
+        try await runner.run(settings: settings, provider: provider, credentials: credentials, instructions: system, input: text, tools: agent ? AIToolPolicy.definitions : [], onMessage: { [weak self] item, text, replace, completed in
+            guard let self, runTickets[id] == ticket else { return }
+            if messageIDs[item] == nil {
+                var message = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
+                message.providerName = "Codex · " + provider.name; message.model = provider.model
+                messageIDs[item] = message.id; conversations[id]?.messages.append(message)
+            }
+            if let index = conversations[id]?.messages.firstIndex(where: { $0.id == messageIDs[item] }) {
+                let clean = AIContextPolicy.redact(text, secrets: secrets)
+                if replace { conversations[id]?.messages[index].text = clean } else { conversations[id]?.messages[index].text += clean }
+                conversations[id]?.messages[index].status = completed ? .complete : .streaming
+            }
+            notices[id] = ""; onChanged?()
+        }, execute: { [weak self] call in
+            guard let self, runTickets[id] == ticket, agent, let target, let execute = toolExecutor else { throw CancellationError() }
+            var message = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
+            message.providerName = "Codex"; message.model = provider.model
+            message.toolRecord = .init(name: call.name, command: "", directory: directory, state: call.name == "propose_command" || confirm ? "等待确认" : "执行中")
+            let messageID = message.id; conversations[id]?.messages.append(message); onChanged?()
+            let record: AIToolRecord
+            do { record = try await execute(call, target, directory, confirm) }
+            catch is CancellationError { throw CancellationError() }
+            catch { record = .init(name: call.name, command: "", directory: directory, state: "失败或拒绝", output: error.localizedDescription) }
+            try Task.checkCancellation(); guard runTickets[id] == ticket else { throw CancellationError() }
+            var safe = record; safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets); safe.command = AIContextPolicy.redact(record.command, secrets: secrets)
+            if let index = conversations[id]?.messages.firstIndex(where: { $0.id == messageID }) {
+                conversations[id]?.messages[index].toolRecord = safe; conversations[id]?.messages[index].status = .complete
+                conversations[id]?.messages[index].text = "工具 \(call.name)：\(safe.state)\n" + safe.output
+            }
+            persist(id); onChanged?(); return safe
+        })
     }
     func executeCommand(_ command: String, target: AITerminalTarget, directory: String) {
         guard !isGenerating, let id = activeID, let execute = toolExecutor else { return }
