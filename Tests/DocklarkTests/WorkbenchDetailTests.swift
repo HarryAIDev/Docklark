@@ -83,6 +83,9 @@ final class WorkbenchDetailTests: XCTestCase {
             window.appearance = NSAppearance(named: theme); inspector.view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
             XCTAssertFalse(inspector.view.hasAmbiguousLayout)
             XCTAssertTrue(descendants(inspector.view).contains { $0 is MemoryOverviewView })
+            if let processTable = descendants(inspector.view).compactMap({ $0 as? NSTableView }).first(where: { $0.identifier?.rawValue == "Docklark.Resources.TopProcesses" }) {
+                XCTAssertLessThanOrEqual(processTable.rect(ofColumn: 4).maxX, processTable.enclosingScrollView!.contentSize.width + 1, "窄看板应直接显示内存列")
+            }
             try capture(window, name: "dashboard-\(theme == .aqua ? "light" : "dark").png")
         }
         for section in [ResourceDetailSection.network, .storage, .processes, .cpu, .memory] {

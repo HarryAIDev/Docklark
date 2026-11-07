@@ -214,7 +214,7 @@ final class AIAssistantController: NSViewController {
         stopButton.isEnabled = model.isGenerating; stopButton.isHidden = !model.isGenerating; sendButton.isHidden = model.isGenerating; retryButton.isHidden = model.notice.isEmpty; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
         let content = model.activeID.flatMap { attachments[$0] } ?? ""
         contextLabel.stringValue = (model.isDirectoryFixed ? "固定目录 · " + (model.confirmedDirectory ?? "") : "跟随当前终端目录" + (model.confirmedDirectory.map { " · 上次 " + $0 } ?? "")) + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
-        capacityLabel.stringValue = model.provider.map { "模型上下文 " + AIContextCapacity.label(AIContextCapacity.window($0)) + " Token · 自动整理" } ?? ""
+        capacityLabel.stringValue = model.provider.map { (AIContextCapacity.isEstimated($0) ? "上下文暂按 " : "模型上下文 ") + AIContextCapacity.label(AIContextCapacity.window($0)) + (AIContextCapacity.isEstimated($0) ? " Token · 可在设置调整" : " Token · 自动整理") } ?? ""
         statusLabel.stringValue = model.notice
         let wasAtBottom = scroll.documentVisibleRect.maxY >= messages.bounds.height - 40
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }

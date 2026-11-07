@@ -8,7 +8,7 @@ final class ProcessOverviewView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private var entries: [RemoteProcessEntry] = []
     override init(frame: NSRect) {
         super.init(frame: frame); table.delegate = self; table.dataSource = self; table.rowHeight = 21; table.style = .fullWidth
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing; table.intercellSpacing = NSSize(width: 3, height: 2)
         for (key, title, width) in [("pid", "PID", 43.0), ("name", "进程", 80.0), ("user", "用户", 50.0), ("cpu", "CPU%", 45.0), ("memory", "内存", 60.0)] {
             let col = NSTableColumn(identifier: .init(key)); col.title = title; col.width = width; col.minWidth = 25; table.addTableColumn(col)
         }
@@ -17,6 +17,16 @@ final class ProcessOverviewView: NSView, NSTableViewDataSource, NSTableViewDeleg
         scroll.heightAnchor.constraint(equalToConstant: 233).isActive = true; pin(scroll, to: self)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func layout() {
+        super.layout()
+        let width = max(140, scroll.contentSize.width)
+        let shares = [0.17, 0.28, 0.17, 0.16, 0.22]
+        for (column, share) in zip(table.tableColumns, shares) {
+            let value = max(25, width * share - 5)
+            if abs(column.width - value) > 0.5 { column.width = value }
+        }
+        table.setFrameSize(NSSize(width: width, height: table.frame.height))
+    }
     func update(_ values: [RemoteProcessEntry]) { entries = Array(values.prefix(10)); table.reloadData() }
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {

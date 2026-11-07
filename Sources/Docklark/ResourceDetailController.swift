@@ -200,7 +200,7 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
     }
     private func fetchVNStat() {
         guard current, !fetchingVNStat, let target = session?.resourceMonitorTarget else { return }; fetchingVNStat = true
-        vnstat = "正在读取远端已有 vnStat…"
+        vnstat = "正在读取远端已有 vnStat…"; vnInterfaces = []; refresh()
         cancel = RemoteToolExecutor.run(target: target, command: "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; if command -v vnstat >/dev/null 2>&1; then vnstat --json; else printf 'VNSTAT_NOT_INSTALLED'; fi", maximumBytes: 1024 * 1024) { [weak self] result in
             guard let self, current else { return }; fetchingVNStat = false; cancel = nil
             switch result {
@@ -215,7 +215,7 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
     }
     private func fetchIP() {
         guard current, task == nil, let target = session?.resourceMonitorTarget else { return }
-        publicIP = "正在查询…"; refresh()
+        publicIP = "正在查询…"; ipDetails = "正在读取公网出口及位置…"; coordinate = nil; refresh()
         task = Task { [weak self] in
             guard let self else { return }
             do {

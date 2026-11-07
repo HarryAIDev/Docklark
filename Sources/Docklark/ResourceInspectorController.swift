@@ -129,13 +129,13 @@ final class ResourceInspectorController: NSViewController {
         }
         analyze.identifier = .init("Docklark.Resources.Analyze")
         analyze.controlSize = .small; analyze.isBordered = false
-        processToggle.state = .on; processSection.isHidden = false
+        processToggle.title = "实时更新"; processToggle.state = .on; processSection.isHidden = false
         for field in [cpuDetails, memoryDetails, ioDetails] { field.isSelectable = true; field.font = .systemFont(ofSize: 12) }
         let cards: [NSView] = [
             ResourceMetricCard("主机", symbol: "server.rack", views: [host, systemLabel, state, analyze], accent: .systemPurple),
             ResourceMetricCard("CPU 利用率", symbol: "cpu", views: [cpuValue, cpuDetails, coreUsage], accent: .systemCyan, open: { [weak self] in self?.openDetails(.cpu) }),
             ResourceMetricCard("CPU 负载", symbol: "waveform.path.ecg", views: [loadTrend], accent: .systemYellow, open: { [weak self] in self?.openDetails(.cpu) }),
-            ResourceMetricCard("进程", symbol: "slider.horizontal.3", views: [processSection], accent: .systemPink, open: { [weak self] in self?.openDetails(.processes) }),
+            ResourceMetricCard("进程", symbol: "slider.horizontal.3", views: [processToggle, processSection], accent: .systemPink, open: { [weak self] in self?.openDetails(.processes) }),
             ResourceMetricCard("内存利用", symbol: "memorychip", views: [memoryOverview], accent: .systemPink, open: { [weak self] in self?.openDetails(.memory) }),
             ResourceMetricCard("网络使用情况", symbol: "network", views: [interface, networkOverview], accent: .systemOrange, open: { [weak self] in self?.openDetails(.network) }),
             ResourceMetricCard("IP 位置", symbol: "globe", views: [NSTextField(wrappingLabelWithString: "点击查看公网出口、城市与网络信息")], accent: .systemTeal, open: { [weak self] in self?.openDetails(.ip) }),

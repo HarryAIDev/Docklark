@@ -15,6 +15,9 @@ public enum AIContextCapacity {
     public static func window(_ provider: AIProviderConfiguration) -> Int {
         provider.modelContextWindows?[provider.model] ?? knownWindow(provider.model) ?? (provider.kind == .ollama ? 8192 : 128_000)
     }
+    public static func isEstimated(_ provider: AIProviderConfiguration) -> Bool {
+        provider.modelContextWindows?[provider.model] == nil && knownWindow(provider.model) == nil
+    }
     public static func label(_ tokens: Int) -> String {
         tokens >= 1_000_000 ? String(format: "%.2fM", Double(tokens) / 1_000_000) : String(format: "%.0fK", Double(tokens) / 1000)
     }

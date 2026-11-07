@@ -26,6 +26,12 @@ final class ResourceMetricCard: NSBox {
         if let container = contentView { pin(stack, to: container, inset: 12) }
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            fillColor = NSColor.controlBackgroundColor.blended(withFraction: 0.07, of: .labelColor) ?? .windowBackgroundColor
+        }
+    }
 }
 
 @MainActor

@@ -9,6 +9,7 @@ final class AIWorkbenchTests: XCTestCase {
         XCTAssertGreaterThan(AIContextCapacity.inputBytes(provider), 1_000_000)
         provider.model = "gpt-4.1-mini"; XCTAssertEqual(AIContextCapacity.window(provider), 1_047_576)
         provider.modelContextWindows = [provider.model: 32768]; XCTAssertEqual(AIContextCapacity.window(provider), 32768)
+        provider.model = "custom-model"; XCTAssertTrue(AIContextCapacity.isEstimated(provider))
         let data = Data(#"{"data":[{"id":"custom-model","context_length":262144}]}"#.utf8)
         XCTAssertEqual(try AIWireProtocol.modelCatalog(from: data, kind: .openAIResponses).first?.contextWindow, 262144)
     }
@@ -51,6 +52,8 @@ final class AIWorkbenchTests: XCTestCase {
         let new = try XCTUnwrap(VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "2.13").utf8)).first)
         XCTAssertEqual(old.received, 10240); XCTAssertEqual(new.received, 10)
         XCTAssertEqual(old.periods["day"]?.first?.sent, 3072); XCTAssertEqual(new.periods["day"]?.first?.label, "2026-11-07")
+        let legacy = source.replacingOccurrences(of: "VERSION", with: "1.17").replacingOccurrences(of: "\"name\":", with: "\"id\":").replacingOccurrences(of: "\"day\":[", with: "\"days\":[")
+        XCTAssertEqual(try VNStatInterface.parse(Data(legacy.utf8)).first?.periods["day"]?.first?.sent, 3072)
         XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "3.0").utf8)))
         XCTAssertThrowsError(try VNStatInterface.parse(Data(source.replacingOccurrences(of: "VERSION", with: "2.13").replacingOccurrences(of: "\"rx\":2,", with: "\"rx\":-2,").utf8)))
     }

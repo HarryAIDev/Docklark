@@ -162,16 +162,18 @@ final class OperationsWorkbenchTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentViewController = inspector; window.makeKeyAndOrderFront(nil)
         defer { inspector.viewWillDisappear(); window.close() }
-        inspector.updateProcesses(); XCTAssertTrue(calls.isEmpty)
+        inspector.updateProcesses(); XCTAssertEqual(calls.count, 1, "可见进程卡片默认采集")
         let toggle = try XCTUnwrap(descendants(inspector.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.Resources.Processes" })
-        toggle.performClick(nil); inspector.updateProcesses(); XCTAssertEqual(calls.count, 1)
         calls[0](.success(Data("123\tstart\tuser\t7.5\t2048\t/usr/bin/test\n456\tstart\tuser\t1\t9999\t/usr/bin/large\n".utf8)))
-        let fields = descendants(inspector.view).compactMap { $0 as? NSTextField }
-        XCTAssertTrue(fields.contains { $0.stringValue.hasPrefix("123  ") })
+        let table = try XCTUnwrap(descendants(inspector.view).compactMap { $0 as? NSTableView }.first { $0.identifier?.rawValue == "Docklark.Resources.TopProcesses" })
+        let delegate = try XCTUnwrap(table.delegate)
+        func firstPID() -> String? { (delegate.tableView?(table, viewFor: table.tableColumns[0], row: 0) as? NSTextField)?.stringValue }
+        XCTAssertEqual(firstPID(), "123")
         let sort = try XCTUnwrap(descendants(inspector.view).compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 2 })
         sort.selectedSegment = 1; inspector.updateProcesses()
-        XCTAssertTrue(fields.contains { $0.stringValue.hasPrefix("456  ") })
+        XCTAssertEqual(firstPID(), "456")
         toggle.performClick(nil); service.tick(now: Date().addingTimeInterval(6)); XCTAssertEqual(calls.count, 1)
+        toggle.performClick(nil); inspector.updateProcesses(); XCTAssertEqual(firstPID(), "456")
     }
     func testLargeFontShortWindowTabChangesAndLayoutDoNotSendOrRetargetInput() async throws {
         let f = try await fixture(), workspace = workspace(f)
