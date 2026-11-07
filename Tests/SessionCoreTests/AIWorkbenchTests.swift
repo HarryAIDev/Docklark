@@ -37,6 +37,29 @@ final class AIWorkbenchTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(bounded.result).truncated)
         XCTAssertLessThan(bounded.result!.output.utf8.count, 512)
     }
+    func testLongScriptUsesBoundedTerminalLinesAndPreservesExactUTF8AndEscapes() throws {
+        let value = String(repeating: "中文'\\$`引号", count: 1000)
+        let script = "printf '%s' " + ShellArgument.quote(value) + "\nexit 7"
+        var capture = AITerminalCapture(nonce: "long_script")
+        let line = capture.commandLine(script)
+        XCTAssertGreaterThan(line.utf8.count, 4096)
+        for payload in [line, capture.commandLine(RemoteMetricsCommand.script)] {
+            XCTAssertLessThan(payload.utf8.count, 65536)
+            XCTAssertTrue(payload.components(separatedBy: "\n").allSatisfy { $0.utf8.count < 1024 }, "不能超过目标 PTY 的规范输入行上限")
+        }
+        if let path = ProcessInfo.processInfo.environment["DOCKLARK_UI_EVIDENCE"] {
+            let directory = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let query = try AIToolPolicy.command(for: .init(id: "evidence", name: "get_resources", arguments: "{}"), root: "/root")
+            try Data(capture.commandLine(query).utf8).write(to: directory.appendingPathComponent("readonly-resource-payload.sh"))
+        }
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh"); process.arguments = ["-c", line]
+        process.standardInput = FileHandle.nullDevice; process.standardOutput = output; process.standardError = output
+        try process.run(); let bytes = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        _ = capture.consume(bytes)
+        XCTAssertEqual(capture.result?.output, value); XCTAssertEqual(capture.result?.exitCode, 7)
+    }
     func testMalformedReceiptDoesNotHideLaterCompletion() throws {
         var capture = AITerminalCapture(nonce: "malformed", maximumBytes: 128)
         capture.consume(Data("\u{1b}]1337;DocklarkAI=malformed:BEGIN\u{7}\u{1b}]1337;DocklarkAI=malformed:END:".utf8))

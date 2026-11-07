@@ -66,4 +66,20 @@ final class AIQueryExperienceTests: XCTestCase {
         }
         XCTAssertTrue(try AIToolPolicy.command(for: .init(id: "c", name: "get_services", arguments: "{}"), root: "").contains("initctl list"))
     }
+    func testProcessQueryReturnsPIDUserCPUResidentMemoryAndName() throws {
+        let command = try AIToolPolicy.command(for: .init(id: "c", name: "get_processes", arguments: "{}"), root: "")
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh"); process.arguments = ["-c", command]
+        process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        try process.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let rows = String(decoding: data, as: UTF8.self).split(separator: "\n")
+        XCTAssertFalse(rows.isEmpty); XCTAssertLessThanOrEqual(rows.count, 50)
+        for row in rows {
+            let fields = row.split(whereSeparator: { $0.isWhitespace })
+            XCTAssertGreaterThanOrEqual(fields.count, 5)
+            guard fields.count >= 5 else { continue }
+            XCTAssertNotNil(Int(fields[0])); XCTAssertNotNil(Double(fields[2])); XCTAssertNotNil(Int(fields[3]))
+        }
+    }
 }

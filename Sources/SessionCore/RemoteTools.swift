@@ -71,9 +71,9 @@ public enum RemoteToolCommand {
     public static let processes = #"""
         LC_ALL=C; export LC_ALL; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
         if [ "$(uname -s)" = Linux ]; then
-          ps -eo pid=,user=,pcpu=,rss=,args= --sort=-pcpu | awk 'NR<=1000 {p=$1;f="/proc/"p"/stat";if((getline s < f)>0){sub(/^.*\) /,"",s);split(s,a," ");printf "%s\t%s\t%s\t%s\t%s\t",p,a[20],$2,$3,$4;for(i=5;i<=NF;i++)printf "%s%s",(i==5?"":" "),$i;printf "\n"}close(f)}'
+          ps -e -o pid= -o user= -o pcpu= -o rss= -o args= --sort=-pcpu | awk 'NR<=1000 {p=$1;f="/proc/"p"/stat";if((getline s < f)>0){sub(/^.*\) /,"",s);split(s,a," ");printf "%s\t%s\t%s\t%s\t%s\t",p,a[20],$2,$3,$4;for(i=5;i<=NF;i++)printf "%s%s",(i==5?"":" "),$i;printf "\n"}close(f)}'
         else
-          ps -r -axo pid=,user=,pcpu=,rss=,lstart=,command= | awk 'NR<=1000 {printf "%s\t%s %s %s %s %s\t%s\t%s\t%s\t",$1,$5,$6,$7,$8,$9,$2,$3,$4;for(i=10;i<=NF;i++)printf "%s%s",(i==10?"":" "),$i;printf "\n"}'
+          ps -r -ax -o pid= -o user= -o pcpu= -o rss= -o lstart= -o command= | awk 'NR<=1000 {printf "%s\t%s %s %s %s %s\t%s\t%s\t%s\t",$1,$5,$6,$7,$8,$9,$2,$3,$4;for(i=10;i<=NF;i++)printf "%s%s",(i==10?"":" "),$i;printf "\n"}'
         fi
         """#
     public static func terminate(_ entry: RemoteProcessEntry) throws -> String {

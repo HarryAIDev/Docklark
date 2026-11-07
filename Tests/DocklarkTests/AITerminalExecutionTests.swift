@@ -57,4 +57,15 @@ final class AITerminalExecutionTests: XCTestCase {
         XCTAssertTrue(f.output.contains("ps -p $$")); XCTAssertFalse(f.output.contains("DocklarkAI="))
         f.type("exit\r")
     }
+    func testLongScriptExecutesWhenRemoteShellUsesCanonicalInput() async throws {
+        let f = try await connected()
+        f.type("/bin/sh --noediting -i\r")
+        f.type("printf 'CANON_'\"READY\\n\"\r")
+        try await f.wait { f.output.contains("CANON_READY") }
+        let script = String(repeating: ":\n", count: 6500) + "printf 'LONG_SCRIPT_COMPLETED\\n'"
+        let result = try await f.session.executeAICommand(script, generation: f.session.inputGeneration, timeout: 8)
+        XCTAssertEqual(result.exitCode, 0); XCTAssertTrue(result.output.contains("LONG_SCRIPT_COMPLETED"))
+        XCTAssertTrue(f.output.contains("LONG_SCRIPT_COMPLETED")); XCTAssertFalse(f.output.contains("DocklarkAI="))
+        f.type("exit\r")
+    }
 }

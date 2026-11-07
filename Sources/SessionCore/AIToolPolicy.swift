@@ -61,7 +61,7 @@ public enum AIToolPolicy {
             elif command -v ifconfig >/dev/null 2>&1; then ifconfig
             else printf 'Network listing unavailable\n'; exit 69; fi
             """#
-        case "get_processes": return prefix + "data=$(ps -eo pid=,user=,pcpu=,rss=,comm=) || exit 69; printf '%s\\n' \"$data\" | sort -k3,3nr | head -n 50"
+        case "get_processes": return prefix + "data=$(ps -e -o pid= -o user= -o pcpu= -o rss= -o comm=) || exit 69; printf '%s\\n' \"$data\" | sort -k3,3nr | head -n 50"
         case "get_containers": return prefix + #"""
             command -v docker >/dev/null 2>&1 || { printf 'Docker not installed\n'; exit 69; }
             ids=$(docker ps -aq --no-trunc) || exit 77

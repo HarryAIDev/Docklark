@@ -25,8 +25,22 @@ public struct AITerminalCapture: Sendable {
         self.nonce = nonce; self.maximumBytes = max(1, maximumBytes)
     }
     public func commandLine(_ command: String) -> String {
-        let safe = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n")
-        let execute = command.contains("\n") ? "/bin/sh -c \"$(printf '%b' " + ShellArgument.quote(safe) + ")\"" : "( " + command + " )"
+        let execute: String
+        if command.contains("\n") || command.utf8.count > 512 {
+            // A PTY may still be in canonical mode between commands. A single
+            // long encoded line can be truncated before the Shell sees it.
+            // Encode each bounded UTF-8 chunk separately; printf concatenates
+            // them exactly, including escapes split across chunk boundaries.
+            var chunks: [String] = [], chunk = "", bytes = 0
+            for scalar in command.unicodeScalars {
+                let text = String(scalar), size = text.utf8.count
+                if bytes + size > 128 { chunks.append(chunk); chunk = ""; bytes = 0 }
+                chunk += text; bytes += size
+            }
+            if !chunk.isEmpty { chunks.append(chunk) }
+            let parts = chunks.map { ShellArgument.quote($0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n")) }
+            execute = "/bin/sh -c \"$(printf '%b' \\\n" + parts.joined(separator: " \\\n") + ")\""
+        } else { execute = "( " + command + " )" }
         return "printf '\\033]1337;DocklarkAI=" + nonce + ":BEGIN\\007'; " + execute + " 2>&1; __dl_ai_result=$?; printf '\\033]1337;DocklarkAI=" + nonce + ":END:%s\\007' \"$__dl_ai_result\"; unset __dl_ai_result"
     }
     private mutating func append(_ bytes: Data) {
