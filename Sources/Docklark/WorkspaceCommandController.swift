@@ -99,6 +99,8 @@ final class WorkspaceCommandController: NSObject {
         quickCommandsBar.tools.identifier = NSUserInterfaceItemIdentifier("Docklark.QuickCommandRow")
         toolsOverflow = quickCommandsBar.overflow
         composer.minSize = .zero; composer.isRichText = false; composer.allowsUndo = true
+        composer.identifier = .init("Docklark.Composer.Input")
+        composer.setAccessibilityLabel(toolText("终端命令输入", "Terminal command input"))
         composer.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         composer.isAutomaticQuoteSubstitutionEnabled = false; composer.isAutomaticDashSubstitutionEnabled = false
         composer.isVerticallyResizable = true; composer.isHorizontallyResizable = false; composer.autoresizingMask = [.width]

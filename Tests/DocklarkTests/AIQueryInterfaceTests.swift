@@ -1,0 +1,92 @@
+import AppKit
+import XCTest
+import SessionCore
+@testable import Docklark
+
+private final class ConnectCatalogTransport: AIHTTPTransport, @unchecked Sendable {
+    func events(for request: URLRequest) -> AsyncThrowingStream<AIHTTPEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.response(status: 200, contentType: "application/json"))
+            let text = request.url?.path.hasSuffix("/models") == true ? #"{"data":[{"id":"gpt-6.1-terra"},{"id":"text-embedding-3-small"}]}"# : #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}"#
+            continuation.yield(.data(Data(text.utf8))); continuation.finish()
+        }
+    }
+}
+
+@MainActor
+final class AIQueryInterfaceTests: XCTestCase {
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    private func directory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Docklark-AI-query-tests-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }; return url
+    }
+    private func wait(_ predicate: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(4)
+        while !predicate(), Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(predicate())
+    }
+    func testProviderKeyOnlyFlowFetchesConversationModelAndValidatesBeforeSaving() async throws {
+        let store = AIStore(directory: try directory(), vault: TestAIVault())
+        let settings = AISettingsController(store: store, client: AIClient(transport: ConnectCatalogTransport()))
+        settings.present(); defer { settings.close() }
+        settings.keyField.stringValue = "fixture-key"
+        settings.modelField.stringValue = ""
+        let save = try XCTUnwrap(descendants(try XCTUnwrap(settings.window?.contentView)).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Settings.Save" })
+        save.performClick(nil)
+        try await wait { store.configuration.providers.count == 1 && settings.keyField.isEnabled }
+        XCTAssertEqual(store.configuration.providers.first?.model, "gpt-6.1-terra")
+        XCTAssertEqual(settings.modelField.stringValue, "gpt-6.1-terra")
+        XCTAssertEqual(store.modelIDs(for: try XCTUnwrap(store.configuration.providers.first)), ["gpt-6.1-terra"])
+        XCTAssertTrue(settings.statusLabel.stringValue.contains("已保存") || settings.statusLabel.stringValue.contains("saved"), settings.statusLabel.stringValue)
+    }
+    func testChatLayoutTablesAndExecutionCardsAtNarrowWidths() async throws {
+        _ = NSApplication.shared
+        let url = try directory()
+        let workspace = SessionWindowController(store: CatalogStore(url: url.appendingPathComponent("catalog.json")), allowsConnections: false, recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+        let store = AIStore(directory: url.appendingPathComponent("AI"), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let assistant = AIAssistantController(workspace: workspace, store: store)
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 120, width: 420, height: 760), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.title = "Docklark AI 界面验收"; window.contentViewController = assistant
+        defer { assistant.stop(); window.close(); workspace.close() }
+        let target = AITerminalTarget(workspaceID: workspace.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: "demo@server.example:22")
+        assistant.model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "测试主机", context: ""))
+        var conversation = AIConversation(profileID: nil, endpoint: target.endpoint, title: "查询服务与端口")
+        conversation.providerID = provider.id
+        var receipt = AIMessage(role: .assistant, text: "", target: target)
+        receipt.toolRecord = .init(name: "run_readonly_command", command: "ss -lntup", directory: "/srv/project", state: "完成 · exit 0", output: "tcp LISTEN 0 128 0.0.0.0:22 users:sshd")
+        var answer = AIMessage(role: .assistant, text: "## 查询结果\n\n**SSH 正常运行**，结果来自实际查询。\n\n| 端口 | 服务 | 状态 |\n| --- | --- | --- |\n| TCP 22 | SSH | 正在监听 |\n| TCP 443 | HTTPS | 正在监听 |\n\n```bash\nss -lntup\n```", target: target)
+        answer.providerName = "OpenAI"; answer.model = provider.model
+        conversation.messages = [.init(role: .user, text: "这台机器运行了哪些服务？", target: target), receipt, answer]
+        XCTAssertTrue(assistant.model.restore(conversation)); window.makeKeyAndOrderFront(nil)
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: theme)
+            for width in [360.0, 460.0] {
+                window.setContentSize(NSSize(width: width, height: 760)); assistant.view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(70))
+                XCTAssertFalse(assistant.view.hasAmbiguousLayout)
+                let table = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSTableView }.first { $0.identifier?.rawValue == "Docklark.AI.ResultTable" })
+                XCTAssertEqual(table.numberOfRows, 2); XCTAssertGreaterThan(table.enclosingScrollView?.bounds.height ?? 0, 70)
+                XCTAssertLessThanOrEqual(table.tableColumns.reduce(0) { $0 + $1.width }, (table.enclosingScrollView?.contentView.bounds.width ?? 0) + 1)
+                for control in descendants(assistant.view) where control is NSButton || control is NSTextField {
+                    guard !control.isHiddenOrHasHiddenAncestor, control.enclosingScrollView == nil else { continue }
+                    let frame = control.convert(control.bounds, to: assistant.view)
+                    XCTAssertGreaterThanOrEqual(frame.minX, -1); XCTAssertLessThanOrEqual(frame.maxX, assistant.view.bounds.maxX + 1)
+                }
+                try capture(window, name: "ai-query-\(Int(width))-\(theme == .aqua ? "light" : "dark").png")
+            }
+        }
+        let toggle = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? ActionButton }.first { $0.identifier?.rawValue == "Docklark.AI.Tool.run_readonly_command" })
+        toggle.performClick(nil)
+        XCTAssertTrue(descendants(assistant.view).compactMap { $0 as? NSTextView }.contains { $0.string.contains("0.0.0.0:22") && !$0.isEditable })
+    }
+    private func capture(_ window: NSWindow, name: String) throws {
+        guard let folder = UITestEvidence.directory else { return }
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-o", "-l", String(window.windowNumber), URL(fileURLWithPath: folder).appendingPathComponent(name).path]
+        try process.run(); process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
+    }
+}

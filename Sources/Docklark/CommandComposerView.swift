@@ -2,6 +2,13 @@ import AppKit
 
 @MainActor
 final class CommandComposerView: NSTextView {
+    var placeholder: String? { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if string.isEmpty, !hasMarkedText(), let placeholder {
+            (placeholder as NSString).draw(in: bounds.insetBy(dx: textContainerInset.width + 4, dy: textContainerInset.height), withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.placeholderTextColor])
+        }
+    }
     private let draftUndoManager = UndoManager()
     override var undoManager: UndoManager? { draftUndoManager }
     var onSubmit: (() -> Void)?
@@ -9,7 +16,7 @@ final class CommandComposerView: NSTextView {
     var onHistory: (() -> Void)?
     var onCompletion: (() -> Void)?
     var onDraftEdited: (() -> Void)?
-    override func didChangeText() { super.didChangeText(); onDraftEdited?() }
+    override func didChangeText() { super.didChangeText(); needsDisplay = true; onDraftEdited?() }
     func resetUndoHistory() {
         breakUndoCoalescing()
         draftUndoManager.removeAllActions()
@@ -18,6 +25,7 @@ final class CommandComposerView: NSTextView {
     func replaceDraft(with text: String) {
         resetUndoHistory()
         string = text
+        needsDisplay = true
         setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
     }
     // NSWindow's default undo actions use its own manager. Keep the native

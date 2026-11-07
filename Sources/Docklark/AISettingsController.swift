@@ -53,6 +53,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         authPicker.addItems(withTitles: [toolText("协议默认", "Protocol default"), "Bearer", "x-api-key", "x-goog-api-key", toolText("自定义 Header", "Custom header"), toolText("无需认证", "No authentication")])
         tokenField.addItems(withTitles: AIChatTokenField.allCases.map(\.rawValue))
         modelField.usesDataSource = false; modelField.completes = true
+        modelField.placeholderString = "留空自动选择可用模型；聊天中可随时切换"
         let add = ActionButton(toolText("新增", "New")) { [weak self] in self?.load(nil) }
         let duplicate = ActionButton(toolText("复制配置", "Duplicate")) { [weak self] in
             guard let self, var value = try? readProvider() else { return }
@@ -62,7 +63,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         let remove = ActionButton(toolText("删除", "Delete")) { [weak self] in self?.remove() }
         let fetch = ActionButton(toolText("获取模型列表", "Fetch models")) { [weak self] in self?.fetchModels() }
         let test = ActionButton(toolText("测试连接", "Test connection")) { [weak self] in self?.testConnection() }
-        let save = ActionButton(toolText("验证并保存", "Validate and save")) { [weak self] in self?.save() }
+        let save = ActionButton(toolText("连接并保存", "Connect and save")) { [weak self] in self?.save() }
         save.identifier = .init("Docklark.AI.Settings.Save")
         buttons = [add, duplicate, remove, fetch, test, save]
         let top = NSStackView(views: [providerPicker, add, duplicate, remove]); top.spacing = 8
@@ -95,6 +96,9 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 8
         advanced.isHidden = true
         let vendorLabel = NSTextField(labelWithString: "供应商")
+        let welcome = NSTextField(wrappingLabelWithString: "选择供应商并填入 Key，即可连接。模型可自动选择，也可在聊天时自由切换。")
+        welcome.font = .systemFont(ofSize: 12); welcome.textColor = .secondaryLabelColor
+        form.addArrangedSubview(welcome); welcome.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
         form.addArrangedSubview(vendorLabel); form.addArrangedSubview(vendorPicker)
         vendorPicker.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true
         for (title, control) in rows.sorted(by: { ($0.1 === keyField ? 0 : $0.1 === modelRow ? 1 : 2) < ($1.1 === keyField ? 0 : $1.1 === modelRow ? 1 : 2) }) {
@@ -234,11 +238,22 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         catch { statusLabel.stringValue = AIError.invalidConfiguration.localizedDescription; return nil }
     }
     private func save() {
-        guard let (provider, credentials) = capture() else { return }; let makeDefault = defaultButton.state == .on
-        guard AIModelDescriptor(id: provider.model).isConversation else { statusLabel.stringValue = "请选择对话模型；图片、语音与嵌入模型不适用于此助手。"; return }
+        guard let (draftProvider, credentials) = capture(requireModel: false) else { return }; let makeDefault = defaultButton.state == .on
+        guard draftProvider.model.isEmpty || AIModelDescriptor(id: draftProvider.model).isConversation else { statusLabel.stringValue = "请选择对话模型；图片、语音与嵌入模型不适用于此助手。"; return }
         run { [self] in
+            var provider = draftProvider
+            if provider.model.isEmpty {
+                statusLabel.stringValue = "正在获取可用模型…"
+                let models = AIModelDescriptor.conversations(try await client.models(provider: provider, credentials: credentials))
+                guard !models.isEmpty else { throw AIError.invalidConfiguration }
+                let recent = store.modelLibrary.recent[provider.id.uuidString] ?? []
+                let preferred = recent + ["gpt-6.1-terra", "gpt-6-sol", "gpt-5-mini", "claude-sonnet-4-5", "gemini-2.5-flash"]
+                provider.model = preferred.first(where: { id in models.contains { $0.id == id } }) ?? models.first(where: { $0.toolSupport == true })?.id ?? models[0].id
+                try store.cacheModels(models.map(\.id), providerID: provider.id)
+            }
             try await validateConnection(provider, credentials: credentials)
             try await store.save(provider, credentials: credentials, makeDefault: makeDefault)
+            modelField.stringValue = provider.model
             draft = store.configuration.providers.first { $0.id == provider.id } ?? provider; reloadProviders(selected: draft.id)
             return toolText("连接正常，已保存；在聊天输入区可以随时切换模型。", "Connected and saved; switch models from the chat composer.")
         }

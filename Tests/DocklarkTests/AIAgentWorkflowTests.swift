@@ -38,7 +38,7 @@ final class AIAgentWorkflowTests: XCTestCase {
         model.follow(.init(target: target, profileID: nil, endpoint: "entry-host", title: "test", context: "entry"))
         try model.confirmDirectory("/tmp")
         var count = 0
-        model.toolExecutor = { call, bound, root in
+        model.toolExecutor = { call, bound, root, _ in
             XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp"); XCTAssertEqual(call.name, "get_disk_usage"); count += 1
             return .init(name: call.name, command: "df -Pk", directory: root, state: "完成", output: "ACTUAL_CAPACITY_RESULT")
         }
@@ -114,7 +114,7 @@ extension AIAgentWorkflowTests {
         let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
         model.follow(.init(target: target, profileID: nil, endpoint: "fixture-host", title: "fixture", context: ""))
         try model.confirmDirectory("/tmp")
-        model.toolExecutor = { call, _, root in
+        model.toolExecutor = { call, _, root, _ in
             XCTAssertEqual(call.name, "propose_command")
             return AIToolRecord(name: call.name, command: try call.parameters()["command"] ?? "", directory: root,
                 state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。", approvalDenied: true)
@@ -129,5 +129,83 @@ extension AIAgentWorkflowTests {
         await model.flush()
         let restored = try await store.history.load(XCTUnwrap(model.activeID))
         XCTAssertEqual(restored.messages.last?.toolRecord?.approvalDenied, true)
+    }
+}
+
+extension AIAgentWorkflowTests {
+    func testAutomaticDirectoryIsCapturedBeforeRequestAndPinnedAcrossTabChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-auto-directory-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = AgentFixtureTransport(), model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "first-host")
+        let snapshot = AIEnvironmentSnapshot(target: target, profileID: nil, endpoint: target.endpoint, title: "first", context: "entry")
+        model.follow(snapshot); let original = try XCTUnwrap(model.activeID)
+        var queries = 0
+        model.directoryResolver = { bound in
+            XCTAssertEqual(bound, target)
+            try await Task.sleep(for: .milliseconds(30))
+            return .init(directory: "/tmp/中文 project", hostname: "first-host", username: "demo", process: "bash", pid: 42, tty: 1)
+        }
+        model.toolExecutor = { _, bound, root, confirm in
+            XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp/中文 project"); XCTAssertFalse(confirm); queries += 1
+            return .init(name: "get_disk_usage", command: "df -Pk", directory: root, state: "完成", output: "ACTUAL_RESULT")
+        }
+        XCTAssertTrue(model.send("查一下当前目录和磁盘"))
+        let other = AITerminalTarget(workspaceID: target.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: "other-host")
+        model.follow(.init(target: other, profileID: nil, endpoint: other.endpoint, title: "other", context: ""))
+        let deadline = Date().addingTimeInterval(5)
+        while queries == 0 || model.conversations[original]?.messages.last?.status != .complete {
+            guard Date() < deadline else { XCTFail("Bound task did not finish"); break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(queries, 1); XCTAssertTrue(model.active?.messages.isEmpty == true); XCTAssertNil(model.confirmedDirectory)
+        model.follow(snapshot); XCTAssertEqual(model.confirmedDirectory, "/tmp/中文 project")
+        XCTAssertTrue(model.active?.messages.contains { $0.toolRecord?.name == "get_terminal_context" && $0.toolRecord?.directory == "/tmp/中文 project" } == true)
+        XCTAssertTrue(String(decoding: try XCTUnwrap(transport.bodies.first), as: UTF8.self).contains("中文 project"))
+        await model.flush()
+    }
+    func testFailedDirectoryProbeDoesNotGuessLoginDirectoryOrSendAPIRequest() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-directory-failure-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = AgentFixtureTransport(), model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "nested-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "nested", context: ""))
+        model.directoryResolver = { _ in throw AIError.toolDenied("Nested SSH") }
+        model.toolExecutor = { _, _, _, _ in XCTFail("Unverified target must not execute"); throw CancellationError() }
+        XCTAssertTrue(model.send("列出当前目录"))
+        let deadline = Date().addingTimeInterval(5)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(transport.bodies.count, 0); XCTAssertNil(model.confirmedDirectory)
+        XCTAssertTrue(model.notice.contains("无法定位")); XCTAssertEqual(model.active?.messages.last?.status, .failed)
+        await model.flush()
+    }
+    func testFixedDirectoryAndPermissionModeAreCapturedForEachTask() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-fixed-directory-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let model = AIAssistantModel(store: store, client: AIClient(transport: AgentFixtureTransport()))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixed-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixed", context: ""))
+        try model.confirmDirectory("/srv/project"); model.agentMode = .confirm
+        model.directoryResolver = { _ in XCTFail("Fixed scope must not be replaced by cwd"); throw CancellationError() }
+        var executed = false
+        model.toolExecutor = { _, _, root, confirm in
+            XCTAssertEqual(root, "/srv/project"); XCTAssertTrue(confirm); executed = true
+            return .init(name: "get_disk_usage", command: "df -Pk", directory: root, state: "完成", output: "OK")
+        }
+        XCTAssertTrue(model.send("查磁盘")); model.agentMode = .readOnly
+        let deadline = Date().addingTimeInterval(5)
+        while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(executed); XCTAssertTrue(model.isDirectoryFixed)
+        model.followTerminalDirectory(); XCTAssertNil(model.confirmedDirectory); XCTAssertFalse(model.isDirectoryFixed)
+        await model.flush()
     }
 }

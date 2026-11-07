@@ -1,17 +1,21 @@
 import Foundation
 
-public enum AIAgentMode: String, Codable, CaseIterable, Sendable { case readOnly, suggest }
+public enum AIAgentMode: String, Codable, CaseIterable, Sendable { case readOnly, confirm, suggest }
 public enum AIToolPolicy {
     public static let maximumCalls = 8
     public static let maximumDuration: TimeInterval = 120
     public static let definitions: [AIToolDefinition] = [
         .init("get_environment", "Read OS, hostname and login user of the confirmed SSH entry host. Does not establish the foreground terminal cwd."),
-        .init("list_directory", "List one directory within the user-confirmed root; path is relative, use . for root.", parameters: ["path": "Relative directory"]),
+        .init("list_directory", "List one directory within the task working directory captured from the terminal (or explicitly fixed by the user). Path is relative; use . for the working directory.", parameters: ["path": "Relative directory"]),
         .init("read_text", "Read at most 200 lines/32KiB from an ordinary UTF-8 file within the confirmed root. Credentials and symlinks are prohibited.", parameters: ["path": "Relative file"]),
         .init("read_log", "Read the last 200 lines/32KiB from a log within the confirmed root.", parameters: ["path": "Relative log file"]),
         .init("get_disk_usage", "Read filesystem capacity in exact 1024-byte units; do not infer reserved blocks from rounded values."),
         .init("get_resources", "Read CPU, memory, uptime and load from the entry host."),
         .init("get_processes", "Read the top 50 processes, without command arguments that may contain credentials."),
+        .init("get_services", "List running services using systemd, Upstart or SysV; does not start or stop services."),
+        .init("get_listening_ports", "List listening TCP/UDP sockets and visible process names. Missing process names may be a permissions limitation."),
+        .init("get_network", "Read network addresses and routes, without changing configuration."),
+        .init("run_readonly_command", "Automatically execute one validated read-only system query. Supported: pwd, uname, hostname, whoami, id, uptime, df, free, ss, ip, systemctl status/list/is-active/is-enabled, ps -eo pid,user,pcpu,pmem,rss,comm. No pipelines, scripts, redirects or substitutions. Use dedicated tools for files. Other commands require propose_command.", parameters: ["command": "A single read-only query"]),
         .init("get_containers", "Read container names, images, IDs and status; do not install Docker."),
         .init("propose_command", "Propose a command for explicit user approval. Never executes without approval; use for all changes or unsupported queries. Afterwards verify with read-only tools.", parameters: ["command": "Exact shell command", "purpose": "Explain expected effects and risks"])
     ]
@@ -24,7 +28,7 @@ public enum AIToolPolicy {
     }
     public static func sensitive(_ component: String) -> Bool {
         let name = component.lowercased()
-        return [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", ".netrc", ".npmrc", ".git-credentials", "environ", "mem", "kcore", "credentials", "secrets", "shadow", "gshadow", "passwd", "keychains"].contains(name)
+        return [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", ".netrc", ".npmrc", ".git-credentials", ".bash_history", ".zsh_history", ".mysql_history", ".psql_history", ".python_history", "environ", "mem", "kcore", "credentials", "secrets", "shadow", "gshadow", "passwd", "keychains"].contains(name)
             || name == ".env" || name.hasPrefix(".env.") || name.contains("password") || name.contains("credential")
             || name.hasPrefix("id_rsa") || name.hasPrefix("id_ed25519") || [".pem", ".key", ".p12", ".pfx", ".kdbx"].contains(where: name.hasSuffix)
     }
@@ -37,6 +41,26 @@ public enum AIToolPolicy {
         case "get_environment": return prefix + "uname -srm; hostname; id -un; printf 'Login directory (not terminal cwd): '; pwd"
         case "get_disk_usage": return prefix + "df -Pk"
         case "get_resources": return RemoteMetricsCommand.script
+        case "run_readonly_command": return prefix + (try AIReadOnlyCommand.command(args["command"] ?? "", directory: root))
+        case "get_services": return prefix + #"""
+            if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+              systemctl list-units --type=service --state=running --no-pager --no-legend --plain
+            elif command -v initctl >/dev/null 2>&1; then initctl list
+            elif command -v service >/dev/null 2>&1; then service --status-all 2>&1
+            elif command -v launchctl >/dev/null 2>&1; then launchctl list
+            else printf 'Service listing unavailable\n'; exit 69; fi
+            """#
+        case "get_listening_ports": return prefix + #"""
+            if command -v ss >/dev/null 2>&1; then ss -lntup
+            elif command -v netstat >/dev/null 2>&1; then netstat -lntup
+            elif command -v lsof >/dev/null 2>&1; then lsof -nP -iTCP -sTCP:LISTEN
+            else printf 'Socket listing unavailable\n'; exit 69; fi
+            """#
+        case "get_network": return prefix + #"""
+            if command -v ip >/dev/null 2>&1; then ip -o addr show; ip route show
+            elif command -v ifconfig >/dev/null 2>&1; then ifconfig
+            else printf 'Network listing unavailable\n'; exit 69; fi
+            """#
         case "get_processes": return prefix + "data=$(ps -eo pid=,user=,pcpu=,rss=,comm=) || exit 69; printf '%s\\n' \"$data\" | sort -k3,3nr | head -n 50"
         case "get_containers": return prefix + #"""
             command -v docker >/dev/null 2>&1 || { printf 'Docker not installed\n'; exit 69; }
@@ -70,7 +94,8 @@ public enum AIToolPolicy {
         return AIContextPolicy.redact(AIContextPolicy.bounded(lines.prefix(200).joined(separator: "\n") + (lines.count > 200 ? "\n[超过 200 行，已截断]" : "")))
     }
     private static let fileReader = #"""
-import os, sys, stat, json
+import os, sys, stat, json, io
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 root, relative, mode = sys.argv[1:]
 fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
 try:
@@ -85,7 +110,8 @@ try:
         names = sorted(os.listdir(fd))
         for name in names[:200]:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            print(json.dumps({'name':name,'bytes':info.st_size,'type':'symlink' if stat.S_ISLNK(info.st_mode) else 'directory' if stat.S_ISDIR(info.st_mode) else 'file'}, ensure_ascii=False))
+            display = os.fsencode(name).decode('utf-8', 'replace')
+            print(json.dumps({'name':display,'bytes':info.st_size,'type':'symlink' if stat.S_ISLNK(info.st_mode) else 'directory' if stat.S_ISDIR(info.st_mode) else 'file'}, ensure_ascii=False))
         if len(names)>200: print('[Directory truncated to 200 entries]')
     else:
         info = os.fstat(fd)

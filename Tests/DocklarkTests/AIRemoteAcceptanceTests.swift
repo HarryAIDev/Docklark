@@ -37,3 +37,26 @@ final class AIRemoteAcceptanceTests: XCTestCase {
         }
     }
 }
+
+extension AIRemoteAcceptanceTests {
+    func testForegroundDirectoryAndAutomaticServiceQueriesOnAuthenticatedHost() async throws {
+        let values = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(values["DOCKLARK_LIVE_SSH"] == "1", "Opt-in current-terminal directory and real query acceptance")
+        let target = try RemoteMonitorTarget(generation: XCTUnwrap(values["DOCKLARK_LIVE_SSH_GENERATION"].flatMap(UUID.init(uuidString:))), socketPath: XCTUnwrap(values["DOCKLARK_LIVE_SSH_SOCKET"]), host: XCTUnwrap(values["DOCKLARK_LIVE_SSH_HOST"]), port: 22, username: XCTUnwrap(values["DOCKLARK_LIVE_SSH_USER"]))
+        func run(_ command: String) async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                RemoteToolExecutor.run(target: target, command: command, timeout: 10, maximumBytes: 65536) { continuation.resume(with: $0.mapError { $0 as Error }) }
+            }
+        }
+        let context = try AITerminalContext.decode(await run(AITerminalContext.command))
+        XCTAssertTrue(context.directory.hasPrefix("/")); XCTAssertGreaterThan(context.tty, 0)
+        for name in ["get_services", "get_listening_ports", "get_network", "run_readonly_command"] {
+            let arguments = name == "run_readonly_command" ? #"{"command":"pwd"}"# : "{}"
+            let output = try await run(AIToolPolicy.command(for: .init(id: "real", name: name, arguments: arguments), root: context.directory))
+            XCTAssertFalse(output.isEmpty)
+            if name == "run_readonly_command" { XCTAssertEqual(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), context.directory) }
+            print("LIVE_AI_QUERY_OK \(name) bytes=\(output.count)")
+        }
+        print("LIVE_AI_TERMINAL_DIRECTORY_OK host=\(target.host) process=\(context.process)")
+    }
+}

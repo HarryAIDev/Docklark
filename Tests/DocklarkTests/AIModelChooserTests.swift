@@ -70,3 +70,26 @@ final class AIModelChooserTests: XCTestCase {
         XCTAssertFalse(store.modelIDs(for: provider).contains("late-model"))
     }
 }
+
+extension AIModelChooserTests {
+    func testInlineModelSearchLoadsWithoutBlockingAndChoosesWithoutNewCredentials() async throws {
+        let (store, provider, window) = try await fixture(), transport = ModelCatalogTransport()
+        let anchor = NSButton(frame: NSRect(x: 30, y: 30, width: 190, height: 28)); anchor.title = "选择模型"; window.contentView?.addSubview(anchor)
+        let chooser = AIModelChooser(store: store, client: AIClient(transport: transport))
+        addTeardownBlock { @MainActor in chooser.close() }
+        var choice: (UUID, String)?
+        chooser.chooseInline(provider: provider, anchor: anchor) { choice = $0 }
+        try await wait { transport.count == 1 }
+        try transport.finish(0, models: ["gpt-5-mini", "gpt-4.1-mini", "gpt-image-1"])
+        try await wait { store.modelIDs(for: provider).contains("gpt-4.1-mini") }
+        let controls = NSApp.windows.flatMap { $0.contentView.map(descendants) ?? [] }
+        let search = try XCTUnwrap(controls.compactMap { $0 as? NSSearchField }.first { $0.identifier?.rawValue == "Docklark.AI.Models.Search" })
+        search.stringValue = "gpt-4.1-mini"; chooser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        let table = try XCTUnwrap(controls.compactMap { $0 as? NSTableView }.first { $0.identifier?.rawValue == "Docklark.AI.Models.List" })
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(search.action), to: search.target, from: search))
+        try await wait { choice != nil }
+        XCTAssertEqual(choice?.0, provider.id); XCTAssertEqual(choice?.1, "gpt-4.1-mini")
+        XCTAssertEqual(store.configuration.providers.first?.secretReference, provider.secretReference)
+    }
+}

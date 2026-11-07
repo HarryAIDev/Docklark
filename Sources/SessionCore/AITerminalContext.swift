@@ -1,0 +1,75 @@
+import Foundation
+
+/// The exec channel and interactive PTY must share the same authenticated sshd
+/// ancestor. No prompt text, environment variables, or login-directory guesses.
+public struct AITerminalContext: Codable, Equatable, Sendable {
+    public let directory: String
+    public let hostname: String
+    public let username: String
+    public let process: String
+    public let pid: Int
+    public let tty: Int
+    public init(directory: String, hostname: String, username: String, process: String, pid: Int, tty: Int) {
+        self.directory = directory; self.hostname = hostname; self.username = username; self.process = process; self.pid = pid; self.tty = tty
+    }
+
+    public static func decode(_ data: Data) throws -> Self {
+        guard data.count <= 16384 else { throw AIError.responseTooLarge }
+        let value = try JSONDecoder().decode(Self.self, from: data)
+        guard value.pid > 1, value.tty > 0, value.directory.hasPrefix("/"), value.directory.utf8.count <= 4096,
+              !value.directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !value.hostname.isEmpty, !value.username.isEmpty,
+              !value.process.isEmpty, value.process.utf8.count <= 128,
+              !["ssh", "docker", "podman", "kubectl", "tmux", "tmux: client", "screen", "mosh-client", "sudo", "su", "nsenter", "lxc-attach"].contains(value.process) else {
+            throw AIError.toolDenied("无法确认前台终端的目录。请回到直接连接的 Shell，或固定查询目录。")
+        }
+        return value
+    }
+    public var summary: String {
+        "Host: \(hostname)\nUser: \(username)\nTerminal directory: \(directory)\nForeground process: \(process)\nSource: authenticated SSH PTY process, PID \(pid)"
+    }
+    public static let command = "exec python3 -c " + ShellArgument.quote(probe)
+    static let probe = #"""
+import os, sys, json, pwd, socket
+records = {}
+try:
+    for name in os.listdir('/proc'):
+        if not name.isdigit(): continue
+        try:
+            with open('/proc/' + name + '/stat') as f: raw = f.read()
+            end = raw.rfind(')'); fields = raw[end + 2:].split()
+            records[int(name)] = (int(fields[1]), int(fields[2]), int(fields[4]), int(fields[5]), raw[raw.find('(') + 1:end], fields[19])
+        except (OSError, ValueError, IndexError): pass
+    pid = os.getpid(); ancestors = set(); anchor = None
+    while pid in records and pid not in ancestors:
+        ancestors.add(pid)
+        if records[pid][4].startswith('sshd'): anchor = pid; break
+        pid = records[pid][0]
+    if anchor is None: raise ValueError('SSH ancestor unavailable')
+    def belongs(pid):
+        seen = set()
+        while pid in records and pid not in seen:
+            if pid == anchor: return True
+            seen.add(pid); pid = records[pid][0]
+        return False
+    candidates = [(pid, row) for pid, row in records.items() if row[2] and pid == row[1] == row[3] and belongs(pid)]
+    if len(candidates) != 1: raise ValueError('No unique foreground SSH terminal')
+    pid, row = candidates[0]
+    if row[4] in ('ssh', 'docker', 'podman', 'kubectl', 'tmux', 'tmux: client', 'screen', 'mosh-client', 'sudo', 'su', 'nsenter', 'lxc-attach'):
+        raise ValueError('Nested SSH, a container or a multiplexer needs an explicit target')
+    for namespace in ('mnt', 'pid', 'net'):
+        if os.stat('/proc/self/ns/' + namespace).st_ino != os.stat('/proc/' + str(pid) + '/ns/' + namespace).st_ino:
+            raise ValueError('Foreground terminal is in a different namespace')
+    cwd_path = ('/proc/' + str(pid) + '/cwd').encode('ascii')
+    cwd_bytes = os.readlink(cwd_path)
+    directory = cwd_bytes.decode('utf-8')
+    with open('/proc/' + str(pid) + '/stat') as f: latest = f.read()
+    fields = latest[latest.rfind(')') + 2:].split()
+    if fields[19] != row[5] or int(fields[5]) != pid or latest[latest.find('(') + 1:latest.rfind(')')] != row[4] or os.readlink(cwd_path) != cwd_bytes or not os.path.isdir(cwd_bytes):
+        raise ValueError('Terminal changed during capture')
+    print(json.dumps(dict(directory=directory, hostname=socket.gethostname(), username=pwd.getpwuid(os.stat('/proc/' + str(pid)).st_uid).pw_name, process=row[4], pid=pid, tty=row[2])))
+except Exception:
+    sys.stderr.write('Cannot locate a unique idle Shell on this SSH connection; return to the direct Shell or choose a fixed directory.\n')
+    sys.exit(67)
+"""#
+}
