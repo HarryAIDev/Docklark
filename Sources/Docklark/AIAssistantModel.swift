@@ -358,7 +358,7 @@ final class AIAssistantModel {
                             : ((try? AIToolPolicy.command(for: call, root: directory ?? "")) ?? "")
                         var receipt = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
                         receipt.providerName = provider.name; receipt.model = provider.model
-                        receipt.toolRecord = AIToolRecord(name: call.name, command: AIContextPolicy.redact(preview, secrets: secrets), directory: directory ?? "未选择", state: "等待执行")
+                        receipt.toolRecord = AIToolRecord(name: call.name, command: AIContextPolicy.redact(preview, secrets: secrets), directory: directory ?? "未选择", state: "等待执行").recording(call, secrets: secrets)
                         planned.append((call, receipt.id)); conversations[id]?.messages.append(receipt)
                     }
                     onChanged?()
@@ -379,8 +379,9 @@ final class AIAssistantModel {
                         catch { record = AIToolRecord(name: call.name, command: "", directory: directory ?? "未选择", state: "失败或拒绝", output: error.localizedDescription) }
                         guard runTickets[id] == token, !Task.isCancelled,
                               let receiptIndex = conversations[id]?.messages.firstIndex(where: { $0.id == receiptID }) else { return }
-                        var safe = record; safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets)
-                        safe.command = AIContextPolicy.redact(record.command, secrets: secrets)
+                        let preview = conversations[id]?.messages[receiptIndex].toolRecord?.command ?? ""
+                        var safe = record.recording(call, fallbackCommand: preview, secrets: secrets)
+                        safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets)
                         let succeeded = safe.state == "完成" || safe.state.hasPrefix("完成 · exit 0")
                         var phase = ""
                         if call.name == "propose_command", succeeded {
@@ -449,14 +450,17 @@ final class AIAssistantModel {
             guard let self, runTickets[id] == ticket, agent, let target, let execute = toolExecutor else { throw CancellationError() }
             var message = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
             message.providerName = "Codex"; message.model = provider.model
-            message.toolRecord = .init(name: call.name, command: "", directory: directory, state: call.name == "propose_command" || confirm ? "等待确认" : "执行中")
+            let preview = (call.name == "propose_command" || call.name == "run_readonly_command")
+                ? ((try? call.parameters())?["command"] ?? "") : ((try? AIToolPolicy.command(for: call, root: directory)) ?? "")
+            message.toolRecord = AIToolRecord(name: call.name, command: preview, directory: directory, state: call.name == "propose_command" || confirm ? "等待确认" : "执行中").recording(call, secrets: secrets)
             let messageID = message.id; conversations[id]?.messages.append(message); onChanged?()
             let record: AIToolRecord
             do { record = try await execute(call, target, directory, confirm) }
             catch is CancellationError { throw CancellationError() }
             catch { record = .init(name: call.name, command: "", directory: directory, state: "失败或拒绝", output: error.localizedDescription) }
             try Task.checkCancellation(); guard runTickets[id] == ticket else { throw CancellationError() }
-            var safe = record; safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets); safe.command = AIContextPolicy.redact(record.command, secrets: secrets)
+            var safe = record.recording(call, fallbackCommand: preview, secrets: secrets)
+            safe.output = AIContextPolicy.redact(AIToolPolicy.boundedOutput(record.output), secrets: secrets)
             if let index = conversations[id]?.messages.firstIndex(where: { $0.id == messageID }) {
                 conversations[id]?.messages[index].toolRecord = safe; conversations[id]?.messages[index].status = .complete
                 conversations[id]?.messages[index].text = "工具 \(call.name)：\(safe.state)\n" + safe.output
@@ -467,10 +471,13 @@ final class AIAssistantModel {
     func executeCommand(_ command: String, target: AITerminalTarget, directory: String) {
         guard !isGenerating, let id = activeID, let execute = toolExecutor else { return }
         do { try AICommandPolicy.validate(command) } catch { setNotice(error.localizedDescription); return }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["command": command, "purpose": "执行所选代码块；执行后请核验实际结果。"]) else { setNotice(AIError.invalidCommand.localizedDescription); return }
+        let args = String(decoding: data, as: UTF8.self)
+        let call = AIToolCall(id: UUID().uuidString, name: "propose_command", arguments: args)
         let token = UUID(); runTickets[id] = token
         var receipt = AIMessage(role: .assistant, text: "", status: .streaming, target: target)
         receipt.providerName = "命令执行"
-        receipt.toolRecord = AIToolRecord(name: "propose_command", command: command, directory: directory, state: "等待确认")
+        receipt.toolRecord = AIToolRecord(name: "propose_command", command: command, directory: directory, state: "等待确认").recording(call)
         let messageID = receipt.id; conversations[id]?.messages.append(receipt); onChanged?()
         tasks[id] = Task { [weak self] in
             guard let self else { return }
@@ -481,10 +488,9 @@ final class AIAssistantModel {
                     guard runTickets[id] == token, !Task.isCancelled else { return }
                     if let index = conversations[id]?.messages.firstIndex(where: { $0.id == messageID }) { conversations[id]?.messages[index].toolRecord?.directory = directory }
                 }
-                let args = String(decoding: try JSONSerialization.data(withJSONObject: ["command": command, "purpose": "执行所选代码块；执行后请核验实际结果。"]), as: UTF8.self)
-                let record = try await execute(.init(id: UUID().uuidString, name: "propose_command", arguments: args), target, directory, true)
+                let record = try await execute(call, target, directory, true)
                 guard runTickets[id] == token, let index = conversations[id]?.messages.firstIndex(where: { $0.id == messageID }) else { return }
-                var safe = record; safe.output = AIToolPolicy.boundedOutput(record.output)
+                var safe = record.recording(call, fallbackCommand: command); safe.output = AIToolPolicy.boundedOutput(safe.output)
                 conversations[id]?.messages[index].toolRecord = safe; conversations[id]?.messages[index].text = safe.state + "\n" + safe.output
                 conversations[id]?.messages[index].status = .complete
             } catch {

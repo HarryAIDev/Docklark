@@ -2,6 +2,7 @@ import Foundation
 
 public enum AIAgentMode: String, Codable, CaseIterable, Sendable { case readOnly, confirm, suggest }
 public enum AIToolPolicy {
+    public static let environmentPrefix = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin; export PATH; LC_ALL=C; export LC_ALL\n"
     public static let maximumCalls = 20
     public static let maximumDuration: TimeInterval = 300
     public static let definitions: [AIToolDefinition] = [
@@ -36,7 +37,7 @@ public enum AIToolPolicy {
         guard let definition = definitions.first(where: { $0.name == call.name }) else { throw AIError.toolDenied("模型请求了未启用的工具。") }
         let args = try call.parameters()
         guard Set(args.keys) == Set(definition.parameters.keys) else { throw AIError.invalidCommand }
-        let prefix = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin; export PATH; LC_ALL=C; export LC_ALL\n"
+        let prefix = environmentPrefix
         switch call.name {
         case "get_environment": return prefix + "uname -srm; hostname; id -un; printf 'Task directory: '; pwd"
         case "get_disk_usage": return prefix + "df -Pk"

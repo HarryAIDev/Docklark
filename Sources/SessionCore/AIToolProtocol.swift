@@ -34,6 +34,14 @@ public struct AIToolRecord: Codable, Equatable, Sendable {
     public var state: String
     public var output: String
     public var approvalDenied: Bool?
+    public var arguments: String?
+    public var callID: String?
+    public var actualTarget: String?
+    public var executedCommand: String?
+    public var exitCode: Int?
+    public var startedAt: Date?
+    public var finishedAt: Date?
+    public var outputTruncated: Bool?
     public var date = Date()
     public init(name: String, command: String, directory: String, state: String, output: String = "", approvalDenied: Bool? = nil) {
         self.name = name; self.command = command; self.directory = directory; self.state = state; self.output = output; self.approvalDenied = approvalDenied

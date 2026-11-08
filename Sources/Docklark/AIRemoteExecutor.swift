@@ -85,8 +85,8 @@ final class AIRemoteExecutor {
             alert.addButton(withTitle: "执行此命令"); alert.addButton(withTitle: "拒绝")
             guard await approve(alert) else {
                 try Task.checkCancellation()
-                return AIToolRecord(name: call.name, command: args["command"] ?? "", directory: directory,
-                    state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。本轮已停止，不再请求确认或继续其他操作。", approvalDenied: true)
+                return AIToolRecord(name: call.name, command: args["command"] ?? command, directory: directory,
+                    state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。本轮已停止，不再请求确认或继续其他操作。", approvalDenied: true).recording(call)
             }
             // The user may navigate the terminal while the sheet is open.
             _ = try await verifiedContext(target)
@@ -94,10 +94,15 @@ final class AIRemoteExecutor {
         try Task.checkCancellation(); _ = try session(target)
         let pinned = directory.isEmpty ? command : "cd " + ShellArgument.quote(directory) + " || exit 66\n" + command
         let display = mutation || call.name == "run_readonly_command" ? (try call.parameters())["command"] ?? command : command
+        let startedAt = Date()
         let receipt = try await current.executeAICommand(pinned, generation: target.generation, timeout: mutation ? 90 : 30, allowsInteractiveInput: mutation, displayCommand: display)
         try Task.checkCancellation(); _ = try session(target)
-        return AIToolRecord(name: call.name, command: display, directory: directory.isEmpty ? foreground.directory : directory,
+        var record = AIToolRecord(name: call.name, command: display, directory: directory.isEmpty ? foreground.directory : directory,
             state: receipt.exitCode == 0 ? "完成 · exit 0 · 当前终端" : "失败 · exit \(receipt.exitCode) · 当前终端", output: receipt.output)
+        record.actualTarget = foreground.username + "@" + foreground.hostname
+        record.executedCommand = pinned; record.exitCode = receipt.exitCode
+        record.startedAt = startedAt; record.finishedAt = Date(); record.outputTruncated = receipt.truncated
+        return record.recording(call)
     }
     private func approve(_ alert: NSAlert) async -> Bool {
         guard let window = workspace?.window else { return false }

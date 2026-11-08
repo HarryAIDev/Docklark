@@ -166,6 +166,12 @@ final class AIStreamingExperienceTests: XCTestCase {
         let queued = model.active!.messages.compactMap(\.toolRecord)
         XCTAssertEqual(queued.map(\.command), BatchStreamTransport.commands)
         XCTAssertEqual(queued.map(\.state), ["执行中", "等待执行", "等待执行"])
+        XCTAssertEqual(queued.map(\.callID), ["batch-0", "batch-1", "batch-2"])
+        for (index, receipt) in queued.enumerated() {
+            let parameters = try JSONSerialization.jsonObject(with: Data(receipt.arguments!.utf8)) as? [String: String]
+            XCTAssertEqual(parameters?["command"], BatchStreamTransport.commands[index])
+            XCTAssertNil(receipt.exitCode); XCTAssertNil(receipt.executedCommand)
+        }
         try await wait { !model.isGenerating }
         XCTAssertEqual(executed, BatchStreamTransport.commands); XCTAssertEqual(peak, 1)
         XCTAssertEqual(transport.requests.count, 2, "一次接收完整批次，全部执行后才向模型发送汇总请求")
@@ -185,6 +191,8 @@ final class AIStreamingExperienceTests: XCTestCase {
         let records = model.active!.messages.compactMap(\.toolRecord)
         XCTAssertEqual(executed, ["pwd"]); XCTAssertEqual(transport.requests.count, 1)
         XCTAssertEqual(records[1].state, "已取消 · 未执行"); XCTAssertEqual(records[2].state, "已取消 · 未执行")
+        XCTAssertEqual(records[2].command, "df -h ."); XCTAssertNotNil(records[2].arguments)
+        XCTAssertNil(records[2].executedCommand); XCTAssertNil(records[2].exitCode)
         XCTAssertFalse(model.active!.messages.contains { $0.status == .streaming }); XCTAssertFalse(model.isGenerating)
     }
     func testDecliningFirstStepCancelsRemainingBatchWithoutAnotherModelRequest() async throws {
@@ -212,6 +220,19 @@ final class AIStreamingExperienceTests: XCTestCase {
         XCTAssertEqual(restored.messages[0].status, .interrupted)
         XCTAssertTrue(restored.messages[0].toolRecord?.state.contains("需核验") == true)
         XCTAssertFalse(restored.messages[0].toolRecord?.state.contains("未执行") == true)
+    }
+    func testFailedToolKeepsCommandAndArgumentsInsteadOfLosingItsExecutionDetails() async throws {
+        let (model, _) = try await fixture()
+        model.toolExecutor = { call, _, root, _ in
+            if try call.parameters()["command"] == "pwd" { throw AIError.toolDenied("FIXTURE_DENIED") }
+            return .init(name: call.name, command: "", directory: root, state: "完成", output: "fixture")
+        }
+        XCTAssertTrue(model.send("查询")); try await wait { !model.isGenerating }
+        let records = model.active!.messages.compactMap(\.toolRecord)
+        XCTAssertEqual(records.map(\.command), BatchStreamTransport.commands)
+        XCTAssertEqual(records.first?.state, "失败或拒绝"); XCTAssertEqual(records.first?.callID, "batch-0")
+        XCTAssertTrue(records.first?.output.contains("FIXTURE_DENIED") == true)
+        XCTAssertNotNil(records.first?.arguments); XCTAssertNil(records.first?.exitCode); XCTAssertNil(records.first?.executedCommand)
     }
     private func wait(_ predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(4)
