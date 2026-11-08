@@ -73,6 +73,16 @@ final class AIQueryInterfaceTests: XCTestCase {
                 XCTAssertLessThanOrEqual(table.tableColumns.reduce(0) { $0 + $1.width }, (table.enclosingScrollView?.contentView.bounds.width ?? 0) + 1)
                 let send = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Send" })
                 XCTAssertEqual(send.frame.width, 44); XCTAssertEqual(send.frame.height, 44)
+                let usage = try XCTUnwrap(descendants(assistant.view).first { $0.identifier?.rawValue == "Docklark.AI.ContextUsage" })
+                let usageFrame = usage.convert(usage.bounds, to: assistant.view), sendFrame = send.convert(send.bounds, to: assistant.view)
+                XCTAssertEqual(usageFrame.midY, sendFrame.midY, accuracy: 1, "上下文应与模型选择和发送按钮同一行")
+                XCTAssertLessThanOrEqual(usageFrame.maxX, sendFrame.minX - 2)
+                XCTAssertGreaterThanOrEqual(usageFrame.width, 56)
+                XCTAssertTrue(usage.toolTip?.contains("Token") == true)
+                if width >= 460 {
+                    let usageLabel = try XCTUnwrap(descendants(usage).compactMap { $0 as? NSTextField }.first)
+                    XCTAssertTrue(usageLabel.stringValue.contains("/"), "有足够空间时应展示已用量与容量，不能只保留百分比")
+                }
                 for point in [NSPoint(x: 2, y: 2), NSPoint(x: 42, y: 42)] {
                     XCTAssertTrue(send.hitTest(send.convert(point, to: send.superview)) === send, "点击区域应覆盖完整按钮")
                 }
@@ -96,6 +106,8 @@ final class AIQueryInterfaceTests: XCTestCase {
         let stop = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.Stop" })
         XCTAssertFalse(stop.isHiddenOrHasHiddenAncestor); XCTAssertTrue(send.isHidden)
         XCTAssertEqual(stop.frame.width, 44); XCTAssertEqual(stop.frame.height, 44)
+        let usage = try XCTUnwrap(descendants(assistant.view).first { $0.identifier?.rawValue == "Docklark.AI.ContextUsage" })
+        XCTAssertEqual(usage.convert(usage.bounds, to: assistant.view).midY, stop.convert(stop.bounds, to: assistant.view).midY, accuracy: 1)
         XCTAssertTrue(stop.hitTest(stop.convert(NSPoint(x: 2, y: 2), to: stop.superview)) === stop)
         try capture(window, name: "ai-query-stop-button.png")
         stop.performClick(nil)

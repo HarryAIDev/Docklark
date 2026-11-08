@@ -161,8 +161,8 @@ final class AIAssistantController: NSViewController {
         modePicker.identifier = .init("Docklark.AI.Mode"); modePicker.setAccessibilityLabel("AI 执行权限")
         modePicker.target = self; modePicker.action = #selector(modeChanged); modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
         modePicker.toolTip = "自动查询：只读命令自动执行，修改需要确认。逐次确认：每次工具执行前确认。仅建议：只聊天和生成命令。"
-        let footer = NSStackView(views: [contextMenu, providerPicker, modePicker, NSView(), sendButton!, stopButton!]); footer.spacing = 3; footer.detachesHiddenViews = true
-        let composer = NSStackView(views: [fileTray, editor, capacityView, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill; composer.detachesHiddenViews = true
+        let footer = NSStackView(views: [contextMenu, providerPicker, modePicker, NSView(), capacityView, sendButton!, stopButton!]); footer.spacing = 3; footer.detachesHiddenViews = true
+        let composer = NSStackView(views: [fileTray, editor, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill; composer.detachesHiddenViews = true
         for child in composer.arrangedSubviews { child.widthAnchor.constraint(equalTo: composer.widthAnchor).isActive = true }
         let composerBox = AIMessageRow.surface(composer)
         retryButton = ActionButton("重试上次") { [weak self] in self?.model.retryLastQuestion() }; retryButton.controlSize = .small

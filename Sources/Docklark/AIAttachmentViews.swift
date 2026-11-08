@@ -124,21 +124,49 @@ enum AIAttachmentPreview {
 @MainActor
 final class AIContextUsageView: NSView {
     private let ring = AIContextRing(), label = NSTextField(labelWithString: "")
+    private var candidates: [String] = []
+    private var preferredWidth: NSLayoutConstraint!
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: min(160, max(56, measuredWidth(candidates.first ?? ""))), height: 14)
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
+        identifier = .init("Docklark.AI.ContextUsage")
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular); label.textColor = .secondaryLabelColor
         label.identifier = .init("Docklark.AI.ContextCapacity"); label.setAccessibilityLabel("上下文窗口使用量")
-        let row = NSStackView(views: [ring, label, NSView()]); row.spacing = 5; pin(row, to: self)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        label.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [ring, label]); row.spacing = 5; pin(row, to: self)
         ring.widthAnchor.constraint(equalToConstant: 14).isActive = true; ring.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+        widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
+        preferredWidth = widthAnchor.constraint(equalToConstant: 56); preferredWidth.priority = .init(200); preferredWidth.isActive = true
+        setContentCompressionResistancePriority(.init(100), for: .horizontal)
+        setContentHuggingPriority(.defaultHigh, for: .horizontal)
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     func update(_ usage: AIContextUsageSnapshot, capacity: Int, capacityEstimated: Bool) {
         let value = Double(usage.tokens) / Double(max(1, capacity)); ring.fraction = min(1, max(0, value))
         let next = "上下文 " + (usage.estimated ? "约 " : "") + AIContextUsageSnapshot.countLabel(usage.tokens) + " / " + AIContextCapacity.label(capacity) + " Token · " + String(format: "%.1f%%", value * 100)
-        if label.stringValue != next { label.stringValue = next }
+        let ratio = (usage.estimated ? "≈ " : "") + AIContextUsageSnapshot.countLabel(usage.tokens) + " / " + AIContextCapacity.label(capacity)
+        candidates = [ratio + " · " + String(format: "%.1f%%", value * 100), ratio, String(format: "%.1f%%", value * 100)]
+        preferredWidth.constant = intrinsicContentSize.width
+        if bounds.width > 0 { fitLabel() } else { label.stringValue = next }
+        invalidateIntrinsicContentSize()
         let detail = usage.estimated ? "预估包含最近请求、当前草稿和待发送附件；图片 Token 为估算。" : "最近一次 API 请求的输入与输出 Token，使用供应商返回的用量；不累计多轮账单用量。"
-        toolTip = detail + (capacityEstimated ? " 模型容量未提供，使用估算值；可在设置调整。" : " 分母为当前模型的上下文窗口。")
+        toolTip = next + "\n" + detail + (capacityEstimated ? " 模型容量未提供，使用估算值；可在设置调整。" : " 分母为当前模型的上下文窗口。")
         label.toolTip = toolTip; ring.toolTip = toolTip
+        label.setAccessibilityHelp(toolTip)
+    }
+    override func layout() { super.layout(); fitLabel() }
+    private func measuredWidth(_ text: String) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: label.font!]).width) + 19
+    }
+    private func fitLabel() {
+        guard bounds.width > 0, !candidates.isEmpty else { return }
+        let text = candidates.first { measuredWidth($0) <= bounds.width + 0.5 } ?? candidates.last!
+        if label.stringValue != text { label.stringValue = text }
     }
 }
 
