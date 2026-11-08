@@ -21,13 +21,15 @@ nonisolated enum AIAttachmentLoader {
         guard !imageOnly else { throw AIError.invalidAttachment }
         var text: String, truncated = false
         if data.starts(with: Data("%PDF-".utf8)), let pdf = PDFDocument(data: data) {
-            text = ""
+            text = ""; var hasReadableText = false
             for page in 0..<min(pdf.pageCount, 64) {
-                text += "\n--- 第 \(page + 1) 页 ---\n" + (pdf.page(at: page)?.string ?? "")
+                let content = pdf.page(at: page)?.string ?? ""
+                hasReadableText = hasReadableText || !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                text += "\n--- 第 \(page + 1) 页 ---\n" + content
                 if text.utf8.count >= 131072 { truncated = true; break }
             }
             truncated = truncated || pdf.pageCount > 64
-            guard text.trimmingCharacters(in: .whitespacesAndNewlines).count > 30 else { throw AIError.toolDenied("此 PDF 没有可提取的文字，请改为添加页面图片。") }
+            guard hasReadableText else { throw AIError.toolDenied("此 PDF 没有可提取的文字，请改为添加页面图片。") }
         } else {
             guard let document = SFTPTextDocument.decode(data) else { throw AIError.toolDenied("无法读取此文件的文本，可添加文本、代码、日志、PDF 或图片。") }
             text = document.text

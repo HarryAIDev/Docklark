@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import XCTest
 import SessionCore
 @testable import Docklark
@@ -27,6 +28,26 @@ final class AIAttachmentExperienceTests: XCTestCase {
         let privateFile = sensitive.appendingPathComponent("id_rsa"); try Data("not a real key".utf8).write(to: privateFile)
         let link = folder.appendingPathComponent("harmless.txt"); try FileManager.default.createSymbolicLink(at: link, withDestinationURL: privateFile)
         XCTAssertThrowsError(try AIAttachmentLoader.load(link))
+    }
+    func testShortPDFTextIsKeptAndBlankPageMarkersDoNotPretendToBeContent() throws {
+        let folder = try directory()
+        func pdf(_ text: String, pages: Int, name: String) throws -> URL {
+            let bytes = NSMutableData(); var box = CGRect(x: 0, y: 0, width: 300, height: 200)
+            let consumer = try XCTUnwrap(CGDataConsumer(data: bytes as CFMutableData))
+            let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+            for _ in 0..<pages {
+                context.beginPDFPage(nil)
+                if !text.isEmpty {
+                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)]))
+                    context.textPosition = CGPoint(x: 20, y: 100); CTLineDraw(line, context)
+                }
+                context.endPDFPage()
+            }
+            context.closePDF(); let url = folder.appendingPathComponent(name); try (bytes as Data).write(to: url); return url
+        }
+        let short = try AIAttachmentLoader.load(pdf("ok", pages: 1, name: "short.pdf"))
+        XCTAssertTrue(short.text?.contains("ok") == true)
+        XCTAssertThrowsError(try AIAttachmentLoader.load(pdf("", pages: 4, name: "blank.pdf")))
     }
     private func fixture() async throws -> (AIAssistantController, SessionWindowController, AIStore, ControlledAITransport, NSWindow) {
         _ = NSApplication.shared
