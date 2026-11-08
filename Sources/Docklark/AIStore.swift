@@ -1,6 +1,5 @@
 import AppKit
 import CryptoKit
-import Security
 import SessionCore
 
 /// Retain writes after a workspace closes, and let application termination drain them.
@@ -22,46 +21,6 @@ protocol AISecretVault: Sendable {
     func historyKey() async throws -> Data
 }
 
-actor AIKeychainVault: AISecretVault {
-    static let shared = AIKeychainVault()
-    static let service = "com.docklark.ai-secrets"
-    private func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
-         kSecAttrAccount as String: account, kSecAttrSynchronizable as String: false]
-    }
-    func read(_ account: String) throws -> Data? {
-        var request = query(account); request[kSecReturnData as String] = true; request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw AIError.storageUnavailable }
-        return data
-    }
-    func write(_ data: Data, account: String) throws {
-        var item = query(account); item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            guard SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess else { throw AIError.storageUnavailable }
-        } else if status != errSecSuccess { throw AIError.storageUnavailable }
-    }
-    func remove(_ account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw AIError.storageUnavailable }
-    }
-    func historyKey() throws -> Data {
-        let account = "history-key-v1"
-        if let existing = try read(account) {
-            guard existing.count == 32 else { throw AIError.storageUnavailable }; return existing
-        }
-        let data = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        var item = query(account); item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil)
-        if status == errSecDuplicateItem, let existing = try read(account), existing.count == 32 { return existing }
-        guard status == errSecSuccess else { throw AIError.storageUnavailable }; return data
-    }
-}
 
 enum AIFileIO {
     static func directory(_ url: URL) throws {
@@ -90,17 +49,18 @@ actor AIHistoryStore {
     private let vault: any AISecretVault
     private var revisions: [UUID: Int] = [:]
     private var unreadable = Set<UUID>()
+    private var deleted = Set<UUID>()
     init(directory: URL, vault: any AISecretVault) { self.directory = directory; self.vault = vault }
     private func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".chat") }
     func save(_ conversation: AIConversation) async throws {
-        guard !unreadable.contains(conversation.id) else { throw AIError.invalidHistory }
+        guard !unreadable.contains(conversation.id), !deleted.contains(conversation.id) else { throw AIError.invalidHistory }
         try conversation.validate()
         let revision = (revisions[conversation.id] ?? 0) + 1; revisions[conversation.id] = revision
         let plain = try JSONEncoder().encode(conversation)
         guard plain.count <= 32 * 1024 * 1024 else { throw AIError.responseTooLarge }
         let key = SymmetricKey(data: try await vault.historyKey())
         // Awaiting the Keychain may allow a later save/delete. Never resurrect or overwrite it.
-        guard revisions[conversation.id] == revision else { return }
+        guard revisions[conversation.id] == revision, !deleted.contains(conversation.id) else { return }
         if FileManager.default.fileExists(atPath: file(conversation.id).path) {
             do {
                 let existing = try AIFileIO.read(file(conversation.id), limit: 32 * 1024 * 1024 + 64)
@@ -112,8 +72,10 @@ actor AIHistoryStore {
     }
     func load(_ id: UUID) async throws -> AIConversation {
         do {
+            guard !deleted.contains(id) else { throw AIError.invalidHistory }
             let data = try AIFileIO.read(file(id), limit: 32 * 1024 * 1024 + 64)
             let key = SymmetricKey(data: try await vault.historyKey())
+            guard !deleted.contains(id) else { throw AIError.invalidHistory }
             let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key, authenticating: Data(id.uuidString.utf8))
             var conversation = try JSONDecoder().decode(AIConversation.self, from: plain)
             guard conversation.id == id else { throw AIError.invalidHistory }; try conversation.validate()
@@ -133,6 +95,39 @@ actor AIHistoryStore {
         } catch { unreadable.insert(id); throw AIError.invalidHistory }
     }
     struct Listing: Sendable { let conversations: [AIConversation]; let failed: Int; let hasMore: Bool }
+    struct BrowsePage: Sendable { let entries: [AIHistorySummary]; let failed: Int; let nextOffset: Int; let hasMore: Bool }
+    func browse(offset: Int = 0, limit: Int = 80) async throws -> BrowsePage {
+        guard offset >= 0, limit > 0 else { throw AIError.invalidHistory }
+        guard FileManager.default.fileExists(atPath: directory.path) else { return .init(entries: [], failed: 0, nextOffset: 0, hasMore: false) }
+        try AIFileIO.directory(directory)
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+            .filter { $0.pathExtension == "chat" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a == b ? $0.lastPathComponent < $1.lastPathComponent : a > b
+            }
+        let page = Array(urls.dropFirst(offset).prefix(min(100, limit)))
+        // A denied unlock is a retryable vault error, not dozens of corrupt files.
+        if !page.isEmpty { _ = try await vault.historyKey() }
+        var entries: [AIHistorySummary] = [], failed = 0
+        for url in page {
+            try Task.checkCancellation()
+            do { entries.append(AIHistorySummary(try await load(UUID(uuidString: url.deletingPathExtension().lastPathComponent)!))) }
+            catch is CancellationError { throw CancellationError() }
+            catch { failed += 1 }
+        }
+        let next = offset + page.count
+        return .init(entries: entries.sorted { $0.conversation.updatedAt > $1.conversation.updatedAt }, failed: failed, nextOffset: next, hasMore: next < urls.count)
+    }
+    func rename(_ id: UUID, title: String) async throws {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { throw AIError.invalidHistory }
+        let revision = revisions[id, default: 0]
+        var conversation = try await load(id)
+        guard revisions[id, default: 0] == revision else { throw AIError.invalidHistory }
+        conversation.title = String(value.prefix(100)); try await save(conversation)
+    }
     func list(limit: Int = 100) async throws -> Listing {
         guard FileManager.default.fileExists(atPath: directory.path) else { return Listing(conversations: [], failed: 0, hasMore: false) }
         try AIFileIO.directory(directory)
@@ -153,6 +148,7 @@ actor AIHistoryStore {
     func remove(_ id: UUID) throws {
         revisions[id, default: 0] += 1
         if FileManager.default.fileExists(atPath: file(id).path) { try FileManager.default.removeItem(at: file(id)) }
+        deleted.insert(id)
         unreadable.remove(id)
     }
 }
@@ -231,7 +227,7 @@ final class AIStore {
         do {
             guard let data = try await vault.read(provider.secretReference.uuidString) else { return AICredentials() }
             let credentials = try JSONDecoder().decode(AICredentials.self, from: data); try credentials.validate(); return credentials
-        } catch { throw AIError.storageUnavailable }
+        } catch { throw (error as? AIError) ?? AIError.storageUnavailable }
     }
     private func persist(_ next: AIConfigurationFile) throws {
         guard error == nil, writable() else { throw AIError.storageUnavailable }

@@ -126,9 +126,12 @@ final class AIAttachmentExperienceTests: XCTestCase {
         let view = AIContextUsageView(frame: .zero)
         view.update(.init(tokens: 21500, estimated: false, model: "a"), capacity: 128000, capacityEstimated: false)
         let label = descendants(view).compactMap { $0 as? NSTextField }.first!
-        XCTAssertTrue(label.stringValue.contains("21.5K / 128K")); XCTAssertFalse(label.stringValue.contains("约")); XCTAssertTrue(label.stringValue.contains("16.8%"))
+        XCTAssertEqual(label.stringValue, "16.8%")
+        XCTAssertTrue(view.toolTip?.contains("已用 Token：21500") == true); XCTAssertTrue(view.toolTip?.contains("128000 Token") == true)
+        XCTAssertTrue(view.toolTip?.contains("供应商返回的用量") == true)
         view.update(.init(tokens: 22000, model: "b"), capacity: 1_048_576, capacityEstimated: false)
-        XCTAssertTrue(label.stringValue.contains("约")); XCTAssertTrue(label.stringValue.contains("1.05M"))
+        XCTAssertEqual(label.stringValue, "2.1%")
+        XCTAssertTrue(view.toolTip?.contains("已用 Token（预估）：22000") == true); XCTAssertTrue(view.toolTip?.contains("1048576 Token") == true)
     }
 }
 

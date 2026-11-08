@@ -79,10 +79,8 @@ final class AIQueryInterfaceTests: XCTestCase {
                 XCTAssertLessThanOrEqual(usageFrame.maxX, sendFrame.minX - 2)
                 XCTAssertGreaterThanOrEqual(usageFrame.width, 56)
                 XCTAssertTrue(usage.toolTip?.contains("Token") == true)
-                if width >= 460 {
-                    let usageLabel = try XCTUnwrap(descendants(usage).compactMap { $0 as? NSTextField }.first)
-                    XCTAssertTrue(usageLabel.stringValue.contains("/"), "有足够空间时应展示已用量与容量，不能只保留百分比")
-                }
+                let usageLabel = try XCTUnwrap(descendants(usage).compactMap { $0 as? NSTextField }.first)
+                XCTAssertTrue(usageLabel.stringValue.hasSuffix("%")); XCTAssertFalse(usageLabel.stringValue.contains("/"))
                 for point in [NSPoint(x: 2, y: 2), NSPoint(x: 42, y: 42)] {
                     XCTAssertTrue(send.hitTest(send.convert(point, to: send.superview)) === send, "点击区域应覆盖完整按钮")
                 }

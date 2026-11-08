@@ -106,7 +106,7 @@ final class SystemPasswordKeychain: PasswordKeychainBackend, @unchecked Sendable
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        let status = try SystemKeychainAccess.perform { SecItemCopyMatching(request as CFDictionary, &result) }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw failure(status) }
         guard let data = result as? Data else { throw PasswordVaultError.invalidFormat }
@@ -120,9 +120,9 @@ final class SystemPasswordKeychain: PasswordKeychainBackend, @unchecked Sendable
             var item = query(service: Self.service, account: "default", adding: true)
             item[kSecValueData as String] = data
             item[kSecAttrLabel as String] = "Docklark SSH 密码库"
-            status = SecItemAdd(item as CFDictionary, nil)
+            status = try SystemKeychainAccess.perform { SecItemAdd(item as CFDictionary, nil) }
         } else {
-            status = SecItemUpdate(request as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            status = try SystemKeychainAccess.perform { SecItemUpdate(request as CFDictionary, [kSecValueData as String: data] as CFDictionary) }
         }
         // Do not turn an unexpected duplicate/deletion into an overwrite/recreation.
         guard status == errSecSuccess else { throw failure(status) }
@@ -132,7 +132,7 @@ final class SystemPasswordKeychain: PasswordKeychainBackend, @unchecked Sendable
         request[kSecReturnAttributes as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        let status = try SystemKeychainAccess.perform { SecItemCopyMatching(request as CFDictionary, &result) }
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess else { throw failure(status) }
         guard let items = result as? [[String: Any]] else { throw PasswordVaultError.invalidFormat }
@@ -145,7 +145,7 @@ final class SystemPasswordKeychain: PasswordKeychainBackend, @unchecked Sendable
         return value
     }
     func deleteLegacy(account: String) throws {
-        let status = SecItemDelete(query(service: Self.legacyService, account: account) as CFDictionary)
+        let status = try SystemKeychainAccess.perform { SecItemDelete(query(service: Self.legacyService, account: account) as CFDictionary) }
         guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status) }
     }
 }

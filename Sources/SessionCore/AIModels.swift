@@ -195,7 +195,7 @@ public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsag
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
     case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
-    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth, invalidAttachment, imageNotSupported, oauthUnavailable
+    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth, invalidAttachment, imageNotSupported, oauthUnavailable, secretVaultMigration
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
@@ -215,6 +215,7 @@ public enum AIError: Error, LocalizedError, Equatable, Sendable {
         case .http(let code): "AI 请求失败（HTTP \(code)）。401/403：认证；404：地址或模型；429：限流；5xx：服务异常 / AI HTTP error."
         case .network(let code): "AI 网络请求失败（\(code)），请检查地址、网络和系统代理 / AI network error."
         case .storageUnavailable: "无法安全读写 AI 数据或钥匙串；未覆盖原数据 / AI storage or Keychain is unavailable."
+        case .secretVaultMigration: "AI 密钥库迁移未完成，旧条目已保留。请允许系统读取原有 AI 密钥后重试。"
         case .service(let status, let code):
             switch code {
             case "insufficient_quota": "账户额度不足，请检查 API 余额与项目预算。"

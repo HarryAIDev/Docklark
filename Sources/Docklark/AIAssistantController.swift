@@ -36,6 +36,10 @@ final class AIAssistantController: NSViewController {
     private var attachments: [UUID: String] = [:]
     private var settings: AISettingsController?
     private var historyTask: Task<Void, Never>?
+    private let historyBrowser = AIHistoryBrowserView()
+    private var historyVisible = false
+    private var historySurfaces: [NSView] = []
+    private var historyButton: NSButton?
     private var previewTask: Task<Void, Never>?
     private var ended = false
 
@@ -69,8 +73,8 @@ final class AIAssistantController: NSViewController {
             button.widthAnchor.constraint(equalToConstant: 25).isActive = true
             return button
         }
-        let new = icon("新建对话", "plus", "Docklark.AI.New") { [weak self] in self?.model.newConversation() }
-        let history = icon("对话历史", "clock.arrow.circlepath", "Docklark.AI.History") { [weak self] in self?.historyMenu() }
+        let new = icon("新建对话", "plus", "Docklark.AI.New") { [weak self] in self?.closeHistory(); self?.model.newConversation() }
+        let history = icon("对话历史", "clock.arrow.circlepath", "Docklark.AI.History") { [weak self] in self?.toggleHistory() }; historyButton = history
         let settings = icon("AI 设置", "gearshape", "Docklark.AI.Settings") { [weak self] in self?.showSettings() }
         runtimePicker.addItems(withTitles: ["内置助手", "Codex"]); runtimePicker.controlSize = .small; runtimePicker.isBordered = false
         runtimePicker.identifier = .init("Docklark.AI.Agent"); runtimePicker.setAccessibilityLabel("AI Agent")
@@ -180,7 +184,21 @@ final class AIAssistantController: NSViewController {
             }
             starters.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: starters.widthAnchor).isActive = true
         }
-        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, starters, conversation, composerBox, status])
+        historySurfaces = [targetLabel, directoryRow, starters, conversation, composerBox, status]
+        historyBrowser.isHidden = true
+        historyBrowser.onClose = { [weak self] in self?.closeHistory() }
+        historyBrowser.loader = { [weak self] offset in
+            guard let self, !ended else { throw CancellationError() }
+            await model.flush(); return try await model.store.history.browse(offset: offset)
+        }
+        historyBrowser.onOpen = { [weak self] in self?.openHistory($0) }
+        historyBrowser.onRename = { [weak self] id, title in
+            guard let self, !ended else { throw CancellationError() }; try await model.renameHistory(id, title: title)
+        }
+        historyBrowser.onDelete = { [weak self] id in
+            guard let self, !ended else { throw CancellationError() }; try await model.deleteHistory(id)
+        }
+        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, historyBrowser, starters, conversation, composerBox, status])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9; root.detachesHiddenViews = true; root.distribution = .fill
         for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         pin(root, to: view, inset: 12)
@@ -238,7 +256,8 @@ final class AIAssistantController: NSViewController {
         targetLabel.stringValue = (model.environment?.title ?? "") + " · " + (model.environment?.endpoint ?? toolText("未关联终端", "No terminal"))
         if let actual = model.verifiedForegroundTarget { targetLabel.stringValue += "\n实际目标：" + actual.username + "@" + actual.hostname }
         targetLabel.toolTip = toolText("这里显示连接入口；堡垒机、二次 SSH 或容器环境可能不同。", "This is the connection entry; a nested SSH, bastion or container may have a different environment.")
-        runtimePicker.selectItem(at: model.usingCodex ? 1 : 0); runtimePicker.isEnabled = !model.isGenerating
+        runtimePicker.selectItem(at: model.usingCodex ? 1 : 0); runtimePicker.isEnabled = !model.isGenerating && !historyVisible
+        historyButton?.isEnabled = !model.isGenerating
         let signature = (model.usingCodex ? "codex" : "builtin") + CodexConfiguration.shared.models.joined() + (model.provider.map { $0.id.uuidString + $0.model } ?? "") + model.store.configuration.providers.map { $0.id.uuidString + $0.name + model.store.modelIDs(for: $0).joined() }.joined()
         if signature != pickerSignature || providerPicker.numberOfItems == 0 {
             pickerSignature = signature; providerPicker.removeAllItems()
@@ -311,6 +330,8 @@ final class AIAssistantController: NSViewController {
         messages.layoutSubtreeIfNeeded()
         if changedConversation { scroll.returnToLatest(animated: false) }
         else { scroll.contentDidChange() }
+        historyBrowser.updateConnection(endpoint: model.environment?.endpoint, profileID: model.environment?.profileID, currentID: model.activeID)
+        if historyVisible { historySurfaces.forEach { $0.isHidden = true } }
     }
     private func send() {
         guard !ended, let id = model.activeID else { return }
@@ -440,52 +461,38 @@ final class AIAssistantController: NSViewController {
         let command = QuickCommand(name: String(text.split(separator: "\n").first?.prefix(60) ?? "AI"), text: text, mode: .preview)
         if let edited = editCommand(store: workspace.store, existing: command) { _ = workspace.store.upsert(edited) }
     }
-    private func historyMenu() {
-        let menu = NSMenu()
-        menu.addItem(ActionMenuItem(toolText("打开本连接的历史…", "Open history for this connection…")) { [weak self] in self?.openHistory() })
-        menu.addItem(ActionMenuItem(toolText("重命名当前对话…", "Rename conversation…")) { [weak self] in self?.rename() })
-        menu.addItem(ActionMenuItem(toolText("删除当前对话…", "Delete conversation…")) { [weak self] in self?.deleteConversation() })
-        menu.popUp(positioning: nil, at: NSPoint(x: 10, y: view.bounds.height - 35), in: view)
+    private func toggleHistory() {
+        guard !model.isGenerating else { return }
+        if historyVisible { closeHistory(); return }
+        historyVisible = true; historyBrowser.isHidden = false; refresh(); historyBrowser.reload()
+        view.window?.makeFirstResponder(historyBrowser.search)
     }
-    private func openHistory() {
+    private func closeHistory() {
+        guard historyVisible else { return }
+        historyVisible = false; historyTask?.cancel(); historyBrowser.cancel(); historyBrowser.isHidden = true
+        historySurfaces.forEach { $0.isHidden = false }; refresh()
+    }
+    private func openHistory(_ entry: AIHistorySummary) {
         guard !model.isGenerating else { return }
         historyTask?.cancel()
-        let environment = model.environment
+        let target = model.environment?.target, endpoint = model.environment?.endpoint, profile = model.environment?.profileID
         historyTask = Task { [weak self] in
             guard let self else { return }
             do {
-                await model.flush(); let listing = try await model.store.history.list(limit: 500)
-                guard !ended, !Task.isCancelled, model.environment == environment else { return }
-                let choices = listing.conversations.filter { $0.endpoint == environment?.endpoint && $0.profileID == environment?.profileID }
-                guard !choices.isEmpty else { model.setNotice(toolText("本连接暂无可读取的历史记录。", "No readable history for this connection.")); return }
-                let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 560, height: 28), pullsDown: false)
-                for choice in choices { let item = NSMenuItem(title: choice.updatedAt.formatted(date: .numeric, time: .shortened) + " · " + choice.title, action: nil, keyEquivalent: ""); item.representedObject = choice.id; picker.menu?.addItem(item) }
-                let alert = NSAlert(); alert.messageText = toolText("本机聊天历史", "Local conversation history")
-                alert.informativeText = (environment?.endpoint ?? "") + "\n" + toolText("无法读取：\(listing.failed)；仅列出最近 500 个记录中的本连接对话。损坏文件保留。", "Unreadable: \(listing.failed). Showing this connection within the latest 500 records; damaged files are preserved.")
-                alert.accessoryView = picker; alert.addButton(withTitle: toolText("打开", "Open")); alert.addButton(withTitle: toolText("取消", "Cancel"))
-                if alert.runModal() == .alertFirstButtonReturn, let id = picker.selectedItem?.representedObject as? UUID {
-                    let selected = try await model.store.history.load(id)
-                    guard !ended, !Task.isCancelled, model.environment == environment else { return }
-                    _ = model.restore(selected)
-                }
-            } catch { model.setNotice(AIError.storageUnavailable.localizedDescription) }
+                let conversation = try await model.store.history.load(entry.id)
+                guard !ended, !Task.isCancelled, historyVisible, model.environment?.target == target,
+                      model.environment?.endpoint == endpoint, model.environment?.profileID == profile else { return }
+                if model.restore(conversation) { closeHistory() }
+                else { historyBrowser.showPreview(conversation) }
+            } catch {
+                guard !ended, !Task.isCancelled else { return }; historyBrowser.showError(AIError.invalidHistory.localizedDescription)
+            }
         }
-    }
-    private func rename() {
-        guard let conversation = model.active else { return }
-        let field = NSTextField(string: conversation.title); field.frame.size = NSSize(width: 420, height: 26)
-        let alert = NSAlert(); alert.messageText = toolText("重命名对话", "Rename conversation"); alert.accessoryView = field
-        alert.addButton(withTitle: toolText("保存", "Save")); alert.addButton(withTitle: toolText("取消", "Cancel"))
-        if alert.runModal() == .alertFirstButtonReturn, model.activeID == conversation.id { model.rename(field.stringValue) }
-    }
-    private func deleteConversation() {
-        guard let conversation = model.active, confirm(toolText("删除本机对话", "Delete local conversation"), conversation.title, accept: toolText("删除", "Delete")), model.activeID == conversation.id else { return }
-        Task { [weak self] in do { try await self?.model.deleteActive() } catch { self?.model.setNotice(AIError.storageUnavailable.localizedDescription) } }
     }
     func stop() {
         displayUpdates.cancel(); scroll.stopAnimation()
         attachmentTasks.values.forEach { $0.cancel() }; attachmentTasks = [:]
-        ended = true; modelChooser?.close(); modelChooser = nil; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); model.stopAll(); model.onChanged = nil
+        ended = true; modelChooser?.close(); modelChooser = nil; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); historyBrowser.cancel(); model.stopAll(); model.onChanged = nil
         input.isEditable = false; sendButton.isEnabled = false; stopButton.isEnabled = false; retryButton.isEnabled = false
         providerPicker.isEnabled = false; NotificationCenter.default.removeObserver(self)
     }

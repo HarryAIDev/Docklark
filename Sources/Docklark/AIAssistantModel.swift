@@ -165,7 +165,16 @@ final class AIAssistantModel {
         conversations[id]?.title = String(title.prefix(100)); persist(id); onChanged?()
     }
     func deleteActive() async throws {
-        guard let id = activeID else { return }
+        guard let id = activeID else { return }; try await deleteHistory(id)
+    }
+    func renameHistory(_ id: UUID, title: String) async throws {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, runTickets[id] == nil else { throw AIError.invalidHistory }
+        await saveTasks[id]?.value
+        try await store.history.rename(id, title: value)
+        if conversations[id] != nil { conversations[id]?.title = String(value.prefix(100)); onChanged?() }
+    }
+    func deleteHistory(_ id: UUID) async throws {
         stop(id); await saveTasks[id]?.value; try await store.history.remove(id)
         conversations.removeValue(forKey: id); saveTasks.removeValue(forKey: id)
         bindings = bindings.filter { $0.value != id }; if activeID == id { newConversation() }
