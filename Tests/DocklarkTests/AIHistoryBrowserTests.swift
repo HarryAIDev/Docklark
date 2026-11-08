@@ -51,13 +51,18 @@ final class AIHistoryBrowserTests: XCTestCase {
         window.isReleasedWhenClosed = false; pin(view, to: window.contentView!, inset: 12); window.makeKeyAndOrderFront(nil)
         defer { view.cancel(); window.close() }
         view.reload(); try await wait { view.visibleEntries.count == 2 }
-        view.search.stringValue = "近期检索标记-Beta"; view.applyFilter(); XCTAssertEqual(view.visibleEntries.map(\.id), [values[1].id])
+        view.search.stringValue = "近期检索标记-Beta"
+        NSApp.sendAction(try XCTUnwrap(view.search.action), to: view.search.target, from: view.search)
+        XCTAssertNil(opened, "输入搜索词只筛选，不能立即打开首条记录")
+        XCTAssertEqual(view.visibleEntries.map(\.id), [values[1].id])
         view.scope.selectItem(at: 1); view.applyFilter(); XCTAssertTrue(view.visibleEntries.isEmpty)
         view.search.stringValue = ""; view.applyFilter(); XCTAssertEqual(view.visibleEntries.map(\.id), [values[0].id])
         view.scope.selectItem(at: 0); view.applyFilter()
         let more = try XCTUnwrap(descendants(view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.History.More" }); more.performClick(nil)
         try await wait { view.visibleEntries.count == 3 }
-        view.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false); view.openSelected(); XCTAssertEqual(opened, view.visibleEntries[1].id)
+        view.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertTrue(view.control(view.search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(opened, view.visibleEntries[1].id)
         for theme in [NSAppearance.Name.aqua, .darkAqua] {
             for width in [360.0, 540] {
                 window.appearance = NSAppearance(named: theme); window.setContentSize(NSSize(width: width, height: 700)); window.contentView?.layoutSubtreeIfNeeded()

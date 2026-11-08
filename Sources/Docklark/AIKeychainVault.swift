@@ -58,7 +58,7 @@ final class SystemAIKeychain: AIKeychainBackend, @unchecked Sendable {
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let rows = result as? [[String: Any]], rows.count <= 4096 else { throw AIError.storageUnavailable }
         let accounts = rows.compactMap { $0[kSecAttrAccount as String] as? String }
-        guard accounts.count == rows.count else { throw AIError.storageUnavailable }
+        guard accounts.count == rows.count, Set(accounts).count == rows.count else { throw AIError.secretVaultMigration }
         return Set(accounts)
     }
     func readLegacy(_ account: String) throws -> Data? { try read(Self.legacyService, account: account) }

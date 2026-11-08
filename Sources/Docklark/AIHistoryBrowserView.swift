@@ -34,7 +34,7 @@ final class AIHistoryBrowserView: NSView, NSTableViewDataSource, NSTableViewDele
         close.identifier = .init("Docklark.AI.History.Close"); close.setAccessibilityLabel("返回当前对话")
         append(NSStackView(views: [title, NSView(), reload, close]))
         search.placeholderString = "搜索标题和近期内容…"; search.delegate = self
-        search.target = self; search.action = #selector(openSelected)
+        search.target = self; search.action = #selector(filterChanged)
         search.identifier = .init("Docklark.AI.History.Search"); search.setAccessibilityLabel("搜索历史对话")
         search.sendsSearchStringImmediately = true; search.sendsWholeSearchString = false
         search.maximumRecents = 0; search.recentsAutosaveName = nil
@@ -88,6 +88,15 @@ final class AIHistoryBrowserView: NSView, NSTableViewDataSource, NSTableViewDele
     }
     func showError(_ text: String) { note.stringValue = text }
     func controlTextDidChange(_ obj: Notification) { applyFilter() }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) { openSelected(); return true }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            if !visibleEntries.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false); window?.makeFirstResponder(table) }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { onClose?(); return true }
+        return false
+    }
     @objc private func filterChanged() { applyFilter() }
     func applyFilter() {
         visibleEntries = entries.filter { (scope.indexOfSelectedItem == 0 || $0.belongs(to: endpoint, profileID: profileID)) && $0.matches(search.stringValue) }
