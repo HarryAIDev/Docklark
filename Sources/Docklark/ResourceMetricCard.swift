@@ -6,7 +6,16 @@ final class ResourceMetricCard: NSBox {
     init(_ title: String, symbol: String, views: [NSView], accent: NSColor = .controlAccentColor, open: (() -> Void)? = nil) {
         super.init(frame: .zero)
         boxType = .custom; titlePosition = .noTitle
-        borderColor = .clear; borderWidth = 0; fillColor = NSColor.controlBackgroundColor.blended(withFraction: 0.07, of: .labelColor) ?? .windowBackgroundColor; cornerRadius = 17
+        borderColor = .clear; borderWidth = 0; cornerRadius = 17
+        // Cards are created outside drawing callbacks, including on each detail refresh.
+        // Keep the blend dynamic so it resolves with the window, not the creation context.
+        fillColor = NSColor(name: nil) { appearance in
+            var color = NSColor.windowBackgroundColor
+            appearance.performAsCurrentDrawingAppearance {
+                color = NSColor.controlBackgroundColor.blended(withFraction: 0.07, of: .labelColor) ?? .windowBackgroundColor
+            }
+            return color
+        }
         contentViewMargins = .zero
         let content = NSStackView(views: views); content.orientation = .vertical; content.alignment = .leading; content.spacing = 7; content.detachesHiddenViews = true
         for view in views { view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
@@ -26,12 +35,6 @@ final class ResourceMetricCard: NSBox {
         if let container = contentView { pin(stack, to: container, inset: 12) }
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            fillColor = NSColor.controlBackgroundColor.blended(withFraction: 0.07, of: .labelColor) ?? .windowBackgroundColor
-        }
-    }
 }
 
 @MainActor
