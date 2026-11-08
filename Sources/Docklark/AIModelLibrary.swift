@@ -167,7 +167,7 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                let credentials = try await store.credentials(for: provider)
+                let credentials = try await store.catalogCredentials(for: provider)
                 guard !closed, requestID == ticket, !Task.isCancelled else { return }
                 status.stringValue = "正在获取模型…"
                 let list = try await client.modelCatalog(provider: provider, credentials: credentials)

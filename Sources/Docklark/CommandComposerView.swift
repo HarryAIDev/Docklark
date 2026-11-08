@@ -16,6 +16,27 @@ final class CommandComposerView: NSTextView {
     var onHistory: (() -> Void)?
     var onCompletion: (() -> Void)?
     var onDraftEdited: (() -> Void)?
+    var onAttachmentPaste: ((NSPasteboard) -> Bool)?
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        guard onAttachmentPaste != nil else { return super.readablePasteboardTypes }
+        return [.fileURL, .png, .tiff] + super.readablePasteboardTypes
+    }
+    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if !hasMarkedText(), onAttachmentPaste?(pboard) == true { return true }
+        return super.readSelection(from: pboard, type: type)
+    }
+    override func paste(_ sender: Any?) {
+        if !hasMarkedText(), onAttachmentPaste?(NSPasteboard.general) == true { return }
+        super.paste(sender)
+    }
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if onAttachmentPaste != nil, sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSImage.self], options: [.urlReadingFileURLsOnly: true]) { return .copy }
+        return super.draggingEntered(sender)
+    }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if onAttachmentPaste?(sender.draggingPasteboard) == true { return true }
+        return super.performDragOperation(sender)
+    }
     override func didChangeText() { super.didChangeText(); needsDisplay = true; onDraftEdited?() }
     func resetUndoHistory() {
         breakUndoCoalescing()
@@ -40,6 +61,9 @@ final class CommandComposerView: NSTextView {
     }
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(paste(_:)):
+            if isEditable, onAttachmentPaste != nil, NSPasteboard.general.availableType(from: [.fileURL, .png, .tiff]) != nil { return true }
+            return super.validateMenuItem(menuItem)
         case #selector(undo(_:)): return allowsUndo && isEditable && draftUndoManager.canUndo
         case #selector(redo(_:)): return allowsUndo && isEditable && draftUndoManager.canRedo
         default: return super.validateMenuItem(menuItem)

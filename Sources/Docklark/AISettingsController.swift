@@ -12,6 +12,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     let providerPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let vendorPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let advanced = NSStackView()
+    private lazy var googleOAuth = GoogleCloudOAuthSettingsView(store: store)
     let protocolPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let nameField = NSTextField()
     let baseField = NSTextField()
@@ -118,7 +119,8 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         advanced.addArrangedSubview(endpointLabel); endpointLabel.font = .systemFont(ofSize: 10); endpointLabel.textColor = .secondaryLabelColor
         endpointLabel.widthAnchor.constraint(equalTo: advanced.widthAnchor).isActive = true
         let disclosure = ActionButton("高级连接选项…") { [weak self] in self?.advanced.isHidden.toggle() }
-        let form = ToolDocumentStack(views: [heading, note, connection, models, disclosure, advanced]); form.orientation = .vertical; form.alignment = .leading; form.spacing = 14
+        googleOAuth.onAuthorized = { [weak self] in self?.fetchModels() }
+        let form = ToolDocumentStack(views: [heading, note, connection, googleOAuth, models, disclosure, advanced]); form.orientation = .vertical; form.alignment = .leading; form.spacing = 14
         form.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 14, right: 4)
         for child in form.arrangedSubviews { child.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -8).isActive = true }
         let scroll = NSScrollView(); scroll.documentView = form; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
@@ -192,6 +194,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private func load(_ id: UUID?) {
         operation?.cancel(); ticket = UUID(); let current = ticket
         draft = id.flatMap { id in store.configuration.providers.first { $0.id == id } } ?? AIProviderConfiguration()
+        googleOAuth.configure(draft)
         nameField.stringValue = draft.name; baseField.stringValue = draft.baseURL; endpointField.stringValue = draft.endpointOverride
         modelField.stringValue = draft.model; modelField.removeAllItems(); keyField.stringValue = ""; headers.string = "{}"
         modelSelection.configure(store.cachedModelIDs(for: draft), selected: Set(draft.enabledModels ?? ([draft.model] + (store.modelLibrary.recent[draft.id.uuidString] ?? [])).filter { !$0.isEmpty }), windows: draft.modelContextWindows ?? [:], detected: store.modelLibrary.capacities?[draft.id.uuidString] ?? [:])
@@ -309,10 +312,11 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             var provider = draftProvider
             if provider.model.isEmpty {
                 statusLabel.stringValue = "正在获取可用模型…"
-                let models = try await client.modelCatalog(provider: provider, credentials: credentials).filter(\.isConversation)
+                let catalogCredentials = try await store.catalogCredentials(for: provider, fallback: credentials)
+                let models = try await client.modelCatalog(provider: provider, credentials: catalogCredentials).filter(\.isConversation)
                 guard !models.isEmpty else { throw AIError.invalidConfiguration }
                 let recent = store.modelLibrary.recent[provider.id.uuidString] ?? []
-                let preferred = recent + ["gpt-6.1-terra", "gpt-6-sol", "gpt-5-mini", "claude-sonnet-4-5", "gemini-2.5-flash"]
+                let preferred = recent + ["gpt-6.1-terra", "gpt-6-sol", "gpt-5-mini", "claude-sonnet-4-5", "gemini-3.8-flash", "gemini-2.5-flash"]
                 provider.model = preferred.first(where: { id in models.contains { $0.id == id } }) ?? models.first(where: { $0.toolSupport == true })?.id ?? models[0].id
                 try store.cacheCatalog(models, providerID: provider.id)
             }
@@ -333,7 +337,8 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
     private func fetchModels() {
         guard let (provider, credentials) = capture(requireModel: false) else { return }
         run { [self] in
-            let catalog = try await client.modelCatalog(provider: provider, credentials: credentials).filter(\.isConversation)
+            let catalogCredentials = try await store.catalogCredentials(for: provider, fallback: credentials)
+            let catalog = try await client.modelCatalog(provider: provider, credentials: catalogCredentials).filter(\.isConversation)
             let models = catalog.map(\.id)
             try store.cacheCatalog(catalog, providerID: provider.id)
             let entered = modelField.stringValue
@@ -367,6 +372,6 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
             return toolText("已收到完整模型响应，连接正常。", "Received a complete model response; connection succeeded.")
         }
     }
-    func windowWillClose(_ notification: Notification) { ticket = UUID(); operation?.cancel(); operation = nil; keyField.stringValue = ""; headers.string = "{}"; agentPage.cancelPending() }
+    func windowWillClose(_ notification: Notification) { googleOAuth.cancelPending(); ticket = UUID(); operation?.cancel(); operation = nil; keyField.stringValue = ""; headers.string = "{}"; agentPage.cancelPending() }
     func present(showAgents: Bool = false) { load(store.configuration.defaultProviderID); sectionPicker.selectedSegment = showAgents ? 1 : 0; sectionChanged(); showWindow(nil); window?.makeKeyAndOrderFront(nil) }
 }

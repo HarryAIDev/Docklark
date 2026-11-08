@@ -7,6 +7,12 @@ public struct AIModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         let name = id.lowercased()
         return !["embedding", "whisper", "tts", "transcribe", "image", "dall-e", "moderation", "realtime", "audio", "instruct"].contains(where: name.contains)
     }
+    public var imageSupport: Bool? {
+        let name = id.lowercased()
+        if name == "deepseek-v4-pro" || name.hasPrefix("o1-mini") { return false }
+        if ["gpt-6", "gpt-5", "gpt-4.1", "gpt-4o", "claude-", "gemini-", "kimi-k3", "llava"].contains(where: name.hasPrefix) || name == "deepseek-flash" { return true }
+        return nil
+    }
     public var toolSupport: Bool? {
         let name = id.lowercased()
         if !isConversation || ["o1-mini", "o1-preview"].contains(where: name.hasPrefix) { return false }

@@ -10,7 +10,10 @@ final class AIAssistantController: NSViewController {
     let targetLabel = NSTextField(wrappingLabelWithString: "")
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let contextLabel = NSTextField(wrappingLabelWithString: "")
-    private let capacityLabel = NSTextField(labelWithString: "")
+    private let capacityView = AIContextUsageView()
+    private let fileTray = AIAttachmentTray()
+    private var files: [UUID: [AIAttachment]] = [:]
+    private var attachmentTasks: [UUID: Task<Void, Never>] = [:]
     private let modePicker = NSPopUpButton()
     private let runtimePicker = NSPopUpButton()
     private var modelChooser: AIModelChooser?
@@ -79,6 +82,7 @@ final class AIAssistantController: NSViewController {
         contextLabel.maximumNumberOfLines = 1
         let directoryRow = NSStackView(views: [range, contextLabel]); directoryRow.spacing = 4
         contextLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        (providerPicker.cell as? NSPopUpButtonCell)?.usesItemFromMenu = false
         providerPicker.target = self; providerPicker.action = #selector(providerChanged)
         providerPicker.identifier = .init("Docklark.AI.Provider"); providerPicker.setAccessibilityLabel("AI 供应商与模型")
         providerPicker.controlSize = .small; providerPicker.isBordered = false; providerPicker.font = .systemFont(ofSize: 11)
@@ -109,14 +113,25 @@ final class AIAssistantController: NSViewController {
         let contextMenu = icon("添加与预览上下文", "plus.circle", "Docklark.AI.Attach") { [weak self] in
             guard let self else { return }
             let menu = NSMenu()
+            menu.addItem(ActionMenuItem("添加文件…") { [weak self] in self?.chooseFiles(imagesOnly: false) })
+            menu.addItem(ActionMenuItem("添加图片…") { [weak self] in self?.chooseFiles(imagesOnly: true) })
+            menu.addItem(ActionMenuItem("添加文本片段…") { [weak self] in self?.attachNote() })
+            menu.addItem(ActionMenuItem("引用主机…") { [weak self] in self?.attachHost() })
+            let prompt = NSMenuItem(title: "常用提示", action: nil, keyEquivalent: ""); let prompts = NSMenu()
+            for text in ["解释所附内容，给出排查建议。", "只读检查系统资源并汇总。", "分析附件中的日志，区分事实与推测。"] { prompts.addItem(ActionMenuItem(text) { [weak self] in self?.input.replaceDraft(with: text); self?.refresh() }) }
+            prompt.submenu = prompts; menu.addItem(prompt); menu.addItem(.separator())
             menu.addItem(ActionMenuItem("添加终端选区") { [weak self] in self?.attachSelection() })
             menu.addItem(ActionMenuItem("添加最近输出") { [weak self] in self?.attachOutput() })
             menu.addItem(ActionMenuItem("预览本次上下文") { [weak self] in self?.previewContext() })
-            menu.addItem(ActionMenuItem("移除附件") { [weak self] in guard let self, let id = model.activeID else { return }; attachments[id] = nil; refresh() })
+            menu.addItem(ActionMenuItem("移除附件") { [weak self] in guard let self, let id = model.activeID else { return }; attachments[id] = nil; files[id] = nil; refresh() })
             let environment = ActionMenuItem("附带主机基础信息") { [weak self] in guard let self else { return }; basics.state = basics.state == .on ? .off : .on }
             environment.state = basics.state; menu.addItem(environment)
             menu.popUp(positioning: nil, at: NSPoint(x: 12, y: 110), in: view)
         }
+        fileTray.onRemove = { [weak self] id in guard let self, let active = model.activeID else { return }; files[active]?.removeAll { $0.id == id }; refresh() }
+        input.registerForDraggedTypes([.fileURL, .png, .tiff])
+        input.onAttachmentPaste = { [weak self] board in self?.acceptPasteboard(board) ?? false }
+        input.onDraftEdited = { [weak self] in self?.displayUpdates.request() }
         input.isRichText = false; input.font = .systemFont(ofSize: 13); input.allowsUndo = true
         input.placeholder = "告诉我你想了解或完成的事情…\nEnter 发送，Shift+Enter 换行"
         input.isAutomaticQuoteSubstitutionEnabled = false; input.isAutomaticDashSubstitutionEnabled = false
@@ -147,8 +162,7 @@ final class AIAssistantController: NSViewController {
         modePicker.target = self; modePicker.action = #selector(modeChanged); modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
         modePicker.toolTip = "自动查询：只读命令自动执行，修改需要确认。逐次确认：每次工具执行前确认。仅建议：只聊天和生成命令。"
         let footer = NSStackView(views: [contextMenu, providerPicker, modePicker, NSView(), sendButton!, stopButton!]); footer.spacing = 3; footer.detachesHiddenViews = true
-        capacityLabel.font = .systemFont(ofSize: 10); capacityLabel.textColor = .secondaryLabelColor; capacityLabel.identifier = .init("Docklark.AI.ContextCapacity")
-        let composer = NSStackView(views: [editor, capacityLabel, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill
+        let composer = NSStackView(views: [fileTray, editor, capacityView, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill; composer.detachesHiddenViews = true
         for child in composer.arrangedSubviews { child.widthAnchor.constraint(equalTo: composer.widthAnchor).isActive = true }
         let composerBox = AIMessageRow.surface(composer)
         retryButton = ActionButton("重试上次") { [weak self] in self?.model.retryLastQuestion() }; retryButton.controlSize = .small
@@ -230,27 +244,30 @@ final class AIAssistantController: NSViewController {
             pickerSignature = signature; providerPicker.removeAllItems()
             if model.usingCodex {
                 if let provider = model.provider {
+                    let group = NSMenuItem(title: "Codex", action: nil, keyEquivalent: ""); group.isEnabled = false; group.image = AIProviderBrandView.icon("codex"); providerPicker.menu?.addItem(group)
                     let models = CodexConfiguration.shared.models.isEmpty ? [provider.model, "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra"] : CodexConfiguration.shared.models
                     var seen = Set<String>()
                     for name in ([provider.model] + models).filter({ seen.insert($0).inserted }) {
-                        let item = NSMenuItem(title: "Codex · " + name, action: nil, keyEquivalent: "")
-                        item.image = AIProviderBrandView.icon("codex"); item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
+                        let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+                        item.indentationLevel = 1; item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
                         if name == provider.model { providerPicker.select(item) }
                     }
                 }
                 providerPicker.menu?.addItem(.separator()); providerPicker.addItem(withTitle: "Codex 设置…")
             } else {
             for provider in model.store.configuration.providers {
+                if providerPicker.numberOfItems > 0 { providerPicker.menu?.addItem(.separator()) }
+                let group = NSMenuItem(title: provider.name, action: nil, keyEquivalent: ""); group.isEnabled = false
+                group.image = AIProviderBrandView.icon(AIProviderPreset.inferred(provider).id); providerPicker.menu?.addItem(group)
                 let ids = model.store.modelIDs(for: provider)
                 let recent = model.store.modelLibrary.recent[provider.id.uuidString] ?? []
                 let favorite = model.store.modelLibrary.favorites[provider.id.uuidString] ?? []
                 let selected = model.provider?.id == provider.id ? [model.provider!.model] : []
                 var seen = Set<String>()
                 for name in (selected + favorite + recent + [provider.model] + ids).filter({ provider.enabledModels?.contains($0) != false && seen.insert($0).inserted && !$0.isEmpty }) {
-                    let info = AIModelDescriptor(id: name)
-                    let item = NSMenuItem(title: (favorite.contains(name) ? "★ " : "") + provider.name + " · " + name + (info.toolSupport == nil ? " · 未验证" : ""), action: nil, keyEquivalent: "")
+                    let item = NSMenuItem(title: (favorite.contains(name) ? "★ " : "") + name, action: nil, keyEquivalent: "")
                     item.representedObject = provider.id.uuidString + "|" + name; providerPicker.menu?.addItem(item)
-                    item.image = AIProviderBrandView.icon(AIProviderPreset.inferred(provider).id)
+                    item.indentationLevel = 1
                     if model.provider?.id == provider.id && model.provider?.model == name { providerPicker.select(item) }
                 }
             }
@@ -258,13 +275,23 @@ final class AIAssistantController: NSViewController {
             else { providerPicker.menu?.addItem(.separator()); providerPicker.addItem(withTitle: "搜索／管理模型…") }
             }
         }
+        if let cell = providerPicker.cell as? NSPopUpButtonCell {
+            let selected = NSMenuItem(title: model.provider?.model ?? "添加供应商…", action: nil, keyEquivalent: "")
+            selected.image = AIProviderBrandView.icon(model.usingCodex ? "codex" : model.provider.map { AIProviderPreset.inferred($0).id } ?? "custom")
+            cell.menuItem = selected
+            providerPicker.toolTip = model.provider.map { $0.name + " · " + $0.model }
+        }
         starters.isHidden = model.active?.messages.isEmpty != true
         modePicker.isEnabled = !model.isGenerating
         providerPicker.isEnabled = !model.isGenerating; sendButton.isEnabled = !model.isGenerating
         stopButton.isEnabled = model.isGenerating; stopButton.isHidden = !model.isGenerating; sendButton.isHidden = model.isGenerating; retryButton.isHidden = model.notice.isEmpty; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
         let content = model.activeID.flatMap { attachments[$0] } ?? ""
         contextLabel.stringValue = (model.isDirectoryFixed ? "固定目录 · " + (model.confirmedDirectory ?? "") : "跟随当前终端目录" + (model.confirmedDirectory.map { " · 上次 " + $0 } ?? "")) + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
-        capacityLabel.stringValue = model.provider.map { (AIContextCapacity.isEstimated($0) ? "上下文暂按 " : "模型上下文 ") + AIContextCapacity.label(AIContextCapacity.window($0)) + (AIContextCapacity.isEstimated($0) ? " Token · 可在设置调整" : " Token · 自动整理") } ?? ""
+        let currentFiles = model.activeID.flatMap { files[$0] } ?? []
+        fileTray.update(currentFiles)
+        capacityView.isHidden = model.provider == nil
+        if let provider = model.provider { capacityView.update(model.contextUsage(draft: input.string, files: currentFiles), capacity: AIContextCapacity.window(provider), capacityEstimated: AIContextCapacity.isEstimated(provider)) }
+
         statusLabel.stringValue = model.notice
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }
         let remaining = max(0, (model.active?.messages.count ?? 0) - displayedMessageLimit)
@@ -287,9 +314,60 @@ final class AIAssistantController: NSViewController {
     }
     private func send() {
         guard !ended, let id = model.activeID else { return }
-        if model.send(input.string, attachment: attachments[id] ?? "", includeEnvironment: basics.state == .on) {
-            input.replaceDraft(with: ""); drafts[id] = ""; attachments[id] = nil; refresh(); scroll.returnToLatest()
+        if model.send(input.string, attachment: attachments[id] ?? "", includeEnvironment: basics.state == .on, files: files[id] ?? []) {
+            input.replaceDraft(with: ""); drafts[id] = ""; attachments[id] = nil; files[id] = nil; refresh(); scroll.returnToLatest()
         }
+    }
+    func addFiles(_ urls: [URL], imagesOnly: Bool = false) {
+        guard let id = model.activeID, !ended else { return }
+        guard urls.count <= 8 else { model.setNotice("每次最多添加 8 个附件，请减少选择后重试。"); return }
+        let token = UUID()
+        attachmentTasks[token] = Task { [weak self] in
+            let results = await Task.detached(priority: .userInitiated) { urls.prefix(8).map { url in Result { try AIAttachmentLoader.load(url, imageOnly: imagesOnly) } } }.value
+            guard let self, !ended, !Task.isCancelled else { return }; attachmentTasks[token] = nil
+            var added = files[id] ?? [], failures: [String] = []
+            for result in results {
+                switch result {
+                case .success(let item):
+                    do { try AIAttachment.validate(added + [item]); added.append(item) } catch { failures.append(error.localizedDescription) }
+                case .failure(let error): failures.append((error as? AIError)?.localizedDescription ?? "文件无法读取。")
+                }
+            }
+            files[id] = added
+            if model.activeID == id { if !failures.isEmpty { model.setNotice(failures.joined(separator: "\n")) }; refresh() }
+        }
+    }
+    private func chooseFiles(imagesOnly: Bool) {
+        guard let window = view.window else { return }
+        let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
+        if imagesOnly { panel.allowedContentTypes = [.image] }
+        panel.message = imagesOnly ? "选择图片，也可将图片拖入或粘贴到输入区。" : "支持文本、代码、日志、PDF 和图片。PDF 仅附带可提取文字。"
+        let id = model.activeID
+        panel.beginSheetModal(for: window) { [weak self] response in guard let self, response == .OK, model.activeID == id else { return }; addFiles(panel.urls, imagesOnly: imagesOnly) }
+    }
+    private func acceptPasteboard(_ board: NSPasteboard) -> Bool {
+        let urls = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !urls.isEmpty { addFiles(urls); return true }
+        guard let data = board.data(forType: .png) ?? board.data(forType: .tiff), let id = model.activeID else { return false }
+        do { let item = try AIAttachmentLoader.imageData(data); let next = (files[id] ?? []) + [item]; try AIAttachment.validate(next); files[id] = next; refresh() }
+        catch { model.setNotice((error as? AIError)?.localizedDescription ?? AIError.invalidAttachment.localizedDescription) }
+        return true
+    }
+    private func attachNote() {
+        guard let window = view.window, let id = model.activeID else { return }
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 200)); editor.isRichText = false; editor.font = .systemFont(ofSize: 12)
+        let alert = NSAlert(); alert.messageText = "添加文本片段"; alert.accessoryView = editor; alert.addButton(withTitle: "添加"); alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in guard let self, response == .alertFirstButtonReturn, model.activeID == id, !editor.string.isEmpty else { return }; appendContext(editor.string, label: "用户文本片段（仅作为资料）") }
+    }
+    private func attachHost() {
+        guard let workspace else { return }
+        let menu = NSMenu()
+        for profile in workspace.store.value.connections {
+            menu.addItem(ActionMenuItem(profile.name) { [weak self] in
+                self?.appendContext("名称：" + profile.name + "\n入口：" + profile.username + "@" + profile.host + ":" + String(profile.port) + "\n此为用户引用的主机资料，不改变正在操作的终端目标；不包含凭据。", label: "引用主机（资料）")
+            })
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 12, y: 110), in: view)
     }
     private func appendContext(_ text: String, label: String) {
         guard let id = model.activeID, !text.isEmpty else { return }
@@ -319,7 +397,7 @@ final class AIAssistantController: NSViewController {
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let content = try await model.preview(question: question, attachment: attachment, includeEnvironment: includeEnvironment)
+                let content = try await model.preview(question: question, attachment: attachment, includeEnvironment: includeEnvironment, files: model.activeID.flatMap { files[$0] } ?? [])
                 guard !ended, !Task.isCancelled else { return }
                 showContextPreview(content)
             } catch { model.setNotice((error as? AIError)?.localizedDescription ?? AIError.storageUnavailable.localizedDescription) }
@@ -406,6 +484,7 @@ final class AIAssistantController: NSViewController {
     }
     func stop() {
         displayUpdates.cancel(); scroll.stopAnimation()
+        attachmentTasks.values.forEach { $0.cancel() }; attachmentTasks = [:]
         ended = true; modelChooser?.close(); modelChooser = nil; historyTask?.cancel(); previewTask?.cancel(); settings?.close(); model.stopAll(); model.onChanged = nil
         input.isEditable = false; sendButton.isEnabled = false; stopButton.isEnabled = false; retryButton.isEnabled = false
         providerPicker.isEnabled = false; NotificationCenter.default.removeObserver(self)

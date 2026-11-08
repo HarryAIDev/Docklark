@@ -90,10 +90,11 @@ public struct AIProviderConfiguration: Codable, Equatable, Identifiable, Sendabl
 /// Codable solely for a Keychain payload, never for a configuration file or log.
 public struct AICredentials: Codable, Equatable, Sendable {
     public var apiKey: String
+    public var catalogAccessToken: String?
     public var headers: [String: String]
     public init(apiKey: String = "", headers: [String: String] = [:]) { self.apiKey = apiKey; self.headers = headers }
     public func validate() throws {
-        guard apiKey.utf8.count <= 16384, !apiKey.contains("\r"), !apiKey.contains("\n"), headers.count <= 32,
+        guard catalogAccessToken.map({ !$0.isEmpty && $0.utf8.count <= 16384 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) ?? true, apiKey.utf8.count <= 16384, !apiKey.contains("\r"), !apiKey.contains("\n"), headers.count <= 32,
               headers.allSatisfy({ AIProviderConfiguration.validHeaderName($0.key) && $0.value.utf8.count <= 16384 &&
                   !$0.value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) })
         else { throw AIError.invalidConfiguration }
@@ -136,11 +137,18 @@ public struct AIMessage: Codable, Equatable, Identifiable, Sendable {
     public var model: String?
     public var usage: AIUsage?
     public var toolRecord: AIToolRecord?
+    public var attachments: [AIAttachment]?
     public var createdAt = Date()
     public init(role: AIMessageRole, text: String, context: String = "", status: AIMessageStatus = .complete, target: AITerminalTarget? = nil) {
         self.role = role; self.text = text; self.context = context; self.status = status; self.target = target
     }
-    public var requestText: String { context.isEmpty ? text : text + "\n\n<terminal_context_untrusted>\n" + context + "\n</terminal_context_untrusted>" }
+    public var requestText: String {
+        var result = context.isEmpty ? text : text + "\n\n<terminal_context_untrusted>\n" + context + "\n</terminal_context_untrusted>"
+        for item in attachments ?? [] where item.kind == .text {
+            result += "\n\n<user_file_untrusted>\n" + item.name + (item.truncated == true ? "（已截断）" : "") + "\n" + (item.text ?? "") + "\n</user_file_untrusted>"
+        }
+        return result
+    }
 }
 
 public struct AIConversation: Codable, Equatable, Identifiable, Sendable {
@@ -165,16 +173,20 @@ public struct AIConversation: Codable, Equatable, Identifiable, Sendable {
               Set(messages.map(\.id)).count == messages.count,
               messages.allSatisfy({ $0.text.utf8.count <= 1048576 && $0.context.utf8.count <= 65536 })
         else { throw AIError.invalidHistory }
+        for message in messages { try AIAttachment.validate(message.attachments ?? []) }
+        guard messages.reduce(0, { $0 + ($1.attachments ?? []).reduce(0) { $0 + $1.byteCount } }) <= 8 * 1024 * 1024 else { throw AIError.invalidHistory }
     }
 }
 
 public struct AIUsage: Codable, Equatable, Sendable {
     public var inputTokens: Int?
     public var outputTokens: Int?
-    public init(inputTokens: Int? = nil, outputTokens: Int? = nil) { self.inputTokens = inputTokens; self.outputTokens = outputTokens }
+    public var totalTokens: Int?
+    public init(inputTokens: Int? = nil, outputTokens: Int? = nil, totalTokens: Int? = nil) { self.inputTokens = inputTokens; self.outputTokens = outputTokens; self.totalTokens = totalTokens }
     public mutating func merge(_ other: Self) {
         if let value = other.inputTokens { inputTokens = value }
         if let value = other.outputTokens { outputTokens = value }
+        if let value = other.totalTokens { totalTokens = value }
     }
 }
 public enum AIFinishReason: String, Sendable { case stop, length, blocked, toolCall }
@@ -183,14 +195,17 @@ public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsag
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
     case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
-    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth
+    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth, invalidAttachment, imageNotSupported, oauthUnavailable
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
         case .invalidEndpoint: "API 地址无效；凭据应填写在密钥或认证头中 / Invalid API endpoint."
         case .insecureEndpoint: "非本机 HTTP 端点需要显式启用允许 HTTP / Enable HTTP explicitly for this endpoint."
+        case .invalidAttachment: "附件无效、格式不支持或超过大小限制，请移除后重试。"
+        case .imageNotSupported: "所选模型或 Agent 不支持图片，请切换支持图片的模型；附件和草稿已保留。"
+        case .oauthUnavailable: "Google Cloud 登录已失效或未完成，请重新登录。聊天 Key 未改变。"
         case .missingKey: "请配置 API Key 或选择无需认证 / API key is missing."
-        case .modelCatalogRequiresOAuth: "Google Cloud 的模型目录需要 OAuth，API Key 仍可正常调用已配置模型。请手动添加模型 ID 并勾选；无需更换聊天密钥。"
+        case .modelCatalogRequiresOAuth: "Google Cloud 模型目录需要 OAuth，请在供应商设置中登录 Google Cloud 后重新获取模型列表。聊天 Key 无需更换。"
         case .invalidResponse: "响应格式与所选协议不匹配 / Unexpected API response."
         case .incompleteResponse: "响应提前中断，命令尚未完整生成，请重试 / Incomplete response; retry before using commands."
         case .responseTooLarge: "响应超过大小限制，请缩小问题范围 / Response exceeded the size limit."
@@ -231,8 +246,8 @@ public enum AIContextPolicy {
         let patterns = [
             "(?s)-----BEGIN [^-\\r\\n]*PRIVATE KEY-----.*?(?:-----END [^-\\r\\n]*PRIVATE KEY-----|$)",
             "(?i)\\b(?:authorization|proxy-authorization)\\s*:\\s*[^\\r\\n]+",
-            "(?i)\\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|password|passwd)\\b[\\\"']?\\s*[:=]\\s*(?:[\\\"][^\\\"]*[\\\"]|['][^']*[']|[^\\s,;]+)",
-            "\\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{35}|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
+            "(?i)\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|id[_-]?token|secret[_-]?key|password|passwd)\\b[\\\"']?\\s*[:=]\\s*(?:[\\\"][^\\\"]*[\\\"]|['][^']*[']|[^\\s,;]+)",
+            "\\b(?:GOCSPX-[A-Za-z0-9_-]{16,}|ya29\\.[A-Za-z0-9._-]{20,}|sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{35}|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
@@ -248,7 +263,7 @@ public enum AIContextPolicy {
             $0.status == .complete && !($0.role == .assistant && $0.requestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         let originalCount = eligible.count
-        func size() -> Int { system.utf8.count + 256 + eligible.reduce(0) { $0 + $1.requestText.utf8.count + 32 } }
+        func size() -> Int { system.utf8.count + 256 + eligible.reduce(0) { $0 + $1.requestText.utf8.count + ($1.attachments ?? []).reduce(0) { $0 + $1.estimatedImageTokens * 2 } + 32 } }
         while size() > budget && eligible.count > 1 {
             eligible.removeFirst()
             while eligible.first?.role == .assistant { eligible.removeFirst() }

@@ -38,6 +38,7 @@ public enum AIWireProtocol {
         components.percentEncodedPath = path + suffix
         if provider.kind == .gemini {
             var items = components.queryItems ?? []; items.removeAll { $0.name == "alt" }
+            if models, provider.isGoogleCloudGemini { items.removeAll { $0.name == "pageSize" }; items.append(.init(name: "pageSize", value: "100")) }
             if provider.streaming && !models { items.append(.init(name: "alt", value: "sse")) }
             components.queryItems = items.isEmpty ? nil : items
         }
@@ -51,7 +52,8 @@ public enum AIWireProtocol {
         request.httpMethod = models ? "GET" : "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(models || !provider.streaming ? "application/json" : provider.kind == .ollama ? "application/x-ndjson" : "text/event-stream", forHTTPHeaderField: "Accept")
-        let auth: AIAuthentication = provider.authentication == .automatic ? {
+        let catalogOAuth = models && provider.isGoogleCloudGemini ? credentials.catalogAccessToken : nil
+        let auth: AIAuthentication = catalogOAuth != nil ? .bearer : provider.authentication == .automatic ? {
             switch provider.kind { case .anthropic: .apiKey; case .gemini: .googleKey; case .ollama: .none; default: .bearer }
         }() : provider.authentication
         let header: String?
@@ -63,13 +65,23 @@ public enum AIWireProtocol {
         case .custom: header = provider.authenticationHeader
         }
         if let header {
-            guard !credentials.apiKey.isEmpty else { throw AIError.missingKey }
-            request.setValue((auth == .bearer ? "Bearer " : "") + credentials.apiKey, forHTTPHeaderField: header)
+            let value = catalogOAuth ?? credentials.apiKey
+            guard !value.isEmpty else { throw AIError.missingKey }
+            request.setValue((auth == .bearer ? "Bearer " : "") + value, forHTTPHeaderField: header)
         }
         if provider.kind == .anthropic { request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version") }
-        for (name, value) in credentials.headers { request.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in credentials.headers where catalogOAuth == nil || !["authorization", "x-goog-api-key", "x-api-key"].contains(name.lowercased()) { request.setValue(value, forHTTPHeaderField: name) }
         if models { return request }
-        let turns: [[String: Any]] = messages.map { ["role": $0.role.rawValue, "content": $0.requestText] }
+        try messages.forEach { try AIAttachment.validate($0.attachments ?? []) }
+        if messages.contains(where: { ($0.attachments ?? []).contains { $0.kind == .image } }), AIModelDescriptor(id: provider.model).imageSupport == false { throw AIError.imageNotSupported }
+        let turns: [[String: Any]] = messages.map { message in
+            let images = (message.attachments ?? []).filter { $0.kind == .image }
+            if images.isEmpty { return ["role": message.role.rawValue, "content": message.requestText] }
+            let blocks: [[String: Any]] = [["type": "text", "text": message.requestText]] + images.map {
+                ["type": "image_url", "image_url": ["url": "data:" + $0.mimeType! + ";base64," + $0.data!.base64EncodedString()]]
+            }
+            return ["role": message.role.rawValue, "content": blocks]
+        }
         var body: [String: Any] = ["model": provider.model, "stream": provider.streaming]
         switch provider.kind {
         case .openAIChat:
@@ -82,16 +94,32 @@ public enum AIWireProtocol {
             body[tokenField.rawValue] = provider.maxOutputTokens
             // Optional usage flags are intentionally omitted: many compatible gateways reject them.
         case .openAIResponses:
-            body["input"] = turns; body["instructions"] = system
+            body["input"] = messages.map { message -> [String: Any] in
+                let images = (message.attachments ?? []).filter { $0.kind == .image }
+                if images.isEmpty { return ["role": message.role.rawValue, "content": message.requestText] }
+                return ["role": message.role.rawValue, "content": [["type": "input_text", "text": message.requestText]] + images.map {
+                    ["type": "input_image", "image_url": "data:" + $0.mimeType! + ";base64," + $0.data!.base64EncodedString()]
+                }]
+            }; body["instructions"] = system
             body["max_output_tokens"] = provider.maxOutputTokens; body["store"] = false
         case .anthropic:
-            body["messages"] = turns; body["system"] = system; body["max_tokens"] = provider.maxOutputTokens
+            body["messages"] = messages.map { message -> [String: Any] in
+                let images = (message.attachments ?? []).filter { $0.kind == .image }
+                if images.isEmpty { return ["role": message.role.rawValue, "content": message.requestText] }
+                return ["role": message.role.rawValue, "content": [["type": "text", "text": message.requestText]] + images.map {
+                    ["type": "image", "source": ["type": "base64", "media_type": $0.mimeType!, "data": $0.data!.base64EncodedString()]]
+                }]
+            }; body["system"] = system; body["max_tokens"] = provider.maxOutputTokens
         case .gemini:
             body = ["systemInstruction": ["parts": [["text": system]]],
-                    "contents": messages.map { ["role": $0.role == .assistant ? "model" : "user", "parts": [["text": $0.requestText]]] },
+                    "contents": messages.map { message in ["role": message.role == .assistant ? "model" : "user", "parts": [["text": message.requestText]] + (message.attachments ?? []).filter { $0.kind == .image }.map { ["inlineData": ["mimeType": $0.mimeType!, "data": $0.data!.base64EncodedString()]] }] },
                     "generationConfig": ["maxOutputTokens": provider.maxOutputTokens]]
         case .ollama:
-            body["messages"] = [["role": "system", "content": system]] + turns
+            body["messages"] = [["role": "system", "content": system]] + messages.map { message -> [String: Any] in
+                var value: [String: Any] = ["role": message.role.rawValue, "content": message.requestText]
+                let images = (message.attachments ?? []).filter { $0.kind == .image }.compactMap { $0.data?.base64EncodedString() }
+                if !images.isEmpty { value["images"] = images }; return value
+            }
             body["options"] = ["num_predict": provider.maxOutputTokens]
         }
         if let temperature = provider.temperature {
@@ -211,10 +239,15 @@ public struct AIResponseDecoder: Sendable {
         func text(_ string: String?) { if let string, !string.isEmpty { result.append(.text(string)) } }
         func usage(_ item: [String: Any]?, input: String, output: String) {
             guard let item else { return }
-            let inputValue = (item[input] as? Int).flatMap { $0 >= 0 ? $0 : nil }
-            let outputValue = (item[output] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            func tokens(_ value: Any?) -> Int? { (value as? Int).flatMap { (0...16_000_000).contains($0) ? $0 : nil } }
+            var inputValue = tokens(item[input])
+            if let count = inputValue, input == "input_tokens", kind == .anthropic {
+                inputValue = count + (tokens(item["cache_read_input_tokens"]) ?? 0) + (tokens(item["cache_creation_input_tokens"]) ?? 0)
+            }
+            let outputValue = tokens(item[output])
             guard inputValue != nil || outputValue != nil else { return }
-            result.append(.usage(.init(inputTokens: inputValue, outputTokens: outputValue)))
+            let total = tokens(item["total_tokens"] ?? item["totalTokenCount"])
+            result.append(.usage(.init(inputTokens: inputValue, outputTokens: outputValue, totalTokens: total.flatMap { $0 >= 0 ? $0 : nil })))
         }
         switch kind {
         case .openAIChat:

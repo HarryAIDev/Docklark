@@ -97,13 +97,13 @@ actor AIHistoryStore {
         try conversation.validate()
         let revision = (revisions[conversation.id] ?? 0) + 1; revisions[conversation.id] = revision
         let plain = try JSONEncoder().encode(conversation)
-        guard plain.count <= 8 * 1024 * 1024 else { throw AIError.responseTooLarge }
+        guard plain.count <= 32 * 1024 * 1024 else { throw AIError.responseTooLarge }
         let key = SymmetricKey(data: try await vault.historyKey())
         // Awaiting the Keychain may allow a later save/delete. Never resurrect or overwrite it.
         guard revisions[conversation.id] == revision else { return }
         if FileManager.default.fileExists(atPath: file(conversation.id).path) {
             do {
-                let existing = try AIFileIO.read(file(conversation.id), limit: 8 * 1024 * 1024 + 64)
+                let existing = try AIFileIO.read(file(conversation.id), limit: 32 * 1024 * 1024 + 64)
                 _ = try AES.GCM.open(AES.GCM.SealedBox(combined: existing), using: key, authenticating: Data(conversation.id.uuidString.utf8))
             } catch { unreadable.insert(conversation.id); throw AIError.invalidHistory }
         }
@@ -112,7 +112,7 @@ actor AIHistoryStore {
     }
     func load(_ id: UUID) async throws -> AIConversation {
         do {
-            let data = try AIFileIO.read(file(id), limit: 8 * 1024 * 1024 + 64)
+            let data = try AIFileIO.read(file(id), limit: 32 * 1024 * 1024 + 64)
             let key = SymmetricKey(data: try await vault.historyKey())
             let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key, authenticating: Data(id.uuidString.utf8))
             var conversation = try JSONDecoder().decode(AIConversation.self, from: plain)
@@ -172,6 +172,11 @@ final class AIStore {
     private(set) var modelLibrary = AIModelLibrary()
     let history: AIHistoryStore
     private let vault: any AISecretVault
+    var oauthEpochs: [UUID: UUID] = [:]
+    var oauthRefreshTasks: [UUID: Task<GoogleOAuthToken, Error>] = [:]
+    func readOAuthSecret(_ account: String) async throws -> Data? { try await vault.read(account) }
+    func writeOAuthSecret(_ data: Data, account: String) async throws { guard writable(), error == nil else { throw AIError.storageUnavailable }; try await vault.write(data, account: account) }
+    func removeOAuthSecret(_ account: String) async throws { guard writable(), error == nil else { throw AIError.storageUnavailable }; try await vault.remove(account) }
     private let writable: () -> Bool
     private(set) var configuration = AIConfigurationFile()
     private(set) var error: String?
@@ -254,6 +259,6 @@ final class AIStore {
         busy = true; defer { busy = false }
         var next = configuration; next.providers.removeAll { $0.id == id }
         if next.defaultProviderID == id { next.defaultProviderID = next.providers.first?.id }
-        try persist(next); try await vault.remove(old.secretReference.uuidString)
+        try persist(next); try await vault.remove(old.secretReference.uuidString); try await disconnectGoogle(id, removeClient: true)
     }
 }

@@ -119,20 +119,36 @@ public struct AIClient: Sendable {
         try await modelCatalog(provider: provider, credentials: credentials).map(\.id)
     }
     public func modelCatalog(provider: AIProviderConfiguration, credentials: AICredentials) async throws -> [AIModelDescriptor] {
-        let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: [], system: "", models: true)
-        try Task.checkCancellation()
-        var data = Data()
-        for try await event in transport.events(for: request) {
+        var request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: [], system: "", models: true)
+        var result: [String: AIModelDescriptor] = [:], seen = Set<String>()
+        for _ in 0..<100 {
             try Task.checkCancellation()
-            switch event {
-            case .response(let status, _):
-                if status == 401, provider.isGoogleCloudGemini, provider.authentication == .automatic || provider.authentication == .googleKey {
-                    throw AIError.modelCatalogRequiresOAuth
+            var data = Data()
+            for try await event in transport.events(for: request) {
+                try Task.checkCancellation()
+                switch event {
+                case .response(let status, _):
+                    if status == 401, provider.isGoogleCloudGemini {
+                        if credentials.catalogAccessToken != nil { throw AIError.oauthUnavailable }
+                        if provider.authentication == .automatic || provider.authentication == .googleKey { throw AIError.modelCatalogRequiresOAuth }
+                    }
+                    guard (200...299).contains(status) else { throw AIError.http(status) }
+                case .data(let chunk): data.append(chunk); guard data.count <= 2 * 1024 * 1024 else { throw AIError.responseTooLarge }
                 }
-                guard (200...299).contains(status) else { throw AIError.http(status) }
-            case .data(let chunk): data.append(chunk); guard data.count <= 2 * 1024 * 1024 else { throw AIError.responseTooLarge }
             }
+            for item in try AIWireProtocol.modelCatalog(from: data, kind: provider.kind) {
+                if provider.isGoogleCloudGemini && (!item.id.hasPrefix("gemini-") || !item.isConversation || ["-live", "-robotics"].contains(where: item.id.contains)) { continue }
+                result[item.id] = item
+            }
+            guard result.count <= 10000 else { throw AIError.responseTooLarge }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            guard provider.isGoogleCloudGemini, let next = body?["nextPageToken"] as? String, !next.isEmpty else { return result.values.sorted { $0.id < $1.id } }
+            guard next.utf8.count <= 8192, seen.insert(next).inserted, let url = request.url else { throw AIError.invalidResponse }
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            var query = parts.queryItems ?? []; query.removeAll { $0.name == "pageToken" }; query.append(.init(name: "pageToken", value: next)); parts.queryItems = query
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let updated = parts.url else { throw AIError.invalidEndpoint }; request.url = updated
         }
-        return try AIWireProtocol.modelCatalog(from: data, kind: provider.kind)
+        throw AIError.responseTooLarge
     }
 }

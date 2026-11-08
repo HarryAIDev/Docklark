@@ -19,7 +19,8 @@ final class AIMultiProviderAcceptanceTests: XCTestCase {
             guard !models.isEmpty else { continue }
             let credentials = try await store.credentials(for: provider)
             do {
-                let catalog = try await client.modelCatalog(provider: provider, credentials: credentials)
+                let catalogCredentials = try await store.catalogCredentials(for: provider)
+                let catalog = try await client.modelCatalog(provider: provider, credentials: catalogCredentials)
                 for name in models { XCTAssertTrue(catalog.contains { $0.id == name }, "Configured model absent from provider catalog: \(name)") }
                 print("MULTI_PROVIDER catalog PASS provider=\(provider.name) count=\(catalog.count)")
             } catch AIError.modelCatalogRequiresOAuth {

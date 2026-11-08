@@ -50,6 +50,7 @@ final class AIMessageContentView: NSView {
     private let caption = NSTextField(labelWithString: ""), context = NSTextField(labelWithString: "")
     private let userText = NSTextField(wrappingLabelWithString: "")
     private var userSurface: NSBox?
+    private let userFiles = AIAttachmentTray()
     private var footer: NSStackView!
     private var blocks: [Block] = []
     private var message: AIMessage?
@@ -85,9 +86,12 @@ final class AIMessageContentView: NSView {
         if footer.isHidden != hidesFooter { footer.isHidden = hidesFooter }
         if message.role == .user {
             if userSurface == nil {
-                clearBody(); let surface = AIMessageRow.surface(userText, accent: true); userSurface = surface; append(surface)
+                clearBody(); let content = NSStackView(views: [userText, userFiles]); content.orientation = .vertical; content.alignment = .leading; content.spacing = 5; content.detachesHiddenViews = true
+                userText.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true; userFiles.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+                let surface = AIMessageRow.surface(content, accent: true); userSurface = surface; append(surface)
             }
             if userText.stringValue != message.text { userText.stringValue = message.text }
+            userFiles.update(message.attachments ?? [])
             return
         }
         if userSurface != nil { clearBody(); userSurface = nil }
