@@ -6,16 +6,19 @@ final class AIProviderBrandView: NSImageView {
     var brandID = "custom" { didSet { updateImage() } }
     init(_ brand: String, size: CGFloat = 36) {
         super.init(frame: .zero); brandID = brand; imageScaling = .scaleProportionallyUpOrDown
+        contentTintColor = .labelColor
         widthAnchor.constraint(equalToConstant: size).isActive = true; heightAnchor.constraint(equalToConstant: size).isActive = true; updateImage()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateImage() }
-    private func updateImage() { image = Self.icon(brandID, appearance: effectiveAppearance) }
-    static func icon(_ brand: String, size: CGFloat = 18, appearance: NSAppearance? = NSApp.effectiveAppearance) -> NSImage? {
-        let dark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let image = AIProviderPreset.iconData(brand, dark: dark).flatMap(NSImage.init(data:)) ?? NSImage(systemSymbolName: "network", accessibilityDescription: "自定义服务")
+    private func updateImage() { image = Self.icon(brandID) }
+    static func icon(_ brand: String, size: CGFloat = 18) -> NSImage? {
+        // Every bundled brand asset is monochrome. Keep one alpha mask so a
+        // retained menu image follows its host control's current appearance,
+        // including window overrides and disabled/selected menu items.
+        let image = AIProviderPreset.iconData(brand, dark: false).flatMap(NSImage.init(data:)) ?? NSImage(systemSymbolName: "network", accessibilityDescription: "自定义服务")
         let copy = image?.copy() as? NSImage; copy?.size = NSSize(width: size, height: size)
-        if ["openai", "anthropic", "ollama", "openrouter", "codex"].contains(brand) { copy?.isTemplate = true }
+        copy?.isTemplate = true
         return copy
     }
 }
