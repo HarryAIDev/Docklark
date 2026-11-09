@@ -113,7 +113,7 @@ final class ConnectionSidebarTests: XCTestCase {
         XCTAssertFalse(try control("Properties", in: workspace, as: NSButton.self).isEnabled)
     }
 
-    func testSearchKeepsAncestorsRestoresExpansionAndFavoritesOnlyFiltersSavedConnections() throws {
+    func testSearchKeepsAncestorsRestoresExpansionAndIncludesAllSavedConnections() throws {
         let workspace = try fixture(), favorite = profile(), other = profile("备用", host: "other.invalid", folder: "测试", favorite: false)
         XCTAssertTrue(workspace.store.upsert(favorite)); XCTAssertTrue(workspace.store.upsert(other))
         workspace.open(other, startImmediately: false)
@@ -126,8 +126,8 @@ final class ConnectionSidebarTests: XCTestCase {
         try search("", in: workspace)
         XCTAssertFalse(outline.isItemExpanded(try node(.folder("正式"), in: outline)))
         XCTAssertEqual(outline.selectedRow, -1)
-        let filter: NSButton = try control("Favorites", in: workspace); filter.performClick(nil)
-        XCTAssertEqual(try node(.allConnections, in: outline).children.map(\.item.id), [.folder("正式")])
+        XCTAssertNoThrow(try node(.connection(favorite.id), in: outline))
+        XCTAssertNoThrow(try node(.connection(other.id), in: outline))
         XCTAssertEqual(try node(.openSessions, in: outline).children.map(\.item.id), [.session(sessionID)])
         try select(.connection(favorite.id), in: outline); try search("no-such-result", in: workspace)
         XCTAssertEqual(outline.numberOfRows, 2); XCTAssertEqual(outline.selectedRow, -1)
@@ -135,6 +135,10 @@ final class ConnectionSidebarTests: XCTestCase {
         XCTAssertEqual(workspace.sessions.count, 1)
         let field: NSSearchField = try control("Search", in: workspace)
         XCTAssertNil(field.action); XCTAssertNil(field.target)
+        let surface = try XCTUnwrap(field.superview as? ConnectionSidebarSurface)
+        XCTAssertEqual(field.frame.minX, 8, accuracy: 0.5)
+        XCTAssertEqual(field.frame.maxX, surface.bounds.maxX - 8, accuracy: 0.5)
+        XCTAssertFalse(descendants(surface).contains { $0.identifier?.rawValue == "Docklark.ConnectionSidebar.Favorites" })
     }
 
     func testCatalogEditMoveAndRemovalKeepIdentityAndClearStaleDetails() throws {

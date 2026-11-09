@@ -94,8 +94,10 @@ final class WorkspaceToolPanels: NSViewController {
             if controller.splitView !== controller.view { pin(controller.splitView, to: controller.view) }
             NotificationCenter.default.addObserver(self, selector: #selector(layoutDividers), name: NSSplitView.didResizeSubviewsNotification, object: controller.splitView)
         }
+        navigation.splitView = WorkspaceSplitSurface()
         navigation.splitView.isVertical = true; navigation.splitView.dividerStyle = .thin
         navigation.addSplitViewItem(NSSplitViewItem(viewController: horizontal))
+        if navigation.splitView !== navigation.view { pin(navigation.splitView, to: navigation.view) }
         addChild(navigation); view = NSView(); pin(navigation.view, to: view)
     }
     func toggleConnectionSidebar() {

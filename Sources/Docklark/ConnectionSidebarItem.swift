@@ -18,7 +18,7 @@ struct ConnectionSidebarItem: Equatable {
     var children: [ConnectionSidebarItem] = []
 
     @MainActor
-    static func roots(workspace: SessionWindowController, query: String, favorites: Bool) -> [Self] {
+    static func roots(workspace: SessionWindowController, query: String) -> [Self] {
         let catalog = workspace.store.value
         let windows = SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === workspace.store }.sorted {
             if $0 === workspace { return true }; if $1 === workspace { return false }
@@ -27,12 +27,12 @@ struct ConnectionSidebarItem: Equatable {
         let sessions = windows.flatMap(\.sessions).map { session($0, catalog: catalog) }.filter {
             query.isEmpty || ([$0.title] + $0.values).joined(separator: " ").localizedCaseInsensitiveContains(query)
         }
-        let profiles = catalog.connections.filter { $0.matches(query) && (!favorites || $0.favorite) }
-        let filtering = !query.isEmpty || favorites
+        let profiles = catalog.connections.filter { $0.matches(query) }
+        let filtering = !query.isEmpty
         let matchingPaths = Set(profiles.flatMap { ConnectionFolder.ancestors(of: $0.group) })
         // Searching a folder also reveals matching empty folders.
         let paths = catalog.allConnectionFolders.filter {
-            !filtering || matchingPaths.contains($0) || (!favorites && ConnectionFolder.displayPath($0).localizedCaseInsensitiveContains(query))
+            !filtering || matchingPaths.contains($0) || ConnectionFolder.displayPath($0).localizedCaseInsensitiveContains(query)
         }
         let visiblePaths = Set(paths.flatMap(ConnectionFolder.ancestors))
         let folders = catalog.allConnectionFolders.filter { visiblePaths.contains($0) }
@@ -100,23 +100,22 @@ final class ConnectionSidebarOutline: NSOutlineView {
 /// Manual outer layout keeps a long note or a short window from imposing a new window minimum.
 @MainActor
 final class ConnectionSidebarSurface: NSView {
-    let search: NSSearchField, favorites: NSButton, tree: NSScrollView, details: NSScrollView, buttons: NSView
+    let search: NSSearchField, tree: NSScrollView, details: NSScrollView, buttons: NSView
     override var isFlipped: Bool { true }
-    init(search: NSSearchField, favorites: NSButton, tree: NSScrollView, details: NSScrollView, buttons: NSView) {
-        self.search = search; self.favorites = favorites; self.tree = tree; self.details = details; self.buttons = buttons
+    init(search: NSSearchField, tree: NSScrollView, details: NSScrollView, buttons: NSView) {
+        self.search = search; self.tree = tree; self.details = details; self.buttons = buttons
         super.init(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
-        for child in [search, favorites, tree, details, buttons] { child.translatesAutoresizingMaskIntoConstraints = true; addSubview(child) }
+        for child in [search, tree, details, buttons] { child.translatesAutoresizingMaskIntoConstraints = true; addSubview(child) }
         layout()
     }
-    required init?(coder: NSCoder) { fatalError("Use init(search:favorites:tree:details:buttons:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(search:tree:details:buttons:)") }
     override func layout() {
         super.layout()
         // A collapsed split item can temporarily be zero-sized; keep its internal layout intact.
         guard bounds.width >= 100, bounds.height >= 78 else { return }
         let width = max(0, bounds.width - 16), available = max(0, bounds.height - 78)
         let detailHeight = min(160, available * 0.45), treeHeight = available - detailHeight
-        search.frame = NSRect(x: 8, y: 8, width: width - 32, height: 24)
-        favorites.frame = NSRect(x: bounds.width - 36, y: 8, width: 28, height: 24)
+        search.frame = NSRect(x: 8, y: 8, width: width, height: 24)
         tree.frame = NSRect(x: 8, y: 38, width: width, height: treeHeight)
         details.frame = NSRect(x: 8, y: tree.frame.maxY + 6, width: width, height: detailHeight)
         buttons.frame = NSRect(x: 8, y: details.frame.maxY + 6, width: width, height: 24)

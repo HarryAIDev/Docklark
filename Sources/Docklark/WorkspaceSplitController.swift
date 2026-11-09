@@ -87,6 +87,12 @@ final class WorkspaceSplitController: NSSplitViewController {
 @MainActor
 final class WorkspaceSplitSurface: NSSplitView {
     private var handle: SplitDividerHandle? { subviews.compactMap { $0 as? SplitDividerHandle }.first }
+    override var dividerColor: NSColor { NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1) }
+    override func drawDivider(in rect: NSRect) {
+        // System separators are translucent; panel boundaries must cover the glass backdrop.
+        dividerColor.setFill()
+        rect.fill()
+    }
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let handle, handle.frame.contains(convert(point, from: superview)) { return handle }
         return super.hitTest(point)

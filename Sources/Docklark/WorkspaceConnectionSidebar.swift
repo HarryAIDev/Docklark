@@ -5,7 +5,6 @@ import SessionCore
 final class WorkspaceConnectionSidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     private weak var workspace: SessionWindowController?
     private let search = NSSearchField()
-    private let favorites = NSButton()
     private let outline = ConnectionSidebarOutline()
     private let detailScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 224, height: 160))
     private let detailRows = NSStackView()
@@ -28,13 +27,6 @@ final class WorkspaceConnectionSidebar: NSViewController, NSOutlineViewDataSourc
         search.delegate = self; search.target = nil; search.action = nil
         search.sendsWholeSearchString = true; search.sendsSearchStringImmediately = false
         search.identifier = .init("Docklark.ConnectionSidebar.Search")
-        favorites.setButtonType(.toggle); favorites.bezelStyle = .rounded
-        favorites.image = NSImage(systemSymbolName: "star", accessibilityDescription: nil)
-        favorites.alternateImage = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)
-        favorites.imagePosition = .imageOnly; favorites.title = ""
-        favorites.toolTip = toolText("仅收藏（已保存连接）", "Favorites only (saved connections)")
-        favorites.setAccessibilityLabel(favorites.toolTip); favorites.identifier = .init("Docklark.ConnectionSidebar.Favorites")
-        favorites.target = self; favorites.action = #selector(reload)
         let column = NSTableColumn(identifier: .init("name")); outline.addTableColumn(column); outline.outlineTableColumn = column
         outline.headerView = nil; outline.style = .sourceList; outline.rowHeight = 22
         outline.intercellSpacing = NSSize(width: 0, height: 0); outline.indentationPerLevel = 12
@@ -55,7 +47,7 @@ final class WorkspaceConnectionSidebar: NSViewController, NSOutlineViewDataSourc
         }
         let buttons = NSStackView(views: [openButton, propertiesButton, manage]); buttons.spacing = 4
         buttons.distribution = .fillProportionally
-        view = ConnectionSidebarSurface(search: search, favorites: favorites, tree: scroll, details: detailScroll, buttons: buttons)
+        view = ConnectionSidebarSurface(search: search, tree: scroll, details: detailScroll, buttons: buttons)
         view.identifier = .init("Docklark.ConnectionSidebar")
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: CatalogStore.changed, object: workspace.store)
         NotificationCenter.default.addObserver(self, selector: #selector(scheduleReload), name: SSHSession.lifecycleChanged, object: nil)
@@ -121,9 +113,9 @@ final class WorkspaceConnectionSidebar: NSViewController, NSOutlineViewDataSourc
     @objc func reload() {
         guard let workspace else { return }
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isFiltering = !query.isEmpty || favorites.state == .on
+        let isFiltering = !query.isEmpty
         let revealMovedSelection = !filtering && !isFiltering
-        let next = ConnectionSidebarItem.roots(workspace: workspace, query: query, favorites: favorites.state == .on)
+        let next = ConnectionSidebarItem.roots(workspace: workspace, query: query)
         guard snapshot != next || filtering != isFiltering else { return }
         let selectedID = selectedNode?.item.id
         if snapshot == nil {
