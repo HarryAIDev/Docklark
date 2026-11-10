@@ -13,7 +13,7 @@
 "app_main.quit_and_disconnect_all_workspaces" = "退出并断开全部工作窗口？";
 "app_main.quit_the_other_copy_then_open_docklark_from_applications" = "请先退出旧副本，再从应用程序打开 Docklark。原配置未被覆盖，也不需要删除 catalog.json。";
 "app_main.runtime_logging_unavailable" = "运行日志暂不可用";
-"app_main.the_file_edit_view_tools_tabs_window_and_help" = "程序内顶部与 macOS 系统菜单共用“文件、编辑、查看、工具、选项卡、窗口、帮助”。终端操作只作用于激活的工作窗口；复制粘贴跟随当前输入控件。顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“查看 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序；Command+C 有选中文字时复制，无选区时中断。Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。ZMODEM 单文件须小于 4 GiB（最多 4,294,967,295 字节），每批≤256文件/10 GiB。10 GiB 单文件请使用 SFTP。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。连接管理中使用“新建 ▾”创建连接或目录，支持批量收藏、移动、导入导出及密钥管理；属性中可设置保活、压缩和端口转发。新建连接可选择密码或私钥；密码保存在 macOS 钥匙串。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n选项卡菜单支持同组选项卡分屏（至少两个标签且空间足够）、移到新窗口、重命名和颜色；移动不会重连 SSH。查看菜单可调整当前终端字号、切换全屏或窗口置顶；工具菜单可设置监控间隔（默认 5 秒）和暂停。\n\n文件 → 文件传输（SFTP）可浏览当前 SSH 入口的目录；SFTP 与监控复用已认证连接，不跟随终端内 cd / ssh / sudo 或堡垒机资产切换。帮助菜单可打开日志目录或导出诊断日志；日志只记录运行元数据，不记录终端内容、密码或私钥。\n\n不支持云同步、断点续传或终端目录拖拽。配置：%1$@\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。";
+"app_main.the_file_edit_view_tools_tabs_window_and_help" = "程序内顶部与 macOS 系统菜单共用“文件、编辑、查看、工具、选项卡、窗口、帮助”。终端操作只作用于激活的工作窗口；复制粘贴跟随当前输入控件。顶部收藏 → 快速连接 / 多标签终端 → 快捷命令。文件传输时自动弹出进度窗口。\n⌘N 新窗口；⌘T 快速连接新标签；⌘O 连接管理；⌘W 关闭标签。终端默认黑底，可在“查看 → 终端配色”或连接编辑窗口设置。\n\n断开后在同一标签返回本地终端；手动 ssh 可连接新目标，重连跟随最近目标。撰写框回车执行、Shift + 回车换行，执行后清空并保留焦点。终端 Ctrl+C 中断输入 / 程序；Command+C 有选中文字时复制，无选区时中断。Home / End 移到行首 / 行尾。拖拽上传发送 rz -E；远端 sz 下载。同名文件自动改名。ZMODEM 单文件须小于 4 GiB（最多 4,294,967,295 字节），每批≤256文件/10 GiB。10 GiB 单文件请使用 SFTP。\n\n取消或协议错误会断开当前会话，防止二进制尾数据被当成命令；其他会话不受影响。连接管理中使用“新建 ▾”创建连接或目录，支持批量收藏、移动、导入导出及密钥管理；属性中可设置保活、压缩和端口转发。新建连接可选择密码或私钥；密码保存在 Docklark 本地加密库。密码认证的重试、主机指纹和验证码通过图形提示确认，旧连接仍可保留终端交互。终端内 sudo/su 等提示不属于 SSH 登录认证，不会自动填充密码。\n\n选项卡菜单支持同组选项卡分屏（至少两个标签且空间足够）、移到新窗口、重命名和颜色；移动不会重连 SSH。查看菜单可调整当前终端字号、切换全屏或窗口置顶；工具菜单可设置监控间隔（默认 5 秒）和暂停。\n\n文件 → 文件传输（SFTP）可浏览当前 SSH 入口的目录；SFTP 与监控复用已认证连接，不跟随终端内 cd / ssh / sudo 或堡垒机资产切换。帮助菜单可打开日志目录或导出诊断日志；日志只记录运行元数据，不记录终端内容、密码或私钥。\n\n不支持云同步、断点续传或终端目录拖拽。配置：%1$@\n已实现的功能仍需本机联合验收；不用于未经验证的生产变更。";
 "app_main.this_app_s_ssh_sessions_and_file_transfers_will" = "本应用的 SSH 和文件传输会结束。不会终止其他终端的 SSH。";
 "app_main.visit_docklark_com" = "访问 docklark.com";
 "application_startup.another_copy_of_docklark_is_running" = "另一份 Docklark 仍在运行";
@@ -201,7 +201,7 @@
 "connection_editor.no_private_keys" = "暂无私钥，可选择文件或在密钥管理中创建 / 导入";
 "connection_editor.local_key" = "本地文件：%1$@";
 "connection_editor_controller.choose_a_private_key_file_or_create_import_one" = "选择私钥文件，或从密钥管理中创建 / 导入";
-"connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "选择现有私钥；只保存绝对路径。创建、验证或导入密钥请使用密钥管理。";
+"connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "选择现有私钥；保存连接时会将私钥及其口令导入 Docklark 本地加密库，原文件保留。";
 "connection_editor_controller.choose_file" = "选择文件";
 "connection_editor_controller.clear" = "清除";
 "connection_editor_controller.compression" = "压缩";
@@ -234,7 +234,7 @@
 "connection_editor_controller.must_be_an_integer" = "%1$@必须为整数。";
 "connection_editor_controller.new_connection" = "新建连接";
 "connection_editor_controller.open_user_key_manager" = "打开用户密钥管理…";
-"connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host" = "密码保存在 macOS 钥匙串。更换主机、端口或用户名须重新输入；复制连接不会复制密码。主机指纹与验证码仍需确认。";
+"connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host" = "密码保存在 Docklark 本地加密库。更换主机、端口或用户名须重新输入；复制连接不会复制密码。主机指纹与验证码仍需确认。";
 "connection_editor_controller.save_connect" = "保存并连接";
 "connection_editor_controller.show_in_favorites_bar" = "显示在顶部收藏栏";
 "connection_editor_controller.socks_proxy" = "SOCKS 代理";
@@ -528,7 +528,7 @@
 "sftp_transfers.upload" = "上传：%1$@ → %2$@";
 "ssh_ask_pass.confirm_continue" = "确认并继续";
 "ssh_ask_pass.invalid_input" = "输入无效";
-"ssh_ask_pass.n_n_n_nenter_a_password_private_key_passphrase" = "%1$@\n\n%2$@\n\n请输入密码、私钥口令或验证码。此次输入不覆盖钥匙串；更新长期密码请编辑连接。";
+"ssh_ask_pass.n_n_n_nenter_a_password_private_key_passphrase" = "%1$@\n\n%2$@\n\n请输入密码、私钥口令或验证码。此次输入不覆盖已保存凭据；更新长期密码请编辑连接。";
 "ssh_ask_pass.n_n_n_nverify_the_host_key_fingerprint_docklark" = "%1$@\n\n%2$@\n\n请核对主机指纹；Docklark 不会自动信任未知主机。";
 "ssh_ask_pass.ssh_authentication_docklark" = "SSH 认证 · Docklark";
 "ssh_ask_pass.ssh_authentication_incomplete" = "SSH 认证未完成";
@@ -598,7 +598,7 @@
 "ssh_key_manager_controller.import_public_key_2" = "导入公钥";
 "ssh_key_manager_controller.key_not_deleted" = "密钥未删除";
 "ssh_key_manager_controller.key_operation_failed" = "密钥操作失败";
-"ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in" = "密钥只保存在本机；口令不会存入配置。";
+"ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in" = "私钥和口令保存在 Docklark 本地加密库；导出私钥会创建独立文件。";
 "ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server" = "%1$@\n\n把下方公钥交给服务器管理员，或添加到目标用户的 ~/.ssh/authorized_keys。不要上传私钥。此窗口不会自动修改远端服务器。";
 "ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be" = "只删除 Docklark 管理的本机副本，不删除原导入文件或服务器公钥。此操作不可撤销。";
 "ssh_key_manager_controller.operation_incomplete" = "操作未完成";
@@ -1236,20 +1236,20 @@
 "metric_trend.send" = "发送 TX";
 
 // Encrypted connection backups
-"connection_backup.include_passwords" = "导出密码（加密备份）";
+"connection_backup.include_passwords" = "完整加密备份（密码、私钥及 AI 密钥）";
 "connection_backup.passphrase" = "备份口令";
 "connection_backup.confirm_passphrase" = "确认口令";
 "connection_backup.passphrase_note" = "导入时需要此口令，忘记后无法恢复。备份口令不会保存。";
 "connection_backup.export_all" = "导出全部连接。";
 "connection_backup.export_selected" = "导出所选 %1$@ 条连接。";
-"connection_backup.encrypted_description" = "连接信息与已保存的 SSH 登录密码将一起加密；不包含私钥。";
+"connection_backup.encrypted_description" = "连接、密码、引用的私钥及口令、AI 配置与密钥一起加密；不包含聊天记录。";
 "connection_backup.plain_description" = "不包含密码、私钥内容和本机私钥路径。";
 "connection_backup.empty_passphrase" = "请输入备份口令。";
 "connection_backup.passphrase_mismatch" = "两次输入的备份口令不一致，请重新输入。";
 "connection_backup.invalid_format" = "加密备份格式无效，或使用了不支持的版本或加密参数。";
 "connection_backup.invalid_contents" = "备份中的连接或密码关联无效，未导入任何内容。";
 "connection_backup.cannot_decrypt" = "无法解密：备份口令不正确或文件已损坏。请重新输入口令，或取消导入。";
-"connection_backup.too_large" = "连接备份不能超过 8 MiB，请减少导出的连接数量。";
+"connection_backup.too_large" = "文件超过大小上限：普通配置和 v1 备份为 8 MiB，完整 v2 备份为 64 MiB。";
 "connection_backup.crypto_failure" = "无法完成备份加密，请重试。未写入未加密的数据。";
 "connection_backup.batch_unavailable" = "当前密码库不支持批量导入，未写入任何密码。";
 "connection_backup.credential_conflict" = "新连接的密码标识与已有凭据冲突，请重新导入。已有密码未更改。";

@@ -294,6 +294,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
             profile.name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             profile.host = config.host; profile.port = config.port; profile.username = config.username
             profile.identityFile = config.identityFile ?? ""; profile.authentication = method
+            if method != .privateKey { profile.managedKeyID = nil }
             profile.group = selectedGroupPath
             // Preserve unusual legacy group labels until the user actually edits the group.
             if profile.group != current.group || isNew { try ConnectionFolder.validate(profile.group) }

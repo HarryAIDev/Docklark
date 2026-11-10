@@ -367,6 +367,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             menu.addItem(ActionMenuItem(toolText("连接行为与跳板…", "Connection behavior & jumps…")) { [weak self] in guard let self, let profile = selectedProfiles.first, selectedIDs.count == 1 else { return }; ConnectionBehaviorEditor.edit(profile, catalog: store, configuration: WorkbenchStore.forCatalog(store)) })
             menu.addItem(ActionMenuItem(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() })
             menu.addItem(ActionMenuItem(L10n.text("common.export")) { [weak self] in self?.exportConnections() })
+            menu.addItem(ActionMenuItem(toolText("完整加密备份…", "Full encrypted backup…")) { [weak self] in self?.exportConnections(fullBackup: true) })
         } else {
             menu.addItem(ActionMenuItem(toolText("新建敏感片段…", "New sensitive snippet…")) { [weak self] in if let self { SensitiveSnippet.edit(store: store) } })
             if selectedIDs.count == 1, let command = commands.first(where: { selectedIDs.contains($0.id) }), command.secretReference == nil {
@@ -538,7 +539,7 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         guard panel.runModal() == .OK, let url = panel.url else { return }
         runArchiveOperation(failureTitle: L10n.text("catalog_manager_controller.import_failed_original_configuration_unchanged")) { [self] in
             let data = try await Task.detached(priority: .userInitiated) {
-                try SSHKeyLibrary.readRegularFile(url, maximumBytes: EncryptedConnectionArchive.maximumBytes)
+                try SSHKeyLibrary.readRegularFile(url, maximumBytes: EncryptedConnectionArchive.maximumImportBytes)
             }.value
             try checkArchiveOperation()
             let contents: ConnectionBackupContents
@@ -558,28 +559,34 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
                 contents = decoded!
             } else { contents = ConnectionBackupContents(archive: try ConnectionArchive.decode(data)) }
             try checkArchiveOperation()
-            let detail = contents.passwords.isEmpty
+            var detail = contents.passwords.isEmpty
                 ? L10n.text("catalog_manager_controller.connections_will_not_be_opened_or_overwritten_authentication_is")
                 : L10n.text("connection_backup.import_confirmation", String(contents.passwords.count))
+            if contents.privateKeys != nil {
+                detail += "\n" + toolText("同时恢复 \(contents.privateKeys?.count ?? 0) 个私钥、\(contents.aiProviders?.count ?? 0) 个 AI 配置及其密钥；不覆盖现有资料。", "Also restores \(contents.privateKeys?.count ?? 0) private keys and \(contents.aiProviders?.count ?? 0) AI configurations and their secrets. Existing items are preserved.")
+            }
             guard confirm(L10n.plural("catalog_manager_controller.import_connections", count: contents.archive.connections.count), detail,
                           accept: L10n.text("common.import")) else { return }
             _ = await store.importConnections(contents, ifCurrent: { [weak self] in self?.isPresented == true && self?.isClosed == false })
         }
     }
-    private func exportConnections() {
+    private func exportConnections(fullBackup: Bool = false) {
         guard archiveTask == nil else { return }
-        let ids = selectedIDs
+        let ids: Set<UUID> = fullBackup ? [] : selectedIDs
         let panel = NSSavePanel(); panel.nameFieldStringValue = "Docklark-connections.json"
-        let options = ConnectionExportOptions(panel: panel, selectedCount: ids.count)
+        let options = ConnectionExportOptions(panel: panel, selectedCount: ids.count, fullBackup: fullBackup)
         defer { options.clearSecrets(); panel.delegate = nil }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let includePasswords = options.isEncrypted
         let passphrase = options.passphrase.stringValue
         runArchiveOperation(failureTitle: L10n.text("common.export_failed")) { [self] in
-            let snapshot = try await store.connectionExportSnapshot(ids: ids.isEmpty ? nil : ids, includePasswords: includePasswords)
+            let snapshot: ConnectionExportSnapshot
+            if includePasswords, store.passwords is LocalPasswords {
+                snapshot = try await store.fullCredentialBackupSnapshot(ids: ids.isEmpty ? nil : ids)
+            } else { snapshot = try await store.connectionExportSnapshot(ids: ids.isEmpty ? nil : ids, includePasswords: includePasswords) }
             try checkArchiveOperation()
             let data = try await Task.detached(priority: .userInitiated) {
-                if includePasswords { return try EncryptedConnectionArchive.seal(snapshot.contents, passphrase: passphrase) }
+                if includePasswords { return try EncryptedConnectionArchive.seal(snapshot.contents, passphrase: passphrase, version: snapshot.contents.privateKeys == nil ? 1 : 2) }
                 return try snapshot.contents.archive.encoded()
             }.value
             try checkArchiveOperation()

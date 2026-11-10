@@ -6,12 +6,33 @@ import Darwin
 import Glibc
 #endif
 
+/// The portable key library knows no platform credential API. Production supplies encrypted storage.
+public protocol SSHKeySecretStorage: Sendable {
+    func privateKey(id: UUID) throws -> Data
+    func savePrivateKey(id: UUID, name: String, data: Data, publicKey: String, passphrase: String, sourcePath: String) throws
+    func removePrivateKey(id: UUID) throws
+    func randomPassphrase() throws -> String
+    func passphrase(id: UUID) throws -> String
+    func validateMutation() throws
+}
+
+public final class SSHKeySecretStorageRegistry: @unchecked Sendable {
+    private static let shared = SSHKeySecretStorageRegistry()
+    private let lock = NSLock()
+    private var storage: (any SSHKeySecretStorage)?
+    public static func install(_ storage: any SSHKeySecretStorage) { shared.lock.lock(); defer { shared.lock.unlock() }; shared.storage = storage }
+    static var current: (any SSHKeySecretStorage)? { shared.lock.lock(); defer { shared.lock.unlock() }; return shared.storage }
+}
+
 public struct SSHKeyRecord: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var name: String
     public let fingerprint: String
     public let hasPrivateKey: Bool
     public let createdAt: Date
+    public init(id: UUID, name: String, fingerprint: String, hasPrivateKey: Bool, createdAt: Date) {
+        self.id = id; self.name = name; self.fingerprint = fingerprint; self.hasPrivateKey = hasPrivateKey; self.createdAt = createdAt
+    }
 
     /// ssh-keygen escapes non-ASCII comments in the C locale, but leaves literal
     /// backslashes unchanged. Only the public key can disambiguate those comments.
@@ -52,9 +73,11 @@ public struct SSHKeyRecord: Codable, Equatable, Identifiable, Sendable {
 /// Secret input travels through ssh-keygen's stdin, never argv, environment, logs or metadata.
 public struct SSHKeyLibrary: Sendable {
     public let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    private let secrets: (any SSHKeySecretStorage)?
+    public var usesEncryptedStorage: Bool { secrets != nil }
+    public init(directory: URL, secrets: (any SSHKeySecretStorage)? = nil) { self.directory = directory; self.secrets = secrets }
     public static var standard: Self {
-        Self(directory: DocklarkDataPaths.standard.keys)
+        Self(directory: DocklarkDataPaths.standard.keys, secrets: SSHKeySecretStorageRegistry.current)
     }
     public enum Algorithm: String, CaseIterable, Sendable {
         case ed25519, rsa3072, rsa4096, rsa2048, ecdsa256, ecdsa384, ecdsa521
@@ -87,7 +110,7 @@ public struct SSHKeyLibrary: Sendable {
             throw ConfigurationError(L10n.text("ssh_key_library.the_key_name_comment_or_passphrase_is_too_long"))
         }
     }
-    public func privateKeyURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("key") }
+    public func privateKeyURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString).appendingPathComponent(secrets == nil ? "key" : "key.pub") }
     private func folderURL(_ record: SSHKeyRecord) -> URL { directory.appendingPathComponent(record.id.uuidString) }
     public func records() throws -> [SSHKeyRecord] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
@@ -106,22 +129,36 @@ public struct SSHKeyLibrary: Sendable {
     }
     public func privateKeyData(_ record: SSHKeyRecord) throws -> Data {
         guard record.hasPrivateKey else { throw ConfigurationError(L10n.text("ssh_key_library.this_entry_contains_only_a_public_key_and_cannot")) }
+        if let secrets { return try secrets.privateKey(id: record.id) }
         try requireDirectory(directory); try requireDirectory(folderURL(record))
         return try Self.readRegularFile(privateKeyURL(record), maximumBytes: 1024 * 1024)
     }
+    public func storedPassphrase(_ record: SSHKeyRecord) throws -> String? { try secrets?.passphrase(id: record.id) }
     public func generate(name: String, algorithm: Algorithm, comment: String, passphrase: String) throws -> SSHKeyRecord {
+        try secrets?.validateMutation()
         try Self.validateText(name, maximum: 256, allowEmpty: false)
         try Self.validateText(comment, maximum: 1024)
         try Self.validateText(passphrase, maximum: 1022)
-        return try install(name: name, privateKey: true) { folder in
+        var actualPassphrase = passphrase
+        if let secrets, passphrase.isEmpty { actualPassphrase = try secrets.randomPassphrase() }
+        return try install(name: name, privateKey: true, passphrase: actualPassphrase) { folder in
             let key = folder.appendingPathComponent("key")
-            _ = try Self.runKeygen(["-q", "-a", "100"] + algorithm.arguments + ["-C", comment, "-f", key.path], input: passphrase + "\n" + passphrase + "\n")
+            _ = try Self.runKeygen(["-q", "-a", "100"] + algorithm.arguments + ["-C", comment, "-f", key.path], input: actualPassphrase + "\n" + actualPassphrase + "\n")
         }
     }
     public func importKey(from source: URL, name: String, privateKey: Bool, passphrase: String = "") throws -> SSHKeyRecord {
+        try secrets?.validateMutation()
         try Self.validateText(name, maximum: 256, allowEmpty: false)
         try Self.validateText(passphrase, maximum: 1022)
         let data = try Self.readRegularFile(source, maximumBytes: 1024 * 1024)
+        if privateKey, secrets != nil {
+            // Validate the existing source without creating another plaintext private-key file.
+            let publicData = try Self.runKeygen(["-y", "-f", source.path], input: passphrase + "\n")
+            guard try Self.readRegularFile(source, maximumBytes: 1024 * 1024) == data else { throw ConfigurationError("私钥文件在导入期间发生变化 / Private key changed during import") }
+            return try install(name: name, privateKey: true, passphrase: passphrase, privateData: data) { folder in
+                try publicData.write(to: folder.appendingPathComponent("key.pub"), options: .withoutOverwriting)
+            }
+        }
         return try install(name: name, privateKey: privateKey) { folder in
             let destination = folder.appendingPathComponent(privateKey ? "key" : "key.pub")
             try data.write(to: destination, options: .withoutOverwriting)
@@ -138,14 +175,17 @@ public struct SSHKeyLibrary: Sendable {
         }
     }
     public func remove(_ record: SSHKeyRecord, referencedPaths: [String]) throws {
+        try secrets?.validateMutation()
         try requireDirectory(directory); try requireDirectory(folderURL(record))
         let target = privateKeyURL(record).standardizedFileURL.resolvingSymlinksInPath().path
         guard !referencedPaths.contains(where: { !$0.isEmpty && URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path == target }) else {
             throw ConfigurationError(L10n.text("ssh_key_library.saved_connections_still_use_this_private_key_update_their"))
         }
+        // Deletion cannot affect source files outside this UUID directory.
         try FileManager.default.removeItem(at: folderURL(record))
+        if record.hasPrivateKey { try secrets?.removePrivateKey(id: record.id) }
     }
-    private func install(name: String, privateKey: Bool, populate: (URL) throws -> Void) throws -> SSHKeyRecord {
+    private func install(name: String, privateKey: Bool, passphrase: String = "", privateData: Data? = nil, populate: (URL) throws -> Void) throws -> SSHKeyRecord {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try requireDirectory(directory)
@@ -161,10 +201,17 @@ public struct SSHKeyLibrary: Sendable {
         let record = SSHKeyRecord(id: UUID(), name: name, fingerprint: fingerprint, hasPrivateKey: privateKey, createdAt: Date())
         let metadata = staging.appendingPathComponent("metadata.json")
         try JSONEncoder().encode(record).write(to: metadata, options: .withoutOverwriting)
-        for leaf in privateKey ? ["key", "key.pub", "metadata.json"] : ["key.pub", "metadata.json"] {
+        if privateKey, let secrets {
+            let keyURL = staging.appendingPathComponent("key")
+            let data = try privateData ?? Self.readRegularFile(keyURL, maximumBytes: 1024 * 1024)
+            try secrets.savePrivateKey(id: record.id, name: name, data: data, publicKey: String(decoding: Self.readRegularFile(publicURL, maximumBytes: 65536), as: UTF8.self), passphrase: passphrase, sourcePath: privateKeyURL(record).path)
+            if manager.fileExists(atPath: keyURL.path) { try manager.removeItem(at: keyURL) }
+        }
+        for leaf in privateKey && secrets == nil ? ["key", "key.pub", "metadata.json"] : ["key.pub", "metadata.json"] {
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staging.appendingPathComponent(leaf).path)
         }
-        try manager.moveItem(at: staging, to: folderURL(record))
+        do { try manager.moveItem(at: staging, to: folderURL(record)) }
+        catch { if privateKey { try? secrets?.removePrivateKey(id: record.id) }; throw error }
         return record
     }
     private func requireDirectory(_ url: URL) throws {
@@ -198,7 +245,7 @@ public struct SSHKeyLibrary: Sendable {
             throw ConfigurationError(L10n.text("ssh_key_library.export_incomplete_the_destination_exists_or_the_folder_is"))
         }
     }
-    private static func runKeygen(_ arguments: [String], input: String = "") throws -> Data {
+    public static func runKeygen(_ arguments: [String], input: String = "") throws -> Data {
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         let executable = "/usr/bin/ssh-keygen"
         // RP_ALLOW_STDIN still prefers /dev/tty; the C helper creates a detached session.

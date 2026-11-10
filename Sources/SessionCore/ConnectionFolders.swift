@@ -126,7 +126,7 @@ public struct ConnectionArchive: Codable, Sendable {
     }
     public init(catalog: Catalog, ids: Set<UUID>? = nil) {
         connections = catalog.connections.filter { ids == nil || ids!.contains($0.id) }.map {
-            var copy = $0; copy.identityFile = ""; copy.authentication = .interactive; return copy
+            var copy = $0; copy.identityFile = ""; copy.managedKeyID = nil; copy.authentication = .interactive; return copy
         }
         folders = ids == nil ? catalog.connectionFolders : []
         let relevant = Set(connections.flatMap { ConnectionFolder.ancestors(of: $0.group) })
@@ -178,7 +178,7 @@ public struct ConnectionArchive: Codable, Sendable {
             repeat { copy.id = UUID() } while usedIDs.contains(copy.id)
             usedIDs.insert(copy.id); ids[profile.id] = copy.id; copy.modifiedAt = Date()
             // Do not trust authentication metadata or local paths in an imported file.
-            copy.identityFile = ""; copy.authentication = .interactive
+            copy.identityFile = ""; copy.managedKeyID = nil; copy.authentication = .interactive
             if let id = copy.terminalPaletteID, let newID = remapped[id] { copy.terminalPaletteID = newID }
             next.connections.append(copy)
         }

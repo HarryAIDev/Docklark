@@ -58,6 +58,11 @@ final class AIAssistantController: NSViewController {
         build(); model.onChanged = { [weak self] in guard let self else { return }; displayUpdates.request(immediate: !model.isGenerating) }; refreshSession()
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: AIStore.changed, object: model.store)
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: CodexConfiguration.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(vaultWillLock), name: LocalVaultController.willLock, object: nil)
+    }
+    @objc private func vaultWillLock() {
+        model.stopAll(); historyTask?.cancel(); previewTask?.cancel()
+        closeHistory()
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:)") }
     private func build() {

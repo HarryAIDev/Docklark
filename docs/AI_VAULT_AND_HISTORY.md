@@ -1,6 +1,8 @@
 # AI 密钥库、历史浏览与上下文用量
 
-## 单一 AI 密钥库
+> 当前 AI 凭据和历史加密密钥已接入 [本地加密凭据库](LOCAL_CREDENTIAL_VAULT.md)，启动时用主密码统一解锁。下述钥匙串章节保留为旧版迁移来源说明；历史浏览行为继续适用。
+
+## 旧版单一 AI 密钥库
 
 AI Key、自定义认证头、Google OAuth 凭据及聊天加密密钥统一存入 macOS 钥匙串的 `com.docklark.ai-secret-vault` / `default` 条目，标签为“Docklark AI 密钥库”。载荷是带版本号的二进制属性列表，只保存在钥匙串中。原配置 ID、凭据引用、聊天加密密钥和既有加密历史保持兼容。
 

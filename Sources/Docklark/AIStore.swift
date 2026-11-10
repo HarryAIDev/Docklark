@@ -14,13 +14,25 @@ enum AIPersistenceTasks {
     }
 }
 
+enum AISecretPolicy {
+    static let historyAccount = "history-key-v1"
+    static func validAccount(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 512 && !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+}
+
 protocol AISecretVault: Sendable {
     func read(_ account: String) async throws -> Data?
     func write(_ data: Data, account: String) async throws
     func remove(_ account: String) async throws
     func historyKey() async throws -> Data
+    func historyKeyForPersistence() async throws -> Data
 }
 
+
+extension AISecretVault {
+    func historyKeyForPersistence() async throws -> Data { try await historyKey() }
+}
 
 enum AIFileIO {
     static func directory(_ url: URL) throws {
@@ -58,7 +70,7 @@ actor AIHistoryStore {
         let revision = (revisions[conversation.id] ?? 0) + 1; revisions[conversation.id] = revision
         let plain = try JSONEncoder().encode(conversation)
         guard plain.count <= 32 * 1024 * 1024 else { throw AIError.responseTooLarge }
-        let key = SymmetricKey(data: try await vault.historyKey())
+        let key = SymmetricKey(data: try await vault.historyKeyForPersistence())
         // Awaiting the Keychain may allow a later save/delete. Never resurrect or overwrite it.
         guard revisions[conversation.id] == revision, !deleted.contains(conversation.id) else { return }
         if FileManager.default.fileExists(atPath: file(conversation.id).path) {
@@ -92,7 +104,9 @@ actor AIHistoryStore {
             }
             unreadable.remove(id)
             return conversation
-        } catch { unreadable.insert(id); throw AIError.invalidHistory }
+        } catch is CancellationError { throw CancellationError() }
+        catch let error as LocalVaultError { throw error }
+        catch { unreadable.insert(id); throw AIError.invalidHistory }
     }
     struct Listing: Sendable { let conversations: [AIConversation]; let failed: Int; let hasMore: Bool }
     struct BrowsePage: Sendable { let entries: [AIHistorySummary]; let failed: Int; let nextOffset: Int; let hasMore: Bool }
@@ -115,6 +129,7 @@ actor AIHistoryStore {
             try Task.checkCancellation()
             do { entries.append(AIHistorySummary(try await load(UUID(uuidString: url.deletingPathExtension().lastPathComponent)!))) }
             catch is CancellationError { throw CancellationError() }
+            catch let error as LocalVaultError { throw error }
             catch { failed += 1 }
         }
         let next = offset + page.count
@@ -141,7 +156,9 @@ actor AIHistoryStore {
             do {
                 var metadata = try await load(UUID(uuidString: url.deletingPathExtension().lastPathComponent)!)
                 metadata.messages = []; result.append(metadata)
-            } catch { failed += 1 }
+            } catch is CancellationError { throw CancellationError() }
+            catch let error as LocalVaultError { throw error }
+            catch { failed += 1 }
         }
         return Listing(conversations: result.sorted { $0.updatedAt > $1.updatedAt }, failed: failed, hasMore: urls.count > limit)
     }
@@ -157,12 +174,34 @@ actor AIHistoryStore {
 final class AIStore {
     static let changed = Notification.Name("Docklark.AIConfigurationChanged")
     private static var stores: [URL: AIStore] = [:]
+    private static var externalTransactions: Set<String> = []
+    static func beginCredentialSnapshot(directory: URL) throws {
+        let path = directory.standardizedFileURL.path
+        guard !externalTransactions.contains(path), !stores.values.contains(where: { $0.directory.standardizedFileURL.path == path && $0.busy }) else { throw LocalVaultError.conflict }
+        externalTransactions.insert(path)
+    }
+    static func endCredentialSnapshot(directory: URL) { externalTransactions.remove(directory.standardizedFileURL.path) }
     static var isSavingAnyConfiguration: Bool { stores.values.contains { $0.busy } }
+    static func cancelBackgroundCredentialWork() { stores.values.forEach { $0.cancelCredentialWork() } }
+    func cancelCredentialWork() {
+        for task in oauthRefreshTasks.values { task.cancel() }
+        oauthRefreshTasks.removeAll()
+        for id in Set(oauthEpochs.keys).union(configuration.providers.map(\.id)) { oauthEpochs[id] = UUID() }
+    }
     static func forCatalog(_ catalog: CatalogStore) -> AIStore {
         let directory = catalog.file.url.deletingLastPathComponent().appendingPathComponent("AI", isDirectory: true)
         if let store = stores[directory] { return store }
         let store = AIStore(directory: directory, writable: { [weak catalog] in catalog?.loadError == nil && catalog != nil })
         stores[directory] = store; return store
+    }
+    static func reloadAfterVaultRestore(directory: URL) {
+        guard let store = stores.values.first(where: { $0.directory.standardizedFileURL.path == directory.standardizedFileURL.path }) else { return }
+        do {
+            let data = try AIFileIO.read(directory.appendingPathComponent("providers.json"), limit: 1024 * 1024)
+            let config = try JSONDecoder().decode(AIConfigurationFile.self, from: data)
+            try config.validate(); store.configuration = config; store.error = nil
+            NotificationCenter.default.post(name: Self.changed, object: store)
+        } catch { store.error = error.localizedDescription }
     }
     let directory: URL
     private(set) var modelLibrary = AIModelLibrary()
@@ -171,14 +210,14 @@ final class AIStore {
     var oauthEpochs: [UUID: UUID] = [:]
     var oauthRefreshTasks: [UUID: Task<GoogleOAuthToken, Error>] = [:]
     func readOAuthSecret(_ account: String) async throws -> Data? { try await vault.read(account) }
-    func writeOAuthSecret(_ data: Data, account: String) async throws { guard writable(), error == nil else { throw AIError.storageUnavailable }; try await vault.write(data, account: account) }
-    func removeOAuthSecret(_ account: String) async throws { guard writable(), error == nil else { throw AIError.storageUnavailable }; try await vault.remove(account) }
+    func writeOAuthSecret(_ data: Data, account: String) async throws { guard writable(), error == nil, !Self.externalTransactions.contains(directory.standardizedFileURL.path) else { throw AIError.storageUnavailable }; try await vault.write(data, account: account) }
+    func removeOAuthSecret(_ account: String) async throws { guard writable(), error == nil, !Self.externalTransactions.contains(directory.standardizedFileURL.path) else { throw AIError.storageUnavailable }; try await vault.remove(account) }
     private let writable: () -> Bool
     private(set) var configuration = AIConfigurationFile()
     private(set) var error: String?
     private(set) var busy = false
     private var url: URL { directory.appendingPathComponent("providers.json") }
-    init(directory: URL, vault: any AISecretVault = AIKeychainVault.shared, writable: @escaping () -> Bool = { true }) {
+    init(directory: URL, vault: any AISecretVault = LocalAISecrets.shared, writable: @escaping () -> Bool = { true }) {
         self.directory = directory; self.vault = vault; self.writable = writable
         if let data = try? AIFileIO.read(directory.appendingPathComponent("models.json"), limit: 2 * 1024 * 1024), let library = try? JSONDecoder().decode(AIModelLibrary.self, from: data) { modelLibrary = library }
         history = AIHistoryStore(directory: directory.appendingPathComponent("History", isDirectory: true), vault: vault)
@@ -227,16 +266,17 @@ final class AIStore {
         do {
             guard let data = try await vault.read(provider.secretReference.uuidString) else { return AICredentials() }
             let credentials = try JSONDecoder().decode(AICredentials.self, from: data); try credentials.validate(); return credentials
-        } catch { throw (error as? AIError) ?? AIError.storageUnavailable }
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw (error as? AIError) ?? AIError.storageUnavailable }
     }
     private func persist(_ next: AIConfigurationFile) throws {
-        guard error == nil, writable() else { throw AIError.storageUnavailable }
+        guard error == nil, writable(), !Self.externalTransactions.contains(directory.standardizedFileURL.path) else { throw AIError.storageUnavailable }
         try next.validate(); let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try AIFileIO.write(encoder.encode(next), to: url); configuration = next
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
     func save(_ provider: AIProviderConfiguration, credentials: AICredentials, makeDefault: Bool) async throws {
-        guard !busy, error == nil, writable() else { throw AIError.storageUnavailable }
+        guard !busy, error == nil, !Self.externalTransactions.contains(directory.standardizedFileURL.path), writable() else { throw AIError.storageUnavailable }
         try provider.validate(); try credentials.validate(); busy = true; defer { busy = false }
         let old = configuration.providers.first { $0.id == provider.id }
         var nextProvider = provider; nextProvider.secretReference = UUID()
@@ -251,7 +291,7 @@ final class AIStore {
         if let old { try await vault.remove(old.secretReference.uuidString) }
     }
     func remove(_ id: UUID) async throws {
-        guard !busy, error == nil, writable(), let old = configuration.providers.first(where: { $0.id == id }) else { throw AIError.storageUnavailable }
+        guard !busy, error == nil, !Self.externalTransactions.contains(directory.standardizedFileURL.path), writable(), let old = configuration.providers.first(where: { $0.id == id }) else { throw AIError.storageUnavailable }
         busy = true; defer { busy = false }
         var next = configuration; next.providers.removeAll { $0.id == id }
         if next.defaultProviderID == id { next.defaultProviderID = next.providers.first?.id }

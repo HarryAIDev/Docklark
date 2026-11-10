@@ -70,7 +70,8 @@ final class WorkspaceMenuController: NSObject, NSMenuDelegate, NSMenuItemValidat
         }
         app.addItem(languageSettings.makeMenuItem())
         app.addItem(commandItem(.workbenchSettings, scope: scope))
-        let migration = NSMenuItem(title: L10n.text("password_vault.migrate"), action: #selector(migratePasswords), keyEquivalent: "")
+        let vaultTitle = LegacyCredentialSources.enabled ? toolText("凭据库与迁移…", "Credential vault & migration…") : toolText("凭据库…", "Credential vault…")
+        let migration = NSMenuItem(title: vaultTitle, action: #selector(migratePasswords), keyEquivalent: "")
         migration.target = self; app.addItem(migration)
         app.addItem(.separator())
         let services = NSMenu(title: L10n.text("workspace_menu_controller.services"))

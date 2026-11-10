@@ -13,9 +13,13 @@ final class ConnectionExportOptions: NSObject, NSOpenSavePanelDelegate {
     private weak var panel: NSSavePanel?
     private let selectedCount: Int
 
-    init(panel: NSSavePanel, selectedCount: Int) {
+    init(panel: NSSavePanel, selectedCount: Int, fullBackup: Bool = false) {
         self.panel = panel; self.selectedCount = selectedCount
         super.init()
+        if fullBackup {
+            includePasswords.title = toolText("完整加密备份（连接、密码、私钥和 AI 密钥）", "Full encrypted backup (connections, passwords, keys and AI secrets)")
+            includePasswords.state = .on; includePasswords.isEnabled = false
+        }
         view.translatesAutoresizingMaskIntoConstraints = false
         accessoryHeight = view.heightAnchor.constraint(equalToConstant: 42)
         includePasswords.target = self; includePasswords.action = #selector(changed)
@@ -83,7 +87,7 @@ final class ConnectionExportOptions: NSObject, NSOpenSavePanelDelegate {
         panel.nameFieldStringValue = base + (isEncrypted ? ".docklark" : ".json")
         let scope = selectedCount == 0 ? L10n.text("connection_backup.export_all")
             : L10n.text("connection_backup.export_selected", String(selectedCount))
-        panel.message = scope + "\n" + L10n.text(isEncrypted ? "connection_backup.encrypted_description" : "connection_backup.plain_description")
+        panel.message = scope + "\n" + (isEncrypted ? toolText("包含连接密码、引用的私钥及口令、AI 配置与密钥；不包含聊天记录。请妥善保存备份口令。", "Includes passwords, referenced private keys and passphrases, and AI configuration and secrets. Chat history is excluded. Keep the backup password safe.") : L10n.text("connection_backup.plain_description"))
         // Reattach so the native save panel updates its accessory layout when expanded/collapsed.
         panel.accessoryView = view
     }

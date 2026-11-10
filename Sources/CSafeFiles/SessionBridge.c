@@ -53,6 +53,10 @@ int xs_process_matches_executable(int32_t pid, const char *path) {
     return path && proc_pidpath(pid, actual, sizeof(actual)) > 0 && realpath(path, expected) &&
         realpath(actual, resolved) && strcmp(expected, resolved) == 0;
 }
+int xs_process_executable(int32_t pid, char *path, int size) {
+    if (pid != getpid() || !path || size < 1) return 0;
+    return proc_pidpath(pid, path, (uint32_t)size);
+}
 int xs_process_directory(int32_t pid, char *path, int size) {
     struct proc_vnodepathinfo info = {0};
     if (size < 1 || proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof(info)) != sizeof(info)) return 0;
@@ -82,6 +86,7 @@ int xs_bridge_connect(const char *path) { (void)path; return -1; }
 int32_t xs_bridge_peer_pid(int fd) { (void)fd; return 0; }
 int xs_process_descends_from(int32_t pid, int32_t ancestor) { (void)pid; (void)ancestor; return 0; }
 int xs_process_matches_executable(int32_t pid, const char *path) { (void)pid; (void)path; return 0; }
+int xs_process_executable(int32_t pid, char *path, int size) { (void)pid; (void)path; (void)size; return 0; }
 int xs_process_directory(int32_t pid, char *path, int size) { (void)pid; (void)path; (void)size; return 0; }
 void xs_signal_terminal_session(int32_t leader, int signal_number) { (void)leader; (void)signal_number; }
 #endif

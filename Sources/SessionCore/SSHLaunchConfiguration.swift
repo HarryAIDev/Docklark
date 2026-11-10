@@ -66,6 +66,7 @@ public struct SSHLaunchConfiguration: Equatable, Sendable {
     public var arguments: [String] {
         var result = [
             "-F", "/dev/null", "-tt",
+            "-o", "IgnoreUnknown=UseKeychain", "-o", "UseKeychain=no", "-o", "AddKeysToAgent=no",
             "-o", "StrictHostKeyChecking=ask",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
             "-o", "PermitLocalCommand=no",

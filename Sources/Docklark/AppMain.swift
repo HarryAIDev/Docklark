@@ -6,6 +6,7 @@ import SessionCore
 @MainActor
 struct AppMain {
     static func main() {
+        if let result = VaultAgentHelper.runIfRequested() { Darwin.exit(result) }
         if let result = SessionBridgeHelper.runIfRequested() { Darwin.exit(result) }
         LanguageSettings.prepareNativeInterface()
         // OpenSSH invokes the same signed executable in accessory mode, before catalog/singleton setup.
@@ -61,7 +62,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         showHelp: { [weak self] in self?.help(nil) },
         showAbout: { [weak self] in self?.about(nil) },
         isQuitting: { [weak self] in self?.quitPending ?? true },
-        showPasswordMigration: { [weak self] in Task { await self?.passwordMigration.run() } })
+        showPasswordMigration: { LocalVaultController.shared.showManagement() })
     init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared,
          onboardingState: OnboardingStateStore = OnboardingStateStore(), colors: TerminalColorSettings = .shared,
          allowsConnections: Bool = true) {
@@ -106,8 +107,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private func enterWorkspace() {
         guard !workspaceReady else { return }
         onboarding?.dismissAfterCompletion(); onboarding = nil; workspaceReady = true
-        let migration = passwordMigration
-        store.preparePasswordAccess = { [weak migration] account in await migration?.prepareAccess(account: account) ?? false }
+        if allowsConnections, ApplicationStartup.ownsDataDirectory {
+            LocalVaultController.shared.configure(store: store)
+            store.preparePasswordAccess = { _ in
+                do { try await LocalVaultController.shared.ensureUnlocked(); return true }
+                catch is CancellationError { return false }
+                catch { message(toolText("凭据库未解锁", "Vault is unavailable"), error.localizedDescription); return false }
+            }
+        }
         let mode = AppearanceSettings.Mode(rawValue: onboardingState.defaults.string(forKey: "Docklark.Appearance") ?? "") ?? .system
         appearanceSettings.apply(mode)
         colors.configure(store: store)
@@ -120,8 +127,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             snapshotTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.saveWorkspaceState() } }
         }
         NSApp.activate(ignoringOtherApps: true)
-        if allowsConnections, !store.passwordAccounts.isEmpty {
-            Task { [weak migration] in await migration?.offerAtStartup() }
+        if allowsConnections, ApplicationStartup.ownsDataDirectory {
+            Task {
+                do { try await LocalVaultController.shared.ensureUnlocked() }
+                catch is CancellationError {}
+                catch { message(toolText("凭据迁移未完成", "Credential migration incomplete"), error.localizedDescription) }
+            }
         }
         if let error = RuntimeDiagnostics.shared.storageError {
             message(L10n.text("app_main.runtime_logging_unavailable"), L10n.text("app_main.nyou_can_continue_using_the_terminal_check_permissions_and", "\(error)", "\(RuntimeDiagnostics.defaultDirectory.path)"))
@@ -200,12 +211,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         return false // The workspace was restored explicitly; AppKit need not choose another window.
     }
     func applicationWillTerminate(_ notification: Notification) {
+        LocalVaultController.shared.shutdown()
         RuntimeLog.shared.record(.info, "app", "terminated")
         RuntimeLog.shared.stop()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         saveWorkspaceState()
-        guard !store.isSavingCredentials, !passwordMigration.isRunning, !AIStore.isSavingAnyConfiguration else {
+        guard !store.isSavingCredentials, !passwordMigration.isRunning, !LocalVaultController.shared.isRunning, !AIStore.isSavingAnyConfiguration else {
             ApplicationRelaunch.shared.cancel()
             message(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save"))
             return .terminateCancel

@@ -1,3 +1,4 @@
+#if DOCKLARK_LEGACY_CREDENTIAL_MIGRATION || DEBUG
 import Foundation
 import CryptoKit
 import Security
@@ -178,3 +179,5 @@ actor AIKeychainVault: AISecretVault {
         try await unlock(); try Task.checkCancellation(); return try await perform { try $0.historyKey() }
     }
 }
+
+#endif

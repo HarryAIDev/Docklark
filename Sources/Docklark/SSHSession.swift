@@ -186,7 +186,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
 
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
          colors: TerminalColorSettings = .shared, preferences: TerminalBehaviorSettings = .shared,
-         passwords: any PasswordVault = KeychainPasswords.shared,
+         passwords: any PasswordVault = LocalPasswords.shared,
          preparePasswordAccess: ((String) async -> Bool)? = nil) throws {
         let configuration = try profile.configuration()
         self.profile = profile; self.configuration = configuration
@@ -404,6 +404,22 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func startDestination() {
         if isAuxiliaryTool { launchAuxiliary(); return }
         credentialPreparation?.cancel(); credentialPreparation = nil
+        if lastManualInvocation == nil, configuration.authentication == .privateKey, passwords is LocalPasswords {
+            transition(.connecting, toolText("正在准备加密私钥", "Preparing encrypted identity"), newTarget: true)
+            let ticket = inputGeneration
+            credentialPreparation = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let arguments = try await VaultSSHIdentity.arguments(for: profile)
+                    guard !Task.isCancelled, inputGeneration == ticket, state == .connecting else { return }
+                    vaultIdentityArguments = arguments; credentialPreparation = nil; launchRemote()
+                } catch {
+                    guard !Task.isCancelled, inputGeneration == ticket else { return }
+                    credentialPreparation = nil; transition(.disconnected, error.localizedDescription, newTarget: true)
+                }
+            }
+            return
+        }
         guard lastManualInvocation == nil, configuration.authentication == .password else {
             launchRemote(); return
         }
@@ -426,6 +442,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             if ready { launchRemote() } else { returnToLocal(exitCode: 130) }
         }
     }
+    private var vaultIdentityArguments: [String] = []
     private func launchAuxiliary() {
         guard let target = auxiliaryTarget, let command = auxiliaryCommand,
               auxiliarySource?.inputGeneration == target.generation, auxiliarySource?.state == .connected else {
@@ -471,6 +488,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
             var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
+            if lastManualInvocation == nil, configuration.authentication == .privateKey, passwords is LocalPasswords {
+                connectionArguments = VaultSSHIdentity.replacingIdentity(in: connectionArguments, with: vaultIdentityArguments)
+            }
             if let jumpRoute, lastManualInvocation == nil { connectionArguments = jumpRoute.destinationArguments(profile) + connectionArguments }
             connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
             do {

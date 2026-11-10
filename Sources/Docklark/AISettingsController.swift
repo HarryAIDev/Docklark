@@ -53,6 +53,11 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         window.minSize = NSSize(width: 760, height: 560)
         super.init(window: window); window.delegate = self
         build(); reloadProviders(); load(nil); window.setContentSize(NSSize(width: 960, height: 800)); window.center()
+        NotificationCenter.default.addObserver(self, selector: #selector(vaultWillLock), name: LocalVaultController.willLock, object: nil)
+    }
+    @objc private func vaultWillLock() {
+        windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        window?.close()
     }
     required init?(coder: NSCoder) { fatalError("Use init(store:)") }
     private func build() {
@@ -104,7 +109,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         modelField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let note = NSTextField(wrappingLabelWithString: "选择供应商、填入 Key，获取并勾选需要的模型。聊天切换模型时不必重复配置 Key。")
         note.font = .systemFont(ofSize: 12); note.textColor = .secondaryLabelColor
-        let keyNote = NSTextField(wrappingLabelWithString: "Key 与自定义认证头只保存在 macOS 钥匙串；请求使用系统网络代理。")
+        let keyNote = NSTextField(wrappingLabelWithString: toolText("Key 与自定义认证头保存在 Docklark 本地加密凭据库；请求使用系统网络代理。", "Keys and custom authentication headers are stored in the Docklark encrypted vault. Requests use the system network proxy."))
         keyNote.font = .systemFont(ofSize: 10); keyNote.textColor = .secondaryLabelColor
         keyField.setAccessibilityLabel("API Key"); modelField.setAccessibilityLabel("模型 ID"); nameField.setAccessibilityLabel("配置名称")
         keyLabel.font = .systemFont(ofSize: 11); keyLabel.textColor = .secondaryLabelColor

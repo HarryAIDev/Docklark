@@ -26,6 +26,7 @@ public struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     public var port: Int
     public var username: String
     public var identityFile: String
+    public var managedKeyID: UUID? = nil
     public var group: String
     public var favorite: Bool
     // Optional for backward-compatible decoding of schema-1 catalogs.
@@ -115,7 +116,7 @@ public struct QuickCommand: Codable, Equatable, Identifiable, Sendable {
         try validateLabel(name, field: L10n.text("catalog.command_name")); try validateLabel(group, field: L10n.text("catalog.command_group"))
         guard (!text.isEmpty || secretReference != nil), text.utf8.count <= 65536 else { throw ConfigurationError(L10n.text("catalog.commands_must_be_1_65536_bytes")) }
         if secretReference != nil, (!text.isEmpty || mode != .send || templateEnabled == true) {
-            throw ConfigurationError("敏感片段只能保存钥匙串引用并仅发送 / Sensitive snippets require a Keychain reference and send-only mode")
+            throw ConfigurationError("敏感片段只能保存加密库引用并仅发送 / Sensitive snippets require a vault reference and send-only mode")
         }
         if let detail, detail.utf8.count > 4096 { throw ConfigurationError("说明不能超过 4096 字节 / Description is too long") }
         guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" })

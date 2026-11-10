@@ -34,6 +34,11 @@ final class SSHJumpRouteController {
                 let authentication = try SSHAskPassContext(profile: profile, generation: generation, passwords: passwords)
                 let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
                 var args = configuration.arguments
+                if profile.authenticationMethod == .privateKey, passwords is LocalPasswords {
+                    let identity = try await VaultSSHIdentity.arguments(for: profile)
+                    guard !closed, !Task.isCancelled else { throw CancellationError() }
+                    args = VaultSSHIdentity.replacingIdentity(in: args, with: identity)
+                }
                 args.removeAll { $0 == "-tt" }
                 args = ["-N"] + RemoteMetricsCommand.masterOptions(socketPath: directory.socketPath) + args
                 if let knownHostsFile { args = ["-o", "UserKnownHostsFile=" + knownHostsFile.path] + args }

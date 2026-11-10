@@ -1,3 +1,4 @@
+#if DOCKLARK_LEGACY_CREDENTIAL_MIGRATION || DEBUG
 import Foundation
 import Security
 import SessionCore
@@ -19,3 +20,5 @@ enum SystemKeychainAccess {
         }
     }
 }
+
+#endif

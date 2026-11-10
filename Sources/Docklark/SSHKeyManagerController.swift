@@ -35,18 +35,18 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         table.target = self; table.doubleAction = #selector(showProperties)
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.documentView = table
         let actions: [(String, () -> Void)] = [
-            (L10n.text("ssh_key_manager_controller.generate"), { [weak self] in self?.generate() }),
-            (L10n.text("ssh_key_manager_controller.import_private_key"), { [weak self] in self?.importKey(privateKey: true) }),
+            (L10n.text("ssh_key_manager_controller.generate"), { [weak self] in self?.usingVault { self?.generate() } }),
+            (L10n.text("ssh_key_manager_controller.import_private_key"), { [weak self] in self?.usingVault { self?.importKey(privateKey: true) } }),
             (L10n.text("ssh_key_manager_controller.import_public_key"), { [weak self] in self?.importKey(privateKey: false) }),
             (L10n.text("ssh_key_manager_controller.properties_public_key"), { [weak self] in self?.showProperties() }),
             (L10n.text("ssh_key_manager_controller.copy_public_key"), { [weak self] in self?.copyPublicKey() }),
-            (L10n.text("common.export"), { [weak self] in self?.exportKey() }),
-            (L10n.text("common.delete_2"), { [weak self] in self?.remove() })
+            (L10n.text("common.export"), { [weak self] in self?.usingVault { self?.exportKey() } }),
+            (L10n.text("common.delete_2"), { [weak self] in self?.usingVault { self?.remove() } })
         ]
         buttons = actions.map { ActionButton($0.0, action: $0.1) }
         selectionButtons = Array(buttons.dropFirst(3))
         let toolbar = NSStackView(views: buttons); toolbar.spacing = 6
-        let use = ActionButton(L10n.text("ssh_key_manager_controller.use_selected_private_key")) { [weak self] in self?.choose() }
+        let use = ActionButton(L10n.text("ssh_key_manager_controller.use_selected_private_key")) { [weak self] in self?.usingVault { self?.choose() } }
         useButton = use
         let close = ActionButton(L10n.text("common.close")) { [weak self] in self?.finish() }
         buttons += [use, close]
@@ -64,6 +64,19 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         refresh(); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
+    private func usingVault(_ action: @escaping @MainActor () -> Void) {
+        guard library.usesEncryptedStorage, library.directory.standardizedFileURL == DocklarkDataPaths.standard.keys.standardizedFileURL else { action(); return }
+        Task { @MainActor in
+            do {
+                guard !LocalVaultController.shared.isSavingCredentials else { throw LocalVaultError.conflict }
+                try await LocalVaultController.shared.ensureUnlocked()
+                guard !LocalVaultController.shared.isSavingCredentials else { throw LocalVaultError.conflict }
+                action()
+            }
+            catch is CancellationError {}
+            catch { showFailure(toolText("凭据库未解锁", "Vault is locked"), error.localizedDescription) }
+        }
+    }
     func runSelection() -> String? {
         guard let window else { return nil }
         modal = true; selectedPath = nil; window.makeKeyAndOrderFront(nil)
@@ -155,7 +168,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         defer { secret.stringValue = ""; confirmation.stringValue = "" }
         while alert.runModal() == .alertFirstButtonReturn {
             guard secret.stringValue == confirmation.stringValue else { message(L10n.text("ssh_key_manager_controller.passphrases_do_not_match")); continue }
-            if secret.stringValue.isEmpty, !confirm(L10n.text("ssh_key_manager_controller.generate_an_unencrypted_private_key"), L10n.text("ssh_key_manager_controller.anyone_who_can_read_this_file_may_be_able"), accept: L10n.text("ssh_key_manager_controller.generate_anyway")) { continue }
+            if !library.usesEncryptedStorage, secret.stringValue.isEmpty, !confirm(L10n.text("ssh_key_manager_controller.generate_an_unencrypted_private_key"), L10n.text("ssh_key_manager_controller.anyone_who_can_read_this_file_may_be_able"), accept: L10n.text("ssh_key_manager_controller.generate_anyway")) { continue }
             let value = name.stringValue, note = comment.stringValue, passphrase = secret.stringValue
             let choice = SSHKeyLibrary.Algorithm.allCases[max(0, algorithm.indexOfSelectedItem)], library = self.library
             perform(L10n.text("ssh_key_manager_controller.generating_key")) { try library.generate(name: value, algorithm: choice, comment: note, passphrase: passphrase) }
@@ -172,7 +185,7 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         form.columnSpacing = 12; form.rowSpacing = 10; form.frame.size = NSSize(width: 480, height: privateKey ? 80 : 40)
         name.widthAnchor.constraint(equalToConstant: 360).isActive = true
         let alert = NSAlert(); alert.messageText = privateKey ? L10n.text("ssh_key_manager_controller.import_private_key_2") : L10n.text("ssh_key_manager_controller.import_public_key_2")
-        alert.informativeText = L10n.text("ssh_key_manager_controller.the_passphrase_is_used_only_to_validate_the_private")
+        alert.informativeText = library.usesEncryptedStorage ? toolText("私钥及其口令将保存到本地加密库，原文件保留。", "The private key and passphrase are saved in the encrypted vault. The source file is preserved.") : L10n.text("ssh_key_manager_controller.the_passphrase_is_used_only_to_validate_the_private")
         alert.accessoryView = form; alert.addButton(withTitle: L10n.text("common.import")); alert.addButton(withTitle: L10n.text("common.cancel"))
         defer { secret.stringValue = "" }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -210,6 +223,18 @@ final class SSHKeyManagerController: NSWindowController, NSWindowDelegate, NSTab
         let choice = alert.runModal(); guard choice != .alertSecondButtonReturn else { return }
         let privateKey = choice == .alertThirdButtonReturn
         if privateKey, !confirm(L10n.text("ssh_key_manager_controller.export_a_copy_of_this_private_key"), L10n.text("ssh_key_manager_controller.the_private_key_will_not_be_copied_to_the"), accept: L10n.text("ssh_key_manager_controller.export_private_key_2")) { return }
+        if privateKey, library.usesEncryptedStorage {
+            do {
+                if let passphrase = try library.storedPassphrase(selected), !passphrase.isEmpty {
+                    let notice = NSAlert(); notice.messageText = toolText("导出的私钥保留独立口令", "The exported key keeps its own passphrase")
+                    notice.informativeText = toolText("此口令与 Docklark 主密码不同；自动生成的私钥也有独立口令。使用导出的私钥需要它。点击按钮可复制口令，请妥善保管。", "This is separate from the Docklark master password. Automatically generated keys also have a passphrase. You will need it to use the exported key. Copy and store it securely.")
+                    let copy = ActionButton(toolText("复制私钥口令", "Copy key passphrase")) { [weak self] in self?.copy(passphrase) }
+                    copy.frame.size = NSSize(width: 220, height: 30); notice.accessoryView = copy
+                    notice.addButton(withTitle: toolText("继续导出", "Continue export")); notice.addButton(withTitle: L10n.text("common.cancel"))
+                    guard notice.runModal() == .alertFirstButtonReturn else { return }
+                }
+            } catch { showFailure(L10n.text("common.export_failed"), error.localizedDescription); return }
+        }
         let panel = NSSavePanel(); panel.message = L10n.text("ssh_key_manager_controller.to_protect_existing_files_exports_never_overwrite_them_choose"); panel.nameFieldStringValue = "Docklark-key-\(selected.id.uuidString.prefix(8))" + (privateKey ? "" : ".pub")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // Do not permit an export to overwrite any managed key or its metadata.

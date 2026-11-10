@@ -13,7 +13,7 @@
 "app_main.quit_and_disconnect_all_workspaces" = "Quit and Disconnect All Workspaces?";
 "app_main.quit_the_other_copy_then_open_docklark_from_applications" = "Quit the other copy, then open Docklark from Applications. Your configuration was not overwritten, and you do not need to delete catalog.json.";
 "app_main.runtime_logging_unavailable" = "Runtime Logging Unavailable";
-"app_main.the_file_edit_view_tools_tabs_window_and_help" = "The File, Edit, View, Tools, Tabs, Window, and Help menus provide access to workspace commands. Terminal actions apply to the active workspace; Copy and Paste follow the focused input control. Use Favorites, Quick Connect, terminal tabs, and Quick Commands to work with your hosts. File transfers open a progress window automatically.\n⌘N: New Window; ⌘T: New Tab / Quick Connect; ⌘O: Connection Manager; ⌘W: Close Tab. Terminals use a dark background by default. Change it under View → Terminal Color Scheme or in connection properties.\n\nDisconnecting returns to a local shell in the same tab. Use ssh to connect to another target; Reconnect uses the most recent target. In Command Composer, Enter sends and executes, and Shift+Enter inserts a newline. Sending clears the composer and keeps focus. In the terminal, Ctrl+C interrupts input or the running program. Command+C copies selected text, or interrupts when there is no selection. Home and End move to the start and end of the line. Dragging files for upload sends rz -E; use sz on the remote host to download. Existing file names are preserved by automatically renaming incoming files. ZMODEM limits: smaller than 4 GiB per file (at most 4,294,967,295 bytes); 256 files / 10 GiB per batch. Use SFTP for a 10 GiB file.\n\nCanceling a transfer or encountering a protocol error disconnects that session so trailing binary data cannot be interpreted as commands. Other sessions are unaffected. In Connection Manager, use New to create connections or folders. Batch favorites, moving, import/export, and key management are available. Connection properties include keepalive, compression, and port forwarding. New connections support password or private key authentication. Passwords are stored in macOS Keychain. Password retries, host key verification, and verification codes use graphical prompts; legacy connections may still use terminal prompts. Prompts inside the terminal, such as sudo and su, are separate from SSH login and never receive an automatically filled password.\n\nThe Tabs menu supports splitting tabs in the same group when at least two tabs and sufficient space are available, moving tabs to new windows, renaming, and tab colors. Moving a tab does not reconnect SSH. View controls terminal font size, full screen, and keeping windows on top. Tools controls monitoring intervals (5 seconds by default) and pausing.\n\nFile → SFTP File Transfer opens the current SSH endpoint's directories. SFTP and monitoring reuse the authenticated connection; they do not follow cd, nested ssh, sudo, or bastion asset switches inside the terminal. Help lets you open the logs folder or export diagnostic logs. Logs contain runtime metadata, not terminal contents, passwords, or private keys.\n\nCloud sync, cross-connection transfer resume, and dragging folders into the terminal are not supported. Configuration: %1$@\nImplemented features still require local end-to-end acceptance testing. Do not use them for unverified production changes.";
+"app_main.the_file_edit_view_tools_tabs_window_and_help" = "The File, Edit, View, Tools, Tabs, Window, and Help menus provide access to workspace commands. Terminal actions apply to the active workspace; Copy and Paste follow the focused input control. Use Favorites, Quick Connect, terminal tabs, and Quick Commands to work with your hosts. File transfers open a progress window automatically.\n⌘N: New Window; ⌘T: New Tab / Quick Connect; ⌘O: Connection Manager; ⌘W: Close Tab. Terminals use a dark background by default. Change it under View → Terminal Color Scheme or in connection properties.\n\nDisconnecting returns to a local shell in the same tab. Use ssh to connect to another target; Reconnect uses the most recent target. In Command Composer, Enter sends and executes, and Shift+Enter inserts a newline. Sending clears the composer and keeps focus. In the terminal, Ctrl+C interrupts input or the running program. Command+C copies selected text, or interrupts when there is no selection. Home and End move to the start and end of the line. Dragging files for upload sends rz -E; use sz on the remote host to download. Existing file names are preserved by automatically renaming incoming files. ZMODEM limits: smaller than 4 GiB per file (at most 4,294,967,295 bytes); 256 files / 10 GiB per batch. Use SFTP for a 10 GiB file.\n\nCanceling a transfer or encountering a protocol error disconnects that session so trailing binary data cannot be interpreted as commands. Other sessions are unaffected. In Connection Manager, use New to create connections or folders. Batch favorites, moving, import/export, and key management are available. Connection properties include keepalive, compression, and port forwarding. New connections support password or private key authentication. Passwords are stored in the Docklark encrypted vault. Password retries, host key verification, and verification codes use graphical prompts; legacy connections may still use terminal prompts. Prompts inside the terminal, such as sudo and su, are separate from SSH login and never receive an automatically filled password.\n\nThe Tabs menu supports splitting tabs in the same group when at least two tabs and sufficient space are available, moving tabs to new windows, renaming, and tab colors. Moving a tab does not reconnect SSH. View controls terminal font size, full screen, and keeping windows on top. Tools controls monitoring intervals (5 seconds by default) and pausing.\n\nFile → SFTP File Transfer opens the current SSH endpoint's directories. SFTP and monitoring reuse the authenticated connection; they do not follow cd, nested ssh, sudo, or bastion asset switches inside the terminal. Help lets you open the logs folder or export diagnostic logs. Logs contain runtime metadata, not terminal contents, passwords, or private keys.\n\nCloud sync, cross-connection transfer resume, and dragging folders into the terminal are not supported. Configuration: %1$@\nImplemented features still require local end-to-end acceptance testing. Do not use them for unverified production changes.";
 "app_main.this_app_s_ssh_sessions_and_file_transfers_will" = "This app's SSH sessions and file transfers will end. SSH sessions in other terminal apps are unaffected.";
 "app_main.visit_docklark_com" = "Visit docklark.com";
 "application_startup.another_copy_of_docklark_is_running" = "Another Copy of Docklark Is Running";
@@ -201,7 +201,7 @@
 "connection_editor.no_private_keys" = "No private keys. Choose a file or create / import one in Key Manager.";
 "connection_editor.local_key" = "Local file: %1$@";
 "connection_editor_controller.choose_a_private_key_file_or_create_import_one" = "Choose a private key file, or create / import one in Key Manager";
-"connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "Choose an existing private key. Only its absolute path is saved. Use Key Manager to generate, validate, or import keys.";
+"connection_editor_controller.choose_an_existing_private_key_only_its_absolute_path" = "Choose a private key. Saving imports it and its passphrase into the Docklark encrypted vault; the source file is preserved.";
 "connection_editor_controller.choose_file" = "Choose File";
 "connection_editor_controller.clear" = "Clear";
 "connection_editor_controller.compression" = "Compression";
@@ -234,7 +234,7 @@
 "connection_editor_controller.must_be_an_integer" = "%1$@ must be an integer.";
 "connection_editor_controller.new_connection" = "New Connection";
 "connection_editor_controller.open_user_key_manager" = "Open User Key Manager…";
-"connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host" = "Passwords are stored in macOS Keychain. Changing the host, port, or username requires re-entering the password. Duplicating a connection does not copy its password. Host keys and verification codes still require confirmation.";
+"connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host" = "Passwords are stored in the Docklark encrypted vault. Changing the host, port or username requires a new password. Duplicating a connection does not copy its password. Host keys and verification codes still require confirmation.";
 "connection_editor_controller.save_connect" = "Save & Connect";
 "connection_editor_controller.show_in_favorites_bar" = "Show in Favorites bar";
 "connection_editor_controller.socks_proxy" = "SOCKS Proxy";
@@ -528,7 +528,7 @@
 "sftp_transfers.upload" = "Upload: %1$@ → %2$@";
 "ssh_ask_pass.confirm_continue" = "Confirm & Continue";
 "ssh_ask_pass.invalid_input" = "Invalid Input";
-"ssh_ask_pass.n_n_n_nenter_a_password_private_key_passphrase" = "%1$@\n\n%2$@\n\nEnter a password, private key passphrase, or verification code. This entry does not update Keychain. Edit the connection to update its saved password.";
+"ssh_ask_pass.n_n_n_nenter_a_password_private_key_passphrase" = "%1$@\n\n%2$@\n\nEnter a password, private key passphrase or verification code. This does not replace saved credentials. Edit the connection to update its password.";
 "ssh_ask_pass.n_n_n_nverify_the_host_key_fingerprint_docklark" = "%1$@\n\n%2$@\n\nVerify the host key fingerprint. Docklark does not automatically trust unknown hosts.";
 "ssh_ask_pass.ssh_authentication_docklark" = "SSH Authentication · Docklark";
 "ssh_ask_pass.ssh_authentication_incomplete" = "SSH Authentication Incomplete";
@@ -598,7 +598,7 @@
 "ssh_key_manager_controller.import_public_key_2" = "Import Public Key";
 "ssh_key_manager_controller.key_not_deleted" = "Key Not Deleted";
 "ssh_key_manager_controller.key_operation_failed" = "Key Operation Failed";
-"ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in" = "Keys are stored locally. Passphrases are never saved in the configuration.";
+"ssh_key_manager_controller.keys_are_stored_locally_passphrases_are_never_saved_in" = "Private keys and passphrases are stored in the Docklark encrypted vault. Exporting a private key creates a separate file.";
 "ssh_key_manager_controller.n_nprovide_the_public_key_below_to_your_server" = "%1$@\n\nProvide the public key below to your server administrator, or add it to the target user's ~/.ssh/authorized_keys file. Do not upload the private key. This window does not modify the remote server automatically.";
 "ssh_key_manager_controller.only_the_local_copy_managed_by_docklark_will_be" = "Only the local copy managed by Docklark will be deleted. The original imported file and server public keys are unchanged. This action cannot be undone.";
 "ssh_key_manager_controller.operation_incomplete" = "Operation Incomplete";
@@ -1236,20 +1236,20 @@
 "metric_trend.send" = "Send TX";
 
 // Encrypted connection backups
-"connection_backup.include_passwords" = "Export passwords (encrypted backup)";
+"connection_backup.include_passwords" = "Full encrypted backup (passwords, private keys and AI secrets)";
 "connection_backup.passphrase" = "Backup passphrase";
 "connection_backup.confirm_passphrase" = "Confirm passphrase";
 "connection_backup.passphrase_note" = "You will need this passphrase to import the backup. It cannot be recovered if forgotten and will not be saved.";
 "connection_backup.export_all" = "Export all connections.";
 "connection_backup.export_selected" = "Export %1$@ selected connections.";
-"connection_backup.encrypted_description" = "Connection details and saved SSH login passwords will be encrypted together. Private keys are excluded.";
+"connection_backup.encrypted_description" = "Encrypts connections, passwords, referenced private keys and passphrases, and AI configuration and secrets. Chat history is excluded.";
 "connection_backup.plain_description" = "Passwords, private keys, and local private key paths are excluded.";
 "connection_backup.empty_passphrase" = "Enter a backup passphrase.";
 "connection_backup.passphrase_mismatch" = "The backup passphrases do not match. Enter them again.";
 "connection_backup.invalid_format" = "The encrypted backup is invalid or uses an unsupported version or encryption parameters.";
 "connection_backup.invalid_contents" = "The backup contains invalid connections or password associations. Nothing was imported.";
 "connection_backup.cannot_decrypt" = "Unable to decrypt: the passphrase is incorrect or the file is damaged. Try again or cancel the import.";
-"connection_backup.too_large" = "Connection backups cannot exceed 8 MiB. Export fewer connections.";
+"connection_backup.too_large" = "File too large: plain configuration and v1 backups allow 8 MiB; full v2 backups allow 64 MiB.";
 "connection_backup.crypto_failure" = "Backup encryption could not be completed. Try again. No unencrypted data was written.";
 "connection_backup.batch_unavailable" = "This password vault does not support batch import. No passwords were written.";
 "connection_backup.credential_conflict" = "A new connection conflicts with an existing credential. Retry the import. Existing passwords are unchanged.";

@@ -35,7 +35,7 @@ final class SSHAskPassContext {
     private var closed = false
     private var activeAlert: NSAlert?
 
-    init(profile: ConnectionProfile, generation: UUID = UUID(), passwords: any PasswordVault = KeychainPasswords.shared) throws {
+    init(profile: ConnectionProfile, generation: UUID = UUID(), passwords: any PasswordVault = LocalPasswords.shared) throws {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               FileManager.default.isExecutableFile(atPath: executable) else {
             throw ConfigurationError(L10n.text("ssh_ask_pass.unable_to_locate_the_docklark_authentication_helper_rebuild_and"))

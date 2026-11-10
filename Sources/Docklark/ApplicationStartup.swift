@@ -6,6 +6,7 @@ enum ApplicationStartup {
     // Deliberately preserve the existing identifier: a rename must not create a second app identity.
     static let bundleIdentifier = "dev.harry.xshellmac.prototype"
     private static var dataLease: DocklarkDataLease?
+    static var ownsDataDirectory: Bool { dataLease != nil }
 
     static func isInstallerCopy(_ url: URL, readOnlyVolume: Bool? = nil) -> Bool {
         let path = url.standardizedFileURL.path

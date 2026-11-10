@@ -16,7 +16,7 @@ final class CatalogStore {
     var onChange: (() -> Void)?
     // Injectable reporting/credential storage keeps unit tests out of the real login keychain.
     var reportError: (String, String) -> Void = { message($0, $1) }
-    init(url: URL? = nil, passwords: any PasswordVault = KeychainPasswords.shared) {
+    init(url: URL? = nil, passwords: any PasswordVault = LocalPasswords.shared) {
         self.passwords = passwords
         // Production startup validates/migrates the complete directory before creating this store.
         file = CatalogFile(url: url ?? DocklarkDataPaths.standard.catalog)
@@ -31,6 +31,13 @@ final class CatalogStore {
     private func canWrite() -> Bool {
         guard loadError == nil else {
             reportError(L10n.text("catalog_store.configuration_is_read_only"), L10n.text("catalog_store.nback_up_and_repair_this_file_first", "\(loadError ?? "")", "\(file.url.path)")); return false
+        }
+        if let local = passwords as? LocalPasswords,
+           local !== LocalPasswords.shared || ApplicationStartup.ownsDataDirectory,
+           local.vault.exists {
+            guard local.vault.isUnlocked, let state = try? local.vault.snapshotSync(requireComplete: false), state.pendingImport == nil else {
+                reportError(toolText("配置修改暂不可用", "Configuration changes are unavailable"), toolText("请先解锁凭据库，并等待备份恢复完成后重试。原配置已保留。", "Unlock the credential vault and let backup recovery finish before retrying. The existing configuration is preserved.")); return false
+            }
         }
         return true
     }
@@ -70,6 +77,7 @@ final class CatalogStore {
         }
     }
     func publishSensitiveSnippet(_ next: Catalog) { notifySaved(next) }
+    func publishImportedCatalog(_ next: Catalog) { notifySaved(next) }
     private func didSave(_ next: Catalog) async {
         let obsolete = obsoletePasswords(in: next)
         value = next
@@ -111,6 +119,7 @@ final class CatalogStore {
         }
     }
     func performPasswordMaintenance(_ body: () async throws -> Void) async throws {
+        if let local = passwords as? LocalPasswords, local === LocalPasswords.shared { try await LocalVaultController.shared.ensureUnlocked() }
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
         try Task.checkCancellation()
@@ -145,9 +154,36 @@ final class CatalogStore {
         try contents.validate()
         return ConnectionExportSnapshot(contents: contents, missingPasswordCount: missing)
     }
+    func fullCredentialBackupSnapshot(ids: Set<UUID>?) async throws -> ConnectionExportSnapshot {
+        guard let local = passwords as? LocalPasswords else { throw LocalVaultError.notMigrated }
+        if local === LocalPasswords.shared { try await LocalVaultController.shared.ensureUnlocked() }
+        await credentialOperations.acquire()
+        defer { isSavingCredentials = false; credentialOperations.release() }
+        guard loadError == nil, !Task.isCancelled else { throw LocalVaultError.conflict }
+        isSavingCredentials = true
+        return try await VaultBackupTransaction.snapshot(store: self, ids: ids, vault: local.vault)
+    }
 
     @discardableResult
     func importConnections(_ contents: ConnectionBackupContents, ifCurrent: () -> Bool = { true }) async -> Bool {
+        if let local = passwords as? LocalPasswords, local === LocalPasswords.shared {
+            do { try await LocalVaultController.shared.ensureUnlocked(forRestore: true) }
+            catch { reportError(L10n.text("common.import_failed"), error.localizedDescription); return false }
+        }
+        if contents.privateKeys != nil || contents.aiProviders != nil {
+            guard let local = passwords as? LocalPasswords else {
+                reportError(L10n.text("common.import_failed"), LocalVaultError.notMigrated.localizedDescription); return false
+            }
+            do {
+                if local === LocalPasswords.shared { try await LocalVaultController.shared.ensureUnlocked() }
+                await credentialOperations.acquire()
+                defer { isSavingCredentials = false; credentialOperations.release() }
+                guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
+                isSavingCredentials = true
+                try await VaultBackupTransaction.restore(contents, store: self, vault: local.vault, ifCurrent: ifCurrent)
+                return true
+            } catch { reportError(L10n.text("common.import_failed"), error.localizedDescription); return false }
+        }
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
         guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
@@ -192,12 +228,19 @@ final class CatalogStore {
         guard ifCurrent(), canWrite() else { return false }
         if edit.profile.authenticationMethod == .password, let preparePasswordAccess,
            !(await preparePasswordAccess(edit.profile.credentialAccount)) { return false }
+        var profile = edit.profile
+        if passwords is LocalPasswords, profile.authenticationMethod == .privateKey {
+            do {
+                let key = try await LocalVaultController.shared.importExternalKey(path: profile.identityFile)
+                profile.managedKeyID = key.id; profile.identityFile = VaultPublicKeyFiles.identityPath(key.id)
+                try VaultPublicKeyFiles.install(key)
+            } catch { reportError(L10n.text("catalog_store.connection_not_saved"), error.localizedDescription); return false }
+        }
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
         // A UI request may outlive its connection/window while awaiting access or another save.
         guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
         isSavingCredentials = true
-        let profile = edit.profile
         var next = value; next.retainFavoriteOrder()
         if let i = next.connections.firstIndex(where: { $0.id == profile.id }) { next.connections[i] = profile }
         else { next.connections.append(profile) }
