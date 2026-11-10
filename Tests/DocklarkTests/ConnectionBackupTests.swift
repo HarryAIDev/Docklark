@@ -101,10 +101,10 @@ final class ConnectionBackupCryptoTests: XCTestCase {
 
 @MainActor
 private final class ImportInterceptingVault: PasswordVault {
-    let base: KeychainPasswords
+    let base: TestPasswords
     var afterInsertion: (() throws -> Void)?
     var failRollback = false
-    init(_ backend: MemoryPasswordKeychain) { base = KeychainPasswords(backend: backend) }
+    init(_ backend: MemoryPasswordStorage) { base = TestPasswords(backend: backend) }
     func password(account: String) async throws -> String? { try await base.password(account: account) }
     func save(_ password: String, account: String) async throws { try await base.save(password, account: account) }
     func remove(account: String) async throws { try await base.remove(account: account) }
@@ -141,7 +141,7 @@ final class ConnectionBackupStoreTests: XCTestCase {
         do { _ = try await work(); XCTFail("Expected failure") } catch {}
     }
     func testPlainExportAndLegacyImportNeverAccessTheVault() async throws {
-        let backend = MemoryPasswordKeychain(), vault = KeychainPasswords(backend: backend)
+        let backend = MemoryPasswordStorage(), vault = TestPasswords(backend: backend)
         backend.configure { $0.failRead = true }
         let store = try store(vault), a = profile()
         XCTAssertTrue(store.upsert(a))
@@ -154,16 +154,16 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertEqual(backend.snapshot().reads, 0); XCTAssertEqual(backend.snapshot().writes, 0)
     }
     func testEncryptedBackupRoundTripRestoresIntoAnotherVault() async throws {
-        let sourceBackend = MemoryPasswordKeychain(), original = profile("round trip")
+        let sourceBackend = MemoryPasswordStorage(), original = profile("round trip")
         try sourceBackend.seed(.init(passwords: [original.credentialAccount: "round trip fixture 密码"]))
-        let source = try store(KeychainPasswords(backend: sourceBackend))
+        let source = try store(TestPasswords(backend: sourceBackend))
         XCTAssertTrue(source.upsert(original))
         let snapshot = try await source.connectionExportSnapshot(ids: nil, includePasswords: true)
         let data = try EncryptedConnectionArchive.seal(snapshot.contents, passphrase: "fixture backup passphrase")
         let url = source.file.url.deletingLastPathComponent().appendingPathComponent("fixture.docklark")
         try SSHKeyLibrary.exportData(data, to: url)
         let restored = try EncryptedConnectionArchive.open(SSHKeyLibrary.readRegularFile(url, maximumBytes: EncryptedConnectionArchive.maximumBytes), passphrase: "fixture backup passphrase")
-        let destinationBackend = MemoryPasswordKeychain(), destinationVault = KeychainPasswords(backend: destinationBackend)
+        let destinationBackend = MemoryPasswordStorage(), destinationVault = TestPasswords(backend: destinationBackend)
         let destination = try store(destinationVault)
         let success = await destination.importConnections(restored)
         XCTAssertTrue(success)
@@ -176,7 +176,7 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertEqual(try destination.file.load(), destination.value)
     }
     func testOversizedMergedCatalogFailsBeforeAccessingTheVault() async throws {
-        let backend = MemoryPasswordKeychain(), store = try store(KeychainPasswords(backend: backend))
+        let backend = MemoryPasswordStorage(), store = try store(TestPasswords(backend: backend))
         let note = String(repeating: "x", count: 16370)
         var payload = contents((0..<510).map { index in
             var value = profile("fixture \(index)"); value.notes = note; return value
@@ -188,10 +188,10 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertEqual(backend.snapshot().reads, 0); XCTAssertEqual(backend.snapshot().writes, 0)
     }
     func testSelectedExportExcludesOtherPasswordsAndReportsMissingCredentials() async throws {
-        let backend = MemoryPasswordKeychain(), a = profile("a"), b = profile("b"), missing = profile("missing")
+        let backend = MemoryPasswordStorage(), a = profile("a"), b = profile("b"), missing = profile("missing")
         var key = profile("key"); key.authentication = .privateKey; key.identityFile = "/private/fixture-key"
         try backend.seed(.init(passwords: [a.credentialAccount: "alpha", b.credentialAccount: "beta"]))
-        let store = try store(KeychainPasswords(backend: backend))
+        let store = try store(TestPasswords(backend: backend))
         XCTAssertTrue(store.modify { $0.connections = [a, b, missing, key] })
         var prepared: [String] = []
         store.preparePasswordAccess = { prepared.append($0); return true }
@@ -203,30 +203,24 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertEqual(result.contents.passwords.map(\.value), ["alpha"])
         XCTAssertEqual(result.missingPasswordCount, 1)
     }
-    func testExportPreparesMigrationOutsideTheGateAndDeclineAborts() async throws {
-        let backend = MemoryPasswordKeychain(), a = profile()
-        backend.configure { $0.legacy = [a.credentialAccount: "legacy fixture"] }
-        let store = try store(KeychainPasswords(backend: backend)); XCTAssertTrue(store.upsert(a))
-        let migration = PasswordMigrationController(store: store)
-        migration.confirmMigration = { false }
-        store.preparePasswordAccess = { await migration.prepareAccess(account: $0) }
+    func testDeclinedUnlockAbortsExportBeforeCredentialAccess() async throws {
+        let backend = MemoryPasswordStorage(), value = profile()
+        let store = try store(TestPasswords(backend: backend)); XCTAssertTrue(store.upsert(value))
+        store.preparePasswordAccess = { _ in false }
         await rejected { try await store.connectionExportSnapshot(ids: nil, includePasswords: true) }
-        XCTAssertTrue(backend.snapshot().legacyReads.isEmpty)
-        migration.confirmMigration = { true }
-        let result = try await store.connectionExportSnapshot(ids: nil, includePasswords: true)
-        XCTAssertEqual(result.contents.passwords.first?.value, "legacy fixture")
+        XCTAssertEqual(backend.snapshot().reads, 0); XCTAssertEqual(backend.snapshot().writes, 0)
         XCTAssertFalse(store.isSavingCredentials)
     }
     func testDeniedVaultAccessAbortsExport() async throws {
-        let backend = MemoryPasswordKeychain(); backend.configure { $0.failRead = true }
-        let store = try store(KeychainPasswords(backend: backend)); XCTAssertTrue(store.upsert(profile()))
+        let backend = MemoryPasswordStorage(); backend.configure { $0.failRead = true }
+        let store = try store(TestPasswords(backend: backend)); XCTAssertTrue(store.upsert(profile()))
         await rejected { try await store.connectionExportSnapshot(ids: nil, includePasswords: true) }
         XCTAssertFalse(store.isSavingCredentials); XCTAssertEqual(backend.snapshot().writes, 0)
     }
     func testImportRebindsSameEndpointConnectionsAndPreservesExistingPassword() async throws {
-        let backend = MemoryPasswordKeychain(), original = profile("original"), a = profile("a"), b = profile("b")
+        let backend = MemoryPasswordStorage(), original = profile("original"), a = profile("a"), b = profile("b")
         try backend.seed(.init(passwords: [original.credentialAccount: "existing fixture"]))
-        let vault = KeychainPasswords(backend: backend), store = try store(vault)
+        let vault = TestPasswords(backend: backend), store = try store(vault)
         XCTAssertTrue(store.upsert(original))
         let success = await store.importConnections(contents([a, b]))
         XCTAssertTrue(success); XCTAssertEqual(store.value.connections.count, 3)
@@ -239,7 +233,7 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertFalse(String(decoding: try Data(contentsOf: store.file.url), as: UTF8.self).contains("fixture password"))
     }
     func testMissingPasswordImportsAsInteractiveAndInvalidMappingHasNoSideEffects() async throws {
-        let backend = MemoryPasswordKeychain(), store = try store(KeychainPasswords(backend: backend))
+        let backend = MemoryPasswordStorage(), store = try store(TestPasswords(backend: backend))
         let a = profile("a"), b = profile("b")
         var content = contents([a, b]); content.passwords.removeLast()
         let success = await store.importConnections(content)
@@ -251,16 +245,16 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertFalse(failed); XCTAssertEqual(store.value, previous); XCTAssertEqual(try backend.persisted(), vault)
     }
     func testBatchWriteFailureLeavesCatalogAndVaultUnchanged() async throws {
-        let backend = MemoryPasswordKeychain(); try backend.seed(.init(passwords: ["existing": "fixture"]))
+        let backend = MemoryPasswordStorage(); try backend.seed(.init(passwords: ["existing": "fixture"]))
         backend.configure { $0.failWrite = true }
-        let store = try store(KeychainPasswords(backend: backend))
+        let store = try store(TestPasswords(backend: backend))
         let success = await store.importConnections(contents([profile("a"), profile("b")]))
         XCTAssertFalse(success); XCTAssertTrue(store.value.connections.isEmpty)
         XCTAssertEqual(try backend.persisted().passwords, ["existing": "fixture"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.url.path))
     }
     func testCatalogWriteFailureRollsBackOnlyInsertedPasswords() async throws {
-        let backend = MemoryPasswordKeychain(); try backend.seed(.init(passwords: ["existing": "fixture"]))
+        let backend = MemoryPasswordStorage(); try backend.seed(.init(passwords: ["existing": "fixture"]))
         let vault = ImportInterceptingVault(backend), store = try store(vault)
         vault.afterInsertion = { try FileManager.default.createDirectory(at: store.file.url, withIntermediateDirectories: false) }
         let success = await store.importConnections(contents([profile("a"), profile("b")]))
@@ -269,7 +263,7 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertEqual(backend.snapshot().writes, 2)
     }
     func testCancellationAfterInsertionStillCompletesCompensation() async throws {
-        let backend = MemoryPasswordKeychain(), vault = ImportInterceptingVault(backend), store = try store(vault)
+        let backend = MemoryPasswordStorage(), vault = ImportInterceptingVault(backend), store = try store(vault)
         vault.afterInsertion = { withUnsafeCurrentTask { $0?.cancel() } }
         let content = contents([profile()])
         let operation = Task { await store.importConnections(content) }
@@ -279,7 +273,7 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertFalse(store.isSavingCredentials)
     }
     func testRollbackFailureIsReportedWithoutExposingSecrets() async throws {
-        let backend = MemoryPasswordKeychain(), vault = ImportInterceptingVault(backend), store = try store(vault)
+        let backend = MemoryPasswordStorage(), vault = ImportInterceptingVault(backend), store = try store(vault)
         vault.afterInsertion = { try FileManager.default.createDirectory(at: store.file.url, withIntermediateDirectories: false) }
         vault.failRollback = true
         var messages: [String] = []; store.reportError = { messages.append($0 + $1) }
@@ -289,13 +283,13 @@ final class ConnectionBackupStoreTests: XCTestCase {
         XCTAssertFalse(messages[0].contains("fixture password"))
     }
     func testClosedWindowBeforeImportDoesNotReadOrWriteCredentials() async throws {
-        let backend = MemoryPasswordKeychain(), store = try store(KeychainPasswords(backend: backend))
+        let backend = MemoryPasswordStorage(), store = try store(TestPasswords(backend: backend))
         let success = await store.importConnections(contents([profile()]), ifCurrent: { false })
         XCTAssertFalse(success); XCTAssertEqual(backend.snapshot().reads, 0); XCTAssertEqual(backend.snapshot().writes, 0)
     }
     func testBatchConflictFailsBeforeAnyWriteAndRollbackPreservesLaterUnrelatedWrites() async throws {
-        let backend = MemoryPasswordKeychain(); try backend.seed(.init(passwords: ["existing": "fixture"]))
-        let vault = KeychainPasswords(backend: backend)
+        let backend = MemoryPasswordStorage(); try backend.seed(.init(passwords: ["existing": "fixture"]))
+        let vault = TestPasswords(backend: backend)
         await rejected { try await vault.insertPasswords(["new": "new fixture", "existing": "replacement fixture"]) }
         XCTAssertEqual(backend.snapshot().writes, 0)
         let insertion = try await vault.insertPasswords(["new": "new fixture"])

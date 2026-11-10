@@ -93,7 +93,7 @@ final class QuickCommandEditorController {
         commandText.isVerticallyResizable = true; commandText.isHorizontallyResizable = false
         commandText.autoresizingMask = [.width]; commandText.textContainer?.widthTracksTextView = true
         commandText.string = current.text
-        if current.secretReference != nil { commandText.string = toolText("敏感值保存在钥匙串中。这里仅编辑名称和分组。", "The value is in Keychain. Edit only its name and group here."); commandText.isEditable = false; modePicker.isEnabled = false; templateButton.isEnabled = false }
+        if current.secretReference != nil { commandText.string = toolText("敏感值保存在本地加密库。这里仅编辑名称和分组。", "The value is in the encrypted vault. Edit only its name and group here."); commandText.isEditable = false; modePicker.isEnabled = false; templateButton.isEnabled = false }
         let scroll = NSScrollView(frame: commandText.frame)
         scroll.hasVerticalScroller = true; scroll.documentView = commandText; scroll.borderType = .bezelBorder
         let grid = NSGridView(views: [[label(L10n.text("common.name")), nameField], [label(toolText("说明", "Description")), detailField], [label(L10n.text("common.group")), groupRow],

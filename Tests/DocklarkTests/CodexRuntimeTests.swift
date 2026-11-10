@@ -14,12 +14,18 @@ final class CodexRuntimeTests: XCTestCase {
 #!/usr/bin/python3
 import sys,json,os,time
 scenario=os.path.basename(sys.argv[0]).split('-')[-1]
+logged=False
 def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
  q=json.loads(line); method=q.get('method'); rid=q.get('id')
  if method=='initialize': emit({'id':rid,'result':{'userAgent':'docklark/fixture-version'}})
- elif method=='config/read': emit({'id':rid,'result':{'config':{'cli_auth_credentials_store':'file' if scenario=='unsafe' else 'ephemeral'}}})
+ elif method=='config/read': emit({'id':rid,'result':{'config':{'cli_auth_credentials_store':'file' if scenario=='unsafe' else 'keyring' if scenario=='keyring' else 'ephemeral'}}})
+ elif method=='account/read': emit({'id':rid,'result':{'account':{'type':'chatgpt'} if logged else None}})
  elif method=='account/login/start':
+  if q['params'].get('type')=='chatgpt':
+   expected='cli_auth_credentials_store="ephemeral"'
+   if expected not in sys.argv: emit({'id':rid,'error':{'code':-1,'message':'Non-memory credential policy'}});continue
+   logged=True;emit({'id':rid,'result':{'type':'chatgpt','authUrl':'https://auth.openai.com/fixture'}});continue
   key=q['params']['apiKey']; unsafe=any(key in x for x in sys.argv) or any(key in x for x in os.environ.values())
   if unsafe: emit({'id':rid,'error':{'code':-1,'message':'Credential propagated to arguments or environment'}})
   else: emit({'id':rid,'result':{'type':'apiKey'}})
@@ -81,6 +87,50 @@ for line in sys.stdin:
         try await CodexAgentRun().run(settings: settings, provider: provider, credentials: .init(apiKey: "fixture-secret"), instructions: "Fixture", input: "Fixture", tools: [], onMessage: { _, _, _, _ in }, execute: { _ in executions += 1; throw AIError.invalidCommand })
         XCTAssertEqual(executions, 0)
     }
+    func testChatGPTMemorySessionSurvivesLeaseChangesAndStopsOnClose() async throws {
+        let (_, original) = try fixture(); var settings = original; settings.authMode = "chatgpt"
+        let session = CodexAccountSession(); defer { session.close() }
+        let login = try await session.acquire(settings: settings)
+        _ = try await login.client.request("account/login/start", ["type": "chatgpt"])
+        session.release(login)
+        let turn = try await session.acquire(settings: settings)
+        XCTAssertTrue(turn.client === login.client)
+        let account = try await turn.client.request("account/read", [:])
+        XCTAssertNotNil(account["account"] as? [String: Any])
+        session.release(turn); session.close()
+        let restarted = try await session.acquire(settings: settings)
+        XCTAssertFalse(restarted.client === login.client)
+        let empty = try await restarted.client.request("account/read", [:])
+        XCTAssertNil(empty["account"] as? [String: Any]); session.release(restarted)
+    }
+    func testClosingRuntimeReleasesCallbacksAndTheirCredentialOwner() {
+        var client: CodexRPCClient? = CodexRPCClient(secrets: ["fixture-memory-only-secret"])
+        weak var released = client
+        client?.onNotification = { [held = client!] _, _ in _ = held.running }
+        client?.close(); client = nil
+        XCTAssertNil(released)
+    }
+    func testChatGPTRejectsOSCredentialPolicyBeforeLogin() async throws {
+        let (_, original) = try fixture("keyring"); var settings = original; settings.authMode = "chatgpt"
+        let session = CodexAccountSession(); defer { session.close() }
+        do { _ = try await session.acquire(settings: settings); XCTFail("OS credential storage must be rejected") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("凭据存储策略")) }
+    }
+    func testCanceledQueuedRequestPreservesChatGPTLoginAndActiveCallbacks() async throws {
+        let (_, original) = try fixture(); var settings = original; settings.authMode = "chatgpt"
+        let session = CodexAccountSession(); defer { session.close() }
+        let login = try await session.acquire(settings: settings)
+        _ = try await login.client.request("account/login/start", ["type": "chatgpt"])
+        let waiting = Task { try await session.acquire(settings: settings) }
+        await Task.yield(); waiting.cancel(); session.release(login)
+        do { _ = try await waiting.value; XCTFail() } catch is CancellationError {}
+        let next = try await session.acquire(settings: settings)
+        defer { session.release(next) }
+        XCTAssertTrue(next.client === login.client)
+        let account = try await next.client.request("account/read", [:])
+        XCTAssertNotNil(account["account"] as? [String: Any])
+    }
+
     func testRealInstalledCodexWithSavedKeyAndHostTool() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_LIVE_CODEX"] == "1", "Opt-in real Codex inference; ordinary tests never read credentials")
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Docklark/AI")

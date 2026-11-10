@@ -67,6 +67,7 @@ run_logged_step "$phase" "$run_logs/release-build.log" /usr/bin/xcrun swift buil
 bin_dir="$(/usr/bin/xcrun swift build --arch arm64 --configuration release --show-bin-path)"
 binary="$bin_dir/Docklark"
 [[ -x "$binary" ]] || { echo 'Expected executable was not produced.' >&2; exit 1; }
+bash scripts/test-keychain-independence.sh "$binary"
 mkdir -p "$root/.build/packaging.noindex"
 stage="$(mktemp -d "$root/.build/packaging.noindex/stage.XXXXXX")"
 app="$stage/Docklark.app"

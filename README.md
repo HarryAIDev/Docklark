@@ -30,7 +30,7 @@ dist/Docklark_x.x.x_yyyy.mm.dd_arm64.dmg.sha256
 
 无需额外安装 Homebrew、Node.js、lrzsz 或 Python 包；制作 DMG 不控制 Finder、不弹出自动化授权，也不会自动覆盖 `/Applications`。首次构建需联网下载锁定的 Swift 依赖。
 
-**当前是本机开发签名，不是 Developer ID 公证发布。** DMG 形式不等于 Gatekeeper 已信任；从官网对外分发前需另行接入 Developer ID 签名和 Apple 公证。不关闭系统安全功能。首次迁移可能需要授权读取旧钥匙串；迁移成功后，版本升级不再因凭据访问请求钥匙串授权，改为输入 Docklark 主密码。
+**当前是本机开发签名，不是 Developer ID 公证发布。** DMG 形式不等于 Gatekeeper 已信任；从官网对外分发前需另行接入 Developer ID 签名和 Apple 公证。不关闭系统安全功能。本版本已完全移除钥匙串存储与迁移后端；启动时只需 Docklark 主密码。未迁移的旧用户需先使用 0.2.134 迁移版或导入完整加密备份。
 
 ## 版本规则
 
@@ -111,7 +111,7 @@ dist/Docklark_x.x.x_yyyy.mm.dd_arm64.dmg.sha256
 
 ## 兼容、安全与边界
 
-标准配置为 `~/Library/Application Support/Docklark/catalog.json`，用户目录由 macOS 动态获取。首次正式启动会安全迁移原 `XShellMac/` 目录，旧目录仅作备份、不再同步；保留原 Bundle ID 和钥匙串标识。迁移范围、冲突处理、回退和名称保留清单见 [Docklark 数据迁移与名称统一](docs/docklark-data-migration.md)。密码、私钥及口令、AI 密钥统一存储在本地主密码加密库，不写入明文 JSON、命令行参数、环境变量、日志或终端输入队列。迁移版首次读取旧钥匙串与私钥原文件，成功核验后不再探测或回退。启动输入一次主密码，锁屏、休眠及退出时锁定；已有 SSH 保持。连接 → 更多… → 完整加密备份可导出连接、密码、引用私钥与口令、AI 配置与密钥，不包含聊天记录和验证码；备份口令不保存。普通 JSON 和旧 v1 导入保持兼容。详见 [本地加密凭据库与迁移](docs/LOCAL_CREDENTIAL_VAULT.md)。旧类型字段仅为兼容保留。与旧版副本争用配置锁时请退出旧副本，不要删除配置或锁文件。
+标准配置为 `~/Library/Application Support/Docklark/catalog.json`，用户目录由 macOS 动态获取。首次正式启动会安全迁移原 `XShellMac/` 目录，旧目录仅作备份、不再同步；保留原 Bundle ID。迁移范围、冲突处理、回退和名称保留清单见 [Docklark 数据迁移与名称统一](docs/docklark-data-migration.md)。密码、私钥及口令、AI 密钥统一存储在本地主密码加密库，不写入明文 JSON、命令行参数、环境变量、日志或终端输入队列。现已删除旧钥匙串读写、迁移及清理实现，Debug 与 Release 均只使用本地加密库。0.2.134 已迁移的加密文件直接兼容；未完成迁移的原文件保留，提示使用迁移版或完整备份。启动输入一次主密码，锁屏、休眠及退出时锁定；已有 SSH 保持。连接 → 更多… → 完整加密备份可导出连接、密码、引用私钥与口令、AI 配置与密钥，不包含聊天记录和验证码；备份口令不保存。普通 JSON 和旧 v1 导入保持兼容。详见 [本地加密凭据库与迁移](docs/LOCAL_CREDENTIAL_VAULT.md)。旧类型字段仅为兼容保留。与旧版副本争用配置锁时请退出旧副本，不要删除配置或锁文件。
 
 ZMODEM 单文件须小于 4 GiB（最多 4,294,967,295 字节），每批≤256个普通文件/10 GiB；同名文件自动改名，不覆盖、不自动打开。10 GiB 单文件请使用“文件 → 文件传输（SFTP）”；SFTP 使用 64 位偏移，不沿用 ZMODEM 大小限制，但连接目标仍是 SSH 入口，不自动跟随终端中的堡垒机资产切换。暂不支持终端目录拖拽、符号链接文件、跨连接断点续传或云同步。堡垒机策略可能更严格。
 

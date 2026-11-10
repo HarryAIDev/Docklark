@@ -38,7 +38,7 @@ final class FullCredentialBackupTests: XCTestCase {
             $0.ai[p.secretReference.uuidString] = credential
             $0.ai["google-oauth-client-" + p.id.uuidString] = Data("fixture-oauth-client".utf8)
             $0.ai["google-oauth-session-" + p.id.uuidString] = Data("fixture-oauth-session".utf8)
-            $0.ai[AISecretVaultPayload.historyAccount] = Data(repeating: 5, count: 32)
+            $0.ai[AISecretPolicy.historyAccount] = Data(repeating: 5, count: 32)
         }
         return (password, identity, provider)
     }
@@ -48,7 +48,7 @@ final class FullCredentialBackupTests: XCTestCase {
         let (password, identity, provider) = try await seed(source, vault)
         let snapshot = try await VaultBackupTransaction.snapshot(store: source, ids: nil, vault: vault)
         XCTAssertEqual(snapshot.contents.privateKeys?.count, 1)
-        XCTAssertNil(snapshot.contents.aiSecrets?[AISecretVaultPayload.historyAccount])
+        XCTAssertNil(snapshot.contents.aiSecrets?[AISecretPolicy.historyAccount])
         XCTAssertTrue(snapshot.contents.privateKeys?.allSatisfy { $0.sourcePaths.isEmpty } == true)
         let encrypted = try EncryptedConnectionArchive.seal(snapshot.contents, passphrase: "fixture-backup-pass", version: 2)
         XCTAssertEqual(encrypted[EncryptedConnectionArchive.magic.count], 2)
@@ -74,7 +74,24 @@ final class FullCredentialBackupTests: XCTestCase {
         let credentials = try JSONDecoder().decode(AICredentials.self, from: XCTUnwrap(payload.ai[importedProvider.secretReference.uuidString]))
         XCTAssertEqual(credentials.apiKey, "fixture-ai-api-key"); XCTAssertEqual(credentials.headers["X-API-Secret"], "fixture-custom-header")
         XCTAssertEqual(payload.ai["google-oauth-client-" + importedProvider.id.uuidString], Data("fixture-oauth-client".utf8))
-        XCTAssertNil(payload.ai[AISecretVaultPayload.historyAccount]); XCTAssertNil(payload.pendingImport)
+        XCTAssertNil(payload.ai[AISecretPolicy.historyAccount]); XCTAssertNil(payload.pendingImport)
+    }
+    func testV1PasswordBackupRestoresIntoLocalEncryptedVaultAfterRetirement() async throws {
+        var catalog = Catalog()
+        let original = ConnectionProfile(name: "old-backup", host: "old-backup.example.test", username: "fixture", authentication: .password)
+        catalog.connections = [original]
+        let contents = ConnectionBackupContents(archive: ConnectionArchive(catalog: catalog), passwords: [.init(connectionID: original.id, value: "fixture-v1-password")])
+        let bytes = try EncryptedConnectionArchive.seal(contents, passphrase: "fixture-v1-backup")
+        let decoded = try EncryptedConnectionArchive.open(bytes, passphrase: "fixture-v1-backup")
+        let (target, vault) = try await environment("v1-target")
+        let imported = await target.importConnections(decoded)
+        XCTAssertTrue(imported)
+        let profile = try XCTUnwrap(target.value.connections.first)
+        XCTAssertNotEqual(profile.id, original.id); XCTAssertEqual(profile.authenticationMethod, .password)
+        let state = try await vault.snapshot()
+        XCTAssertEqual(state.passwords[profile.credentialAccount], "fixture-v1-password")
+        let data = try Data(contentsOf: vault.url)
+        XCTAssertNil(data.range(of: Data("fixture-v1-password".utf8)))
     }
 
     func testSelectedBackupOnlyIncludesReferencedPasswordsAndKeys() async throws {
@@ -96,9 +113,9 @@ final class FullCredentialBackupTests: XCTestCase {
         var tampered = encrypted; tampered[tampered.count - 1] ^= 1
         XCTAssertThrowsError(try EncryptedConnectionArchive.open(tampered, passphrase: "fixture"))
         XCTAssertThrowsError(try EncryptedConnectionArchive.seal(contents, passphrase: "fixture"))
-        contents.aiSecrets?[AISecretVaultPayload.historyAccount] = Data(repeating: 1, count: 32)
+        contents.aiSecrets?[AISecretPolicy.historyAccount] = Data(repeating: 1, count: 32)
         XCTAssertThrowsError(try contents.validate())
-        contents.aiSecrets?.removeValue(forKey: AISecretVaultPayload.historyAccount)
+        contents.aiSecrets?.removeValue(forKey: AISecretPolicy.historyAccount)
         let originalBindings = contents.keyBindings
         let binding = try XCTUnwrap(contents.keyBindings?.first)
         contents.keyBindings?[binding.key.lowercased()] = binding.value

@@ -140,7 +140,7 @@ final class ConnectionEditorController: NSWindowController, NSWindowDelegate, NS
     private func buildBasic(_ root: NSView, authentication: NSView, appearance: NSView) {
         let intro = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.enter_the_ssh_address_of_the_server_or_bastion"))
         intro.font = .systemFont(ofSize: 12)
-        let note = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host"))
+        let note = NSTextField(wrappingLabelWithString: L10n.text("connection_editor_controller.passwords_are_stored_in_local_vault_changing_the_host"))
         note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor
         pickButton = ActionButton(L10n.text("connection_editor_controller.choose_file")) { [weak self] in self?.chooseKey() }
         clearButton = ActionButton(L10n.text("connection_editor_controller.clear")) { [weak self] in self?.keyPicker.selectPath("") }

@@ -3,7 +3,7 @@ import SessionCore
 import SwiftTerm
 
 /// Snapshots of the real workspace, with an isolated catalog and an offline session.
-/// No user data, keychain lookup, Shell or SSH connection is used for these cards.
+/// No user data, credential lookup, Shell or SSH connection is used for these cards.
 @MainActor
 enum OnboardingThumbnailRenderer {
     static func render() async -> [AppearanceSettings.Mode: NSImage] {

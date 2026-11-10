@@ -12,7 +12,7 @@ enum LocalVaultError: Error, LocalizedError {
         case .locked: toolText("凭据库已锁定，请输入 Docklark 主密码。", "Unlock the credential vault with your Docklark master password.")
         case .invalidFile: toolText("凭据库损坏或版本不受支持，原文件已保留。", "The vault is damaged or unsupported. The original file is preserved.")
         case .wrongPassword: toolText("主密码错误或加密文件校验失败。", "Incorrect master password or vault authentication failed.")
-        case .notMigrated: toolText("请先完成凭据迁移，或导入完整加密备份。", "Complete credential migration or import a full encrypted backup first.")
+        case .notMigrated: toolText("此版本不再读取旧钥匙串。请先使用 0.2.134 迁移版，或导入完整加密备份；原文件已保留。", "Use the 0.2.134 migration release or import a full encrypted backup first. This version does not read legacy credentials; original files are preserved.")
         case .conflict: toolText("凭据已存在或数据发生冲突，未覆盖原数据。", "Credential conflict. Existing data was not overwritten.")
         case .verification: toolText("凭据保存后核验失败，请保留原文件并重试。", "Credential read-back verification failed. Preserve the original files and retry.")
         case .missingKey: toolText("私钥尚未导入凭据库，请重新导入私钥。", "Import this private key into the credential vault first.")
@@ -38,6 +38,7 @@ struct VaultPrivateKey: Codable, Equatable, Sendable {
 
 struct LocalVaultPayload: Codable, Equatable, Sendable {
     var version = 1
+    // Retained in the encrypted v1 schema to recognize existing and unfinished migration files.
     var migrationComplete = false
     var sshCopied = false
     var aiCopied = false
@@ -170,7 +171,7 @@ final class LocalCredentialVault: @unchecked Sendable {
             queue.async { continuation.resume(with: Result { try body(self) }) }
         }
     }
-    func create(password: String, completed: Bool = false) async throws {
+    func create(password: String, completed: Bool = true) async throws {
         try await perform { vault in
             guard !vault.exists else { throw LocalVaultError.conflict }
             var payload = LocalVaultPayload(); payload.migrationComplete = completed; payload.sshCopied = completed; payload.aiCopied = completed

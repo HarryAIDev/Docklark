@@ -234,7 +234,7 @@
 "connection_editor_controller.must_be_an_integer" = "%1$@必须为整数。";
 "connection_editor_controller.new_connection" = "新建连接";
 "connection_editor_controller.open_user_key_manager" = "打开用户密钥管理…";
-"connection_editor_controller.passwords_are_stored_in_macos_keychain_changing_the_host" = "密码保存在 Docklark 本地加密库。更换主机、端口或用户名须重新输入；复制连接不会复制密码。主机指纹与验证码仍需确认。";
+"connection_editor_controller.passwords_are_stored_in_local_vault_changing_the_host" = "密码保存在 Docklark 本地加密库。更换主机、端口或用户名须重新输入；复制连接不会复制密码。主机指纹与验证码仍需确认。";
 "connection_editor_controller.save_connect" = "保存并连接";
 "connection_editor_controller.show_in_favorites_bar" = "显示在顶部收藏栏";
 "connection_editor_controller.socks_proxy" = "SOCKS 代理";
@@ -285,10 +285,6 @@
 "palette.classic_light" = "经典浅色";
 "palette.soft_dark" = "柔和黑底";
 "palette.soft_light" = "柔和白底";
-"password_store.docklark_ssh_password" = "Docklark SSH 密码";
-"password_store.invalid_keychain_password_format_edit_the_connection_and_enter" = "钥匙串密码格式无效，请在编辑连接中重新输入密码。";
-"password_store.system_error" = "系统错误 %1$@";
-"password_store.unable_to_access_macos_keychain_unlock_your_login_keychain" = "无法访问 macOS 钥匙串：%1$@。请解锁登录钥匙串并允许 Docklark 访问；不会改为明文保存。";
 "quick_connect.an_ssh_address_can_contain_only_one" = "SSH 地址只能包含一个 @。";
 "quick_connect.enter_a_username_do_not_include_a_password_in" = "请填写用户名；不要在地址中嵌入密码。";
 "quick_connect.enter_an_ssh_address_such_as_user_host_22" = "请输入 SSH 地址，例如 user@host:22 或 ssh://user@[IPv6]:22，不要输入命令或路径。";
@@ -1156,25 +1152,12 @@
 "terminal_improvements.network_access_failed" = "未能连接到该主机。请检查系统设置 > 隐私与安全 > 本地网络中的 Docklark 授权，以及目标主机和端口是否可达。";
 "terminal_improvements.choose_shell" = "当前会话：%@\n请先回到空的 Shell 命令行，再选择正在使用的 Shell；集成只作用于本次会话，不修改远端启动文件。";
 
-"password_vault.title" = "SSH 密码库";
-"password_vault.invalid_format" = "密码库格式无效或版本不受支持。原数据已保留，请勿删除钥匙串条目。";
 "password_vault.verification_failed" = "新密码库读回核验失败，旧密码尚未清理。请稍后重试迁移。";
-"password_vault.migration_required" = "此密码尚未迁入统一密码库。请通过 Docklark 菜单中的“迁移已保存密码…”继续集中迁移。";
 "password_vault.busy" = "密码库操作进行中";
 "password_vault.wait_for_save" = "请等待密码保存完成，或停止迁移并关闭正在显示的系统授权窗口后重试。";
 "password_vault.async_required" = "此操作涉及删除已保存密码，请通过连接管理器操作。";
 "password_vault.catalog_changed" = "连接配置已发生变化，请重新执行本次操作。";
 "password_vault.preparing" = "正在准备已保存密码…";
-"password_vault.migrate" = "迁移已保存密码…";
-"password_vault.migration_explanation" = "将当前连接使用的旧密码集中迁入一个钥匙串密码库。macOS 可能逐条请求授权；新库写入并核验成功后才清理旧条目。可随时停止，之后继续。清理后回退到旧版 Docklark 需要重新保存密码。";
-"password_vault.start_migration" = "开始迁移";
-"password_vault.later" = "稍后";
-"password_vault.stop" = "停止迁移";
-"password_vault.stop_explanation" = "停止后不再处理下一条；正在显示的 macOS 授权窗口需要你手动关闭。可从 Docklark 菜单继续迁移或重试清理。";
-"password_vault.stopping" = "正在停止，等待当前钥匙串操作结束…";
-"password_vault.paused" = "迁移已暂停。已保存的进度会保留。";
-"password_vault.progress" = "已处理 %1$@ / %2$@，待清理 %3$@ 条";
-"password_vault.finished" = "迁移完成：已处理 %1$@ 条，%2$@ 条旧密码不存在。以后新增或修改密码将使用同一个密码库。";
 
 // SFTP byte-preserving names
 "sftp.names.escaped_hint" = "名称含不可显示字符；字节转义仅用于显示。";
@@ -1254,12 +1237,12 @@
 "connection_backup.batch_unavailable" = "当前密码库不支持批量导入，未写入任何密码。";
 "connection_backup.credential_conflict" = "新连接的密码标识与已有凭据冲突，请重新导入。已有密码未更改。";
 "connection_backup.rollback_failed" = "导入失败，新增密码清理未完成";
-"connection_backup.rollback_failed_detail" = "本次连接未保存，但部分新增密码可能留在钥匙串中；已有连接和密码未被覆盖。请解锁钥匙串并检查其访问权限后重试。";
+"connection_backup.rollback_failed_detail" = "本次连接未保存，部分新增密码可能保留在加密库；已有连接和密码未覆盖。请解锁本地凭据库后重试。";
 "connection_backup.import_description" = "导入 Docklark JSON 或加密备份；只新增连接，不覆盖已有连接。";
 "connection_backup.unlock_title" = "解密连接备份";
 "connection_backup.unlock_detail" = "请输入导出时设置的备份口令。解密后可确认要导入的连接数量。";
 "connection_backup.unlock" = "解密";
-"connection_backup.import_confirmation" = "将恢复 %1$@ 条已保存密码到本机钥匙串，并绑定到新增连接。其余连接使用交互认证；不会覆盖已有连接，也不会自动连接。";
+"connection_backup.import_confirmation" = "将恢复 %1$@ 条已保存密码到本地加密库，并绑定到新增连接。其余连接使用交互认证；不会覆盖已有连接，也不会自动连接。";
 "connection_backup.export_result" = "已导出 %1$@ 条连接，其中 %2$@ 条包含已保存密码。";
 "connection_backup.missing_passwords" = "%1$@ 条密码认证连接未找到已保存密码，已仅导出连接信息；导入后需要重新设置密码。";
 "connection_backup.export_finished" = "加密备份已导出";

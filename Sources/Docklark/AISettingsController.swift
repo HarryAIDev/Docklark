@@ -116,7 +116,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         let connection = aiSettingsCard("连接", views: [label("供应商"), vendorPicker, label("配置名称"), nameField, keyLabel, keyField, keyNote])
         let models = aiSettingsCard("模型", views: [label("默认模型"), modelRow, modelSelection, defaultButton])
         advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 8; advanced.isHidden = true
-        let rows: [(String, NSView)] = [("协议", protocolPicker), ("API 根地址", baseField), ("认证方式", authPicker), ("自定义认证头名称", authHeader), ("完整端点覆盖（可空）", endpointField), ("自定义请求头 JSON · 钥匙串", editor(headers, height: 75)), ("附加系统提示词", editor(systemPrompt, height: 90)), ("最大输出 Token", output), ("Chat 输出字段（官方端点自动选择）", tokenField), ("超时（秒）", timeout), ("温度（留空使用模型默认）", temperature)]
+        let rows: [(String, NSView)] = [("协议", protocolPicker), ("API 根地址", baseField), ("认证方式", authPicker), ("自定义认证头名称", authHeader), ("完整端点覆盖（可空）", endpointField), ("自定义请求头 JSON · 加密库", editor(headers, height: 75)), ("附加系统提示词", editor(systemPrompt, height: 90)), ("最大输出 Token", output), ("Chat 输出字段（官方端点自动选择）", tokenField), ("超时（秒）", timeout), ("温度（留空使用模型默认）", temperature)]
         for (title, control) in rows {
             advanced.addArrangedSubview(label(title)); advanced.addArrangedSubview(control); control.widthAnchor.constraint(equalTo: advanced.widthAnchor).isActive = true; control.setAccessibilityLabel(title)
         }
@@ -218,7 +218,7 @@ final class AISettingsController: NSWindowController, NSWindowDelegate, NSTextFi
         reloadProviders(selected: id); updateEndpoint(); statusLabel.stringValue = store.error ?? ""
         guard id != nil else { setBusy(false); return }
         let provider = draft; setBusy(true)
-        statusLabel.stringValue = toolText("正在读取钥匙串；如系统弹窗，请允许 Docklark…", "Reading Keychain; allow Docklark if macOS asks…")
+        statusLabel.stringValue = toolText("正在读取本地加密凭据库；请在提示时输入主密码…", "Reading the encrypted vault; enter your master password when prompted…")
         operation = Task { [weak self] in
             guard let self else { return }
             do {

@@ -1,9 +1,6 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
-// Set false in the release after the one-time migration window. Release builds then contain no Keychain backend.
-let includesLegacyKeychainMigration = true
-
 var dependencies: [Package.Dependency] = []
 var products: [Product] = [.library(name: "SessionCore", targets: ["SessionCore"]),
     .executable(name: "ZModemProbe", targets: ["ZModemProbe"])]
@@ -21,7 +18,6 @@ products.append(.executable(name: "Docklark", targets: ["Docklark"]))
 targets.append(.executableTarget(
     name: "Docklark",
     dependencies: ["SessionCore", "CSafeFiles", .product(name: "SwiftTerm", package: "SwiftTerm")],
-    swiftSettings: includesLegacyKeychainMigration ? [.define("DOCKLARK_LEGACY_CREDENTIAL_MIGRATION")] : [],
     linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Security")]
 ))
 targets.append(.testTarget(name: "DocklarkTests", dependencies: ["Docklark", "SessionCore", "CSafeFiles"]))

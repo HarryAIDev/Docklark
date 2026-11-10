@@ -5,7 +5,7 @@
 - OpenAI 官方连接使用 Responses；Kimi、DeepSeek 使用 Chat Completions；Gemini 使用 GenerateContent。
 - Kimi K3 / K3.1 Pro 的官方模型 ID 为 `kimi-k3` / `kimi-k3.1-pro`，官方端点自动使用 `max_completion_tokens`；自定义兼容端点保留所选字段。
 - DeepSeek 模型 ID 为 `deepseek-flash` / `deepseek-v4-pro`；Gemini 为 `gemini-3.8-flash` / `gemini-4-argon`。
-- Google Cloud 的生成地址可以使用 `https://aiplatform.googleapis.com/v1beta1/projects/PROJECT_ID/locations/global/publishers/google`。API Key 写入钥匙串，不写在 URL 或配置 JSON 中。
+- Google Cloud 的生成地址可以使用 `https://aiplatform.googleapis.com/v1beta1/projects/PROJECT_ID/locations/global/publishers/google`。API Key 写入本地加密库，不写在 URL 或配置 JSON 中。
 - Google Cloud 的 Model Garden 目录要求 OAuth。Key 能调用模型，并不代表能读取目录；界面明确提示此限制，支持“添加模型”后逐个勾选，不伪造获取成功。AI Studio 与 Cloud 的凭据、地址和 API 限制需匹配。
 - 模型容量来自列表、已知模型规格或用户覆盖；未知模型继续显示估算。工具续传保留 Kimi / DeepSeek 的推理字段与 Gemini 的签名和调用 ID。
 
@@ -19,7 +19,7 @@ xcrun swift test --arch arm64 --filter 'AI(AdaptiveTable|ProviderCompatibility|E
 
 覆盖内容比例、2 / 3 列、窄窗口、整点宽度、不产生空白列或多余横向滚动条、完整末行、外层滚动、流式列宽稳定、手动模型添加、Kimi 参数兼容、Google Cloud 目录错误及 Google Key 遮盖。
 
-真实 API 专项需要显式启用。测试读取本机现有供应商配置和钥匙串，不从环境变量接收 Key。以下命令产生真实 API 用量：
+真实 API 专项需要显式启用。测试读取本机现有供应商配置和本地加密库，不从环境变量接收 Key。以下命令产生真实 API 用量：
 
 ```sh
 DOCKLARK_MULTI_PROVIDER_LIVE=1 \

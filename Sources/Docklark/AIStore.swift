@@ -71,7 +71,7 @@ actor AIHistoryStore {
         let plain = try JSONEncoder().encode(conversation)
         guard plain.count <= 32 * 1024 * 1024 else { throw AIError.responseTooLarge }
         let key = SymmetricKey(data: try await vault.historyKeyForPersistence())
-        // Awaiting the Keychain may allow a later save/delete. Never resurrect or overwrite it.
+        // Awaiting the vault may allow a later save/delete. Never resurrect or overwrite it.
         guard revisions[conversation.id] == revision, !deleted.contains(conversation.id) else { return }
         if FileManager.default.fileExists(atPath: file(conversation.id).path) {
             do {

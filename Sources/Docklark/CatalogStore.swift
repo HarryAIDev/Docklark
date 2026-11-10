@@ -14,7 +14,7 @@ final class CatalogStore {
     private(set) var lockedByAnotherInstance = false
     private var fileLock: CatalogLock?
     var onChange: (() -> Void)?
-    // Injectable reporting/credential storage keeps unit tests out of the real login keychain.
+    // Injectable reporting/credential storage keeps unit tests out of the production credential vault.
     var reportError: (String, String) -> Void = { message($0, $1) }
     init(url: URL? = nil, passwords: any PasswordVault = LocalPasswords.shared) {
         self.passwords = passwords

@@ -52,7 +52,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var aiFlushPending = false
     private var snapshotTimer: Timer?
     private lazy var snapshots = WorkspaceSnapshotStore.forCatalog(store)
-    private lazy var passwordMigration = PasswordMigrationController(store: store)
     private lazy var menuController = WorkspaceMenuController(
         appearance: appearanceSettings, store: store,
         windows: { [weak self] in self?.controllers ?? [] },
@@ -62,7 +61,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         showHelp: { [weak self] in self?.help(nil) },
         showAbout: { [weak self] in self?.about(nil) },
         isQuitting: { [weak self] in self?.quitPending ?? true },
-        showPasswordMigration: { LocalVaultController.shared.showManagement() })
+        showCredentialVault: { LocalVaultController.shared.showManagement() })
     init(store: CatalogStore = CatalogStore(), recents: RecentConnectionsStore = .shared,
          onboardingState: OnboardingStateStore = OnboardingStateStore(), colors: TerminalColorSettings = .shared,
          allowsConnections: Bool = true) {
@@ -217,7 +216,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         saveWorkspaceState()
-        guard !store.isSavingCredentials, !passwordMigration.isRunning, !LocalVaultController.shared.isRunning, !AIStore.isSavingAnyConfiguration else {
+        guard !store.isSavingCredentials, !LocalVaultController.shared.isRunning, !AIStore.isSavingAnyConfiguration else {
             ApplicationRelaunch.shared.cancel()
             message(L10n.text("password_vault.busy"), L10n.text("password_vault.wait_for_save"))
             return .terminateCancel

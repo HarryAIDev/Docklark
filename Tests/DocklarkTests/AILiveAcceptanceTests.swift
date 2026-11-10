@@ -5,18 +5,15 @@ import XCTest
 import SessionCore
 @testable import Docklark
 
-/// Explicitly opt-in. Credentials arrive through a no-echo terminal or a temporary Keychain reference.
-/// Environment variables contain only opt-in flags, a model ID, a report directory and an account ID.
+/// Explicitly opt-in. Keys arrive through a no-echo terminal and remain in memory.
 private actor AILiveVault: AISecretVault {
-    private let backend = AIKeychainVault.shared
-    private var accounts = Set<String>()
-    private let historyAccount = "live-history-" + UUID().uuidString
+    private var values: [String: Data] = [:]
     private let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-    func read(_ account: String) async throws -> Data? { try await backend.read(account) }
-    func write(_ data: Data, account: String) async throws { accounts.insert(account); try await backend.write(data, account: account) }
-    func remove(_ account: String) async throws { try await backend.remove(account); accounts.remove(account) }
-    func historyKey() async throws -> Data { try await write(key, account: historyAccount); return key }
-    func cleanup() async { for account in accounts { try? await backend.remove(account) }; accounts = [] }
+    func read(_ account: String) -> Data? { values[account] }
+    func write(_ data: Data, account: String) { values[account] = data }
+    func remove(_ account: String) { values.removeValue(forKey: account) }
+    func historyKey() -> Data { key }
+    func cleanup() { values.removeAll() }
 }
 
 private final class AILiveTransport: AIHTTPTransport, @unchecked Sendable {
@@ -58,12 +55,12 @@ final class AILiveAcceptanceTests: XCTestCase {
     private func enabled() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_LIVE_AI"] == "1", "Opt-in real OpenAI acceptance; no credentials are read by ordinary tests.")
     }
-    private func seedAccount() throws -> String {
-        let name = ProcessInfo.processInfo.environment["DOCKLARK_LIVE_AI_ACCOUNT"] ?? ""
-        guard name.hasPrefix("live-openai-"), UUID(uuidString: String(name.dropFirst(12))) != nil else { throw AIError.invalidConfiguration }
-        return name
-    }
     private func readKeyWithoutEcho() throws -> String {
+        if ProcessInfo.processInfo.environment["DOCKLARK_LIVE_AI_STDIN"] == "1" {
+            let data = try FileHandle.standardInput.read(upToCount: 16385) ?? Data()
+            guard data.count <= 16384, let value = String(data: data, encoding: .utf8), value.hasPrefix("sk-"), value.count > 30 else { throw AIError.missingKey }
+            return value
+        }
         guard isatty(STDIN_FILENO) == 1 else { throw AIError.missingKey }
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else { throw AIError.missingKey }
@@ -81,13 +78,9 @@ final class AILiveAcceptanceTests: XCTestCase {
         return key
     }
     private func credentials() async throws -> AICredentials {
-        let account = try seedAccount()
-        if let data = try await AIKeychainVault.shared.read(account) { return try JSONDecoder().decode(AICredentials.self, from: data) }
-        let credentials = AICredentials(apiKey: try readKeyWithoutEcho())
-        try await AIKeychainVault.shared.write(JSONEncoder().encode(credentials), account: account)
-        FileHandle.standardOutput.write(Data("LIVE_AI_SECRET_STORED_IN_TEMPORARY_KEYCHAIN\n".utf8))
-        return credentials
+        AICredentials(apiKey: try readKeyWithoutEcho())
     }
+
     private func record(_ name: String, _ status: String, _ detail: String = "") {
         results.append(["case": name, "status": status, "detail": detail])
         print("LIVE_AI \(name): \(status) \(detail)")
@@ -143,14 +136,14 @@ final class AILiveAcceptanceTests: XCTestCase {
         addTeardownBlock { await vault.cleanup(); try? FileManager.default.removeItem(at: directory) }
         try await store.save(provider, credentials: credentials, makeDefault: true)
         let loaded = try await store.credentials(for: XCTUnwrap(store.configuration.providers.first))
-        XCTAssertTrue(loaded.apiKey == credentials.apiKey, "Keychain roundtrip must preserve the supplied credential.")
-        record("keychain-provider-save", "PASS")
+        XCTAssertTrue(loaded.apiKey == credentials.apiKey, "In-memory roundtrip must preserve the supplied credential.")
+        record("memory-provider-save", "PASS")
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let settings = AISettingsController(store: store, client: client)
         settings.present(); addTeardownBlock { @MainActor in settings.close() }
         let loadingDeadline = Date().addingTimeInterval(10)
         while settings.keyField.stringValue.isEmpty && Date() < loadingDeadline { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(settings.keyField.stringValue == credentials.apiKey, "Settings must load credentials through Keychain.")
+        XCTAssertTrue(settings.keyField.stringValue == credentials.apiKey, "Settings must load credentials through the in-memory vault.")
         let testConnection = try XCTUnwrap(descendants(XCTUnwrap(settings.window?.contentView)).compactMap { $0 as? NSButton }.first { $0.title == toolText("测试连接", "Test connection") })
         XCTAssertTrue(testConnection.isEnabled); testConnection.performClick(nil)
         let testingDeadline = Date().addingTimeInterval(90)
@@ -210,12 +203,5 @@ final class AILiveAcceptanceTests: XCTestCase {
         XCTAssertTrue(stopped, "The Stop button must interrupt an actual streamed assistant reply.")
         record("native-stop-generation-button", stopped ? "PASS" : "FAIL", stopDetail)
         controller.stop(); await AIPersistenceTasks.flush()
-    }
-    func testRemoveTemporaryLiveKeychainSeed() async throws {
-        try enabled()
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_LIVE_AI_CLEANUP"] == "1", "Cleanup runs explicitly after real API validation.")
-        let account = try seedAccount(); try await AIKeychainVault.shared.remove(account)
-        let remaining = try await AIKeychainVault.shared.read(account)
-        XCTAssertTrue(remaining == nil); print("LIVE_AI_TEMPORARY_KEYCHAIN_SEED_REMOVED")
     }
 }

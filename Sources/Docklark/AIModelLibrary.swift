@@ -124,7 +124,7 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
         alert.accessoryView = root; alert.addButton(withTitle: "使用模型"); alert.addButton(withTitle: "取消")
         reload()
         if selectedProvider.map({ store.modelIDs(for: $0).count <= 1 }) == true { fetch() }
-        // A sheet returns to the main run loop: model discovery and Keychain callbacks
+        // A sheet returns to the main run loop: model discovery and credential callbacks
         // must remain runnable while this picker is visible.
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
@@ -163,7 +163,7 @@ final class AIModelChooser: NSObject, NSSearchFieldDelegate, NSPopoverDelegate, 
     }
     private func fetch() {
         guard let provider = selectedProvider else { return }; task?.cancel(); requestID = UUID(); let ticket = requestID
-        status.stringValue = "正在读取钥匙串；如系统弹窗，请允许 Docklark…"
+        status.stringValue = "正在读取本地加密凭据库；请在提示时输入主密码…"
         task = Task { [weak self] in
             guard let self else { return }
             do {

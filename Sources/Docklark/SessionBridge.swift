@@ -131,7 +131,7 @@ final class SessionBridge {
     static func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }
 
-/// Invoked before NSApplication/single-instance setup. No catalog, Keychain or log access.
+/// Invoked before NSApplication/single-instance setup. No catalog, credential vault or log access.
 enum SessionBridgeHelper {
     static func runIfRequested() -> Int32? {
         let args = CommandLine.arguments

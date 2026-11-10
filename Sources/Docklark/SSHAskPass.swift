@@ -16,7 +16,7 @@ struct SSHAskPassReply: Codable {
     let password: String?
 }
 
-/// The main application alone selects the endpoint and reads the Keychain.
+/// The main application alone selects the endpoint and reads the local encrypted vault.
 /// A capability permits one saved-password attempt on one registered SSH child.
 @MainActor
 final class SSHAskPassContext {
@@ -87,7 +87,7 @@ final class SSHAskPassContext {
         var saved: String?
         if !usedPassword, request.kind != "confirm", request.kind != "none",
            SSHPasswordPolicy.isPasswordPrompt(request.prompt, username: config.username, host: config.host) {
-            usedPassword = true // Consume before touching Keychain, including errors/missing entries.
+            usedPassword = true // Consume before reading the vault, including errors/missing entries.
             saved = try await passwords.password(account: profile.credentialAccount)
             guard !closed, sshPID > 1, !Task.isCancelled else { return nil }
             if let saved { try SSHPasswordPolicy.validate(saved) }
@@ -152,7 +152,7 @@ enum SSHAskPass {
         if env["SSH_ASKPASS_PROMPT"] == "none" { return 0 }
         guard let answer = authorization.password,
               xs_is_ssh_askpass_child(owner, executable) == 1, isPrivateDirectory(path) else { return 1 }
-        // Only OpenSSH consumes this pipe. The helper has no catalog, Keychain,
+        // Only OpenSSH consumes this pipe. The helper has no catalog, encrypted vault,
         // AppKit window or independently chosen credential endpoint.
         FileHandle.standardOutput.write(Data((answer + "\n").utf8))
         return 0

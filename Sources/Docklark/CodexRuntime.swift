@@ -35,9 +35,7 @@ final class CodexConfiguration {
         let paths = configured.isEmpty ? ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", user + "/.local/bin/codex", "/Applications/Codex.app/Contents/Resources/codex", "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"] + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/codex" } : [configured]
         return paths.first(where: { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
     }
-    static var authDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Docklark/AI/CodexAccount", isDirectory: true)
-    }
+
 }
 
 /// Newline-delimited official app-server RPC. Credentials are sent over stdin,
@@ -72,7 +70,7 @@ final class CodexRPCClient {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var arguments = ["app-server", "--listen", "stdio://"]
         func config(_ key: String, _ value: String) { arguments += ["-c", key + "=" + value] }
-        config("cli_auth_credentials_store", settings.authMode == "chatgpt" ? "\"keyring\"" : "\"ephemeral\"")
+        config("cli_auth_credentials_store", "\"ephemeral\"")
         for key in ["check_for_update_on_startup", "analytics.enabled", "otel.log_user_prompt", "features.shell_tool", "features.plugins", "features.multi_agent", "features.multi_agent_v2", "features.view_image", "features.shell_snapshot", "features.code_mode", "features.code_mode_only", "features.standalone_web_search"] { config(key, "false") }
         config("history.persistence", "\"none\""); config("web_search", "\"disabled\"")
         if let provider, settings.authMode != "chatgpt" {
@@ -115,8 +113,8 @@ final class CodexRPCClient {
         try write(["method": "initialized"])
         let effective = try await request("config/read", ["includeLayers": false])
         let credentialStore = (effective["config"] as? [String: Any])?["cli_auth_credentials_store"] as? String
-        guard credentialStore == (settings.authMode == "chatgpt" ? "keyring" : "ephemeral") else {
-            throw CodexRuntimeError.message("当前 Codex 的凭据存储策略不兼容：需要内存或系统钥匙串存储。")
+        guard credentialStore == "ephemeral" else {
+            throw CodexRuntimeError.message("当前 Codex 的凭据存储策略不兼容：必须使用当前运行时的内存存储。")
         }
     }
     func request(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 20) async throws -> [String: Any] {
@@ -170,6 +168,7 @@ final class CodexRPCClient {
     }
     func close() {
         let wasRunning = running; running = false
+        onNotification = nil; onRequest = nil; onExit = nil
         output.fileHandleForReading.readabilityHandler = nil; process.terminationHandler = nil
         for id in Array(pending.keys) { finishRequest(id, .failure(CancellationError())) }
         if wasRunning, process.isRunning { process.terminate() }
@@ -207,10 +206,15 @@ final class CodexAgentRun {
         }
         defer { watchdog.cancel() }
         guard credentials.headers.isEmpty else { throw CodexRuntimeError.message("Codex 暂不使用自定义认证请求头；可使用标准 Responses 供应商。") }
-        let client = CodexRPCClient(home: settings.authMode == "chatgpt" ? CodexConfiguration.authDirectory : nil, secrets: [credentials.apiKey]); rpc = client
-        defer { toolTask?.cancel(); client.close(); rpc = nil }
+        let lease = settings.authMode == "chatgpt" ? try await CodexAccountSession.shared.acquire(settings: settings) : nil
+        let client = lease?.client ?? CodexRPCClient(secrets: [credentials.apiKey]); rpc = client
+        defer {
+            toolTask?.cancel()
+            if let lease { CodexAccountSession.shared.release(lease) } else { client.close() }
+            rpc = nil
+        }
         try await withTaskCancellationHandler {
-            try await client.start(settings: settings, provider: provider)
+            if lease == nil { try await client.start(settings: settings, provider: provider) }
             if settings.authMode == "chatgpt" {
                 let account = try await client.request("account/read", ["refreshToken": false])
                 guard account["account"] is [String: Any] else { throw CodexRuntimeError.message("请先在 AI 设置 → Agent 中登录 ChatGPT。") }

@@ -7,7 +7,7 @@ import SessionCore
 
 @MainActor
 final class AILiveAttachmentTests: XCTestCase {
-    private func enabled() throws { try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_ATTACHMENTS_LIVE"] == "1", "Opt-in real OAuth and multimodal requests using installed Keychain entries") }
+    private func enabled() throws { try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_ATTACHMENTS_LIVE"] == "1", "Opt-in real OAuth and multimodal requests using installed encrypted-vault credentials") }
     private func liveStore() -> AIStore { AIStore(directory: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Docklark/AI")) }
     func testGoogleOAuthDirectoryAndRealRefreshKeepOnlyRequestedModelsEnabled() async throws {
         try enabled(); let store = liveStore()

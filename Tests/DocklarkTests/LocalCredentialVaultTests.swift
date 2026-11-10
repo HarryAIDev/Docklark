@@ -6,18 +6,6 @@ import CSafeFiles
 import Darwin
 @testable import Docklark
 
-private final class LegacyVaultFixture: LegacyCredentialSource, @unchecked Sendable {
-    private let lock = NSLock()
-    var ssh: [String: String] = ["fixture-account": "fixture-ssh-password"]
-    var ai: [String: Data] = ["fixture-ai": Data("fixture-api-secret".utf8), "history-key-v1": Data(repeating: 9, count: 32)]
-    var denyAI = false
-    private var counts = [0, 0, 0]
-    var calls: [Int] { lock.lock(); defer { lock.unlock() }; return counts }
-    func passwords() throws -> [String: String] { lock.lock(); defer { lock.unlock() }; counts[0] += 1; return ssh }
-    func aiSecrets() throws -> [String: Data] { lock.lock(); defer { lock.unlock() }; counts[1] += 1; if denyAI { throw LocalVaultError.locked }; return ai }
-    func cleanup() throws { lock.lock(); defer { lock.unlock() }; counts[2] += 1 }
-}
-
 @MainActor
 final class LocalCredentialVaultTests: XCTestCase {
     private var root: URL!
@@ -97,123 +85,86 @@ final class LocalCredentialVaultTests: XCTestCase {
         let payload = try await vault.snapshot(); XCTAssertEqual(payload.ai.count, 16)
     }
 
-    func testMigrationRetriesOnlyUnfinishedStagesAndNeverDeletesSource() async throws {
-        let vault = vault(), source = LegacyVaultFixture(); try await vault.create(password: "fixture")
-        source.denyAI = true
-        do { try await LocalVaultMigration.copySecrets(vault: vault, source: source, historyExists: true); XCTFail() } catch LocalVaultError.locked {}
-        let partial = try await vault.snapshot(requireComplete: false)
-        XCTAssertTrue(partial.sshCopied); XCTAssertFalse(partial.aiCopied); XCTAssertFalse(partial.migrationComplete)
-        source.denyAI = false
-        try await LocalVaultMigration.copySecrets(vault: vault, source: source, historyExists: true)
-        XCTAssertEqual(source.calls, [1, 2, 0])
-        try await vault.update(requireComplete: false) { $0.migrationComplete = true }
-        try await LocalVaultMigration.copySecrets(vault: vault, source: source, historyExists: true)
-        XCTAssertEqual(source.calls, [1, 2, 0])
-        let complete = try await vault.snapshot(); XCTAssertEqual(complete.ai["history-key-v1"], source.ai["history-key-v1"])
-        vault.lock(); try await vault.unlock(password: "fixture")
-        try await LocalVaultMigration.copySecrets(vault: vault, source: source, historyExists: true)
-        XCTAssertEqual(source.calls, [1, 2, 0])
-    }
-
-    func testExistingHistoryWithoutItsKeyCannotCompleteMigration() async throws {
-        let vault = vault(), source = LegacyVaultFixture(); source.ai = [:]
-        try await vault.create(password: "fixture")
-        do { try await LocalVaultMigration.copySecrets(vault: vault, source: source, historyExists: true); XCTFail() } catch LocalVaultError.verification {}
-        let partial = try await vault.snapshot(requireComplete: false); XCTAssertFalse(partial.aiCopied)
-        do { _ = try await vault.snapshot(); XCTFail() } catch LocalVaultError.notMigrated {}
-    }
-
-    func testStartupMigratesOnceAndSubsequentReleaseUnlocksWithoutSourceCalls() async throws {
-        let vault = vault(), source = LegacyVaultFixture()
+    func testMigratedVaultReopensWithPasswordsAIAndHistoryKeyWithoutReinitialization() async throws {
+        let vault = vault(); try await vault.create(password: "fixture-master", completed: true)
+        let history = Data(repeating: 9, count: 32)
+        try await vault.update {
+            $0.passwords["fixture-account"] = "fixture-password"
+            $0.ai["fixture-ai"] = Data("fixture-api-key".utf8)
+            $0.ai[AISecretPolicy.historyAccount] = history
+        }
+        let before = try Data(contentsOf: vault.url); vault.lock()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
-        XCTAssertTrue(store.upsert(ConnectionProfile(name: "old", host: "old.example.test", username: "fixture", authentication: .password)))
-        let controller = LocalVaultController(vault: vault, source: source)
-        var promptCount = 0
-        controller.requestMasterPassword = { _ in promptCount += 1; return "fixture-master" }
+        let controller = LocalVaultController(vault: vault)
+        var prompts = 0
+        controller.requestMasterPassword = { create in XCTAssertFalse(create); prompts += 1; return "fixture-master" }
         controller.configure(store: store)
         let requests = (0..<6).map { _ in Task { try await controller.ensureUnlocked() } }
         for request in requests { try await request.value }
-        XCTAssertEqual(promptCount, 1); XCTAssertEqual(source.calls, [1, 1, 0])
-        vault.lock()
-        let nextRelease = LocalVaultController(vault: vault, source: source, permitsMigration: false)
-        nextRelease.requestMasterPassword = { _ in "fixture-master" }; nextRelease.configure(store: store)
-        try await nextRelease.ensureUnlocked()
-        XCTAssertEqual(source.calls, [1, 1, 0])
-        let state = try await vault.snapshot(); XCTAssertTrue(state.migrationComplete)
+        let state = try await vault.snapshot()
+        XCTAssertEqual(prompts, 1); XCTAssertEqual(state.passwords["fixture-account"], "fixture-password")
+        XCTAssertEqual(state.ai["fixture-ai"], Data("fixture-api-key".utf8)); XCTAssertEqual(state.ai[AISecretPolicy.historyAccount], history)
+        XCTAssertEqual(try Data(contentsOf: vault.url), before)
     }
 
-    func testMissingPrivateFileKeepsMigrationIncompleteAndPreservesConfiguration() async throws {
-        let vault = vault(), source = LegacyVaultFixture()
-        let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
-        let original = ConnectionProfile(name: "missing", host: "missing.example.test", username: "fixture", identityFile: root.appendingPathComponent("absent-private-key").path, authentication: .privateKey)
-        XCTAssertTrue(store.upsert(original))
-        let controller = LocalVaultController(vault: vault, source: source)
-        controller.requestMasterPassword = { _ in "fixture-master" }; controller.configure(store: store)
-        do { try await controller.ensureUnlocked(); XCTFail() } catch {}
-        let state = try await vault.snapshot(requireComplete: false)
-        XCTAssertFalse(state.migrationComplete); XCTAssertEqual(store.value.connections, [original])
-        XCTAssertEqual(source.calls, [1, 1, 0])
-    }
-
-    func testMigrationOfEncryptedExternalKeyBindsItsManagedIdentityWithoutDeletingSource() async throws {
-        let fixtures = SSHKeyLibrary(directory: root.appendingPathComponent("FixtureKeys"))
-        let originalKey = try fixtures.generate(name: "external", algorithm: .ed25519, comment: "fixture", passphrase: "fixture-passphrase")
-        let path = fixtures.privateKeyURL(originalKey).path, vault = vault(), source = LegacyVaultFixture()
-        let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
-        XCTAssertTrue(store.upsert(ConnectionProfile(name: "old", host: "old.example.test", username: "fixture", identityFile: path, authentication: .privateKey)))
-        let controller = LocalVaultController(vault: vault, source: source)
-        controller.requestMasterPassword = { _ in "fixture-master" }; controller.requestPrivateKeyPassword = { _ in "fixture-passphrase" }
-        controller.configure(store: store); try await controller.ensureUnlocked()
-        let state = try await vault.snapshot(), key = try XCTUnwrap(state.keys.values.first)
-        XCTAssertEqual(store.value.connections[0].managedKeyID, key.id)
-        XCTAssertTrue(store.value.connections[0].identityFile.hasSuffix("key.pub")); XCTAssertTrue(FileManager.default.fileExists(atPath: path))
-        XCTAssertEqual(key.passphrase, "fixture-passphrase")
-    }
-
-    func testFutureReleaseRejectsUnmigratedDataAndCanRestoreBackupWithoutKeychain() async throws {
-        let vault = vault(), source = LegacyVaultFixture()
+    func testUnmigratedCatalogIsPreservedAndBackupCanInitializeAnIndependentVault() async throws {
+        let vault = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
         XCTAssertTrue(store.upsert(ConnectionProfile(name: "old", host: "old.example.test", username: "fixture")))
-        let controller = LocalVaultController(vault: vault, source: source, permitsMigration: false)
+        let before = try Data(contentsOf: store.file.url)
+        let controller = LocalVaultController(vault: vault)
         controller.requestMasterPassword = { _ in "fixture-master" }; controller.configure(store: store)
         do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.notMigrated {}
-        XCTAssertFalse(vault.exists); XCTAssertEqual(source.calls, [0, 0, 0]); XCTAssertEqual(store.value.connections.count, 1)
+        XCTAssertFalse(vault.exists); XCTAssertEqual(try Data(contentsOf: store.file.url), before)
         try await controller.ensureUnlocked(forRestore: true)
         let state = try await vault.snapshot(); XCTAssertTrue(state.migrationComplete)
-        XCTAssertEqual(source.calls, [0, 0, 0]); XCTAssertEqual(store.value.connections.count, 1)
+        XCTAssertEqual(store.value.connections.count, 1)
     }
 
-    func testCanceledMasterPasswordDoesNotCreateAFileOrReadKeychain() async throws {
-        let vault = vault(), source = LegacyVaultFixture()
+    func testIncompleteMigrationFileIsNotOverwrittenOrMarkedCompleteOnUnlock() async throws {
+        let vault = vault(); try await vault.create(password: "fixture-master", completed: false)
+        try await vault.update(requireComplete: false) { $0.passwords["copied"] = "fixture-password"; $0.sshCopied = true }
+        let before = try Data(contentsOf: vault.url)
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
-        let controller = LocalVaultController(vault: vault, source: source)
-        controller.requestMasterPassword = { _ in nil }; controller.configure(store: store)
+        let controller = LocalVaultController(vault: vault); controller.configure(store: store)
+        do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.notMigrated {}
+        let state = try await vault.snapshot(requireComplete: false)
+        XCTAssertFalse(state.migrationComplete); XCTAssertEqual(state.passwords["copied"], "fixture-password")
+        XCTAssertEqual(try Data(contentsOf: vault.url), before)
+    }
+
+    func testFreshSetupCreatesACompletedLocalVaultAndCancelCreatesNothing() async throws {
+        let vault = vault()
+        let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
+        let controller = LocalVaultController(vault: vault); controller.configure(store: store)
+        controller.requestMasterPassword = { _ in nil }
         do { try await controller.ensureUnlocked(); XCTFail() } catch is CancellationError {}
-        XCTAssertFalse(vault.exists); XCTAssertEqual(source.calls, [0, 0, 0])
+        XCTAssertFalse(vault.exists)
+        controller.requestMasterPassword = { create in XCTAssertTrue(create); return "fixture-master" }
+        try await controller.ensureUnlocked()
+        let state = try await vault.snapshot(); XCTAssertTrue(state.migrationComplete)
     }
 
     func testProductionVaultCannotBeActivatedByAPreviewWithoutTheApplicationLease() async throws {
         XCTAssertFalse(ApplicationStartup.ownsDataDirectory)
-        let source = LegacyVaultFixture(), local = vault()
+        let local = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: local))
-        let controller = LocalVaultController(vault: .shared, source: source)
+        let controller = LocalVaultController(vault: .shared)
         controller.requestMasterPassword = { _ in XCTFail("A preview must not prompt for the production vault"); return nil }
         controller.configure(store: store)
         do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.locked {}
-        XCTAssertEqual(source.calls, [0, 0, 0])
     }
 
-    func testLockDiscardsCredentialsAndReunlockDoesNotReadMigrationSource() async throws {
-        let vault = vault(), source = LegacyVaultFixture()
+    func testLockDiscardsCredentialsAndAllowsReunlock() async throws {
+        let vault = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
-        let controller = LocalVaultController(vault: vault, source: source)
+        let controller = LocalVaultController(vault: vault)
         controller.requestMasterPassword = { _ in "fixture-master" }; controller.configure(store: store)
         try await controller.ensureUnlocked(); controller.lock()
         for _ in 0..<100 where vault.isUnlocked { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(vault.isUnlocked)
         do { _ = try await vault.snapshot(); XCTFail() } catch LocalVaultError.locked {}
         try await controller.ensureUnlocked(); XCTAssertTrue(vault.isUnlocked)
-        XCTAssertEqual(source.calls, [1, 1, 0])
     }
 
     func testEncryptedKeyLibraryStoresNoPrivateMaterialInItsPublicDirectory() async throws {

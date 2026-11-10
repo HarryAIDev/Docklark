@@ -11,7 +11,7 @@ final class CodexSettingsView: NSView {
     private let status = NSTextField(wrappingLabelWithString: "尚未检测运行时")
     private let defaultAgent = NSButton(checkboxWithTitle: "新对话默认使用 Codex", target: nil, action: nil)
     private var task: Task<Void, Never>?
-    private var loginClient: CodexRPCClient?
+    private var loginLease: CodexAccountSession.Lease?
     override var isFlipped: Bool { true }
     init(store: AIStore) {
         self.store = store; super.init(frame: .zero)
@@ -36,7 +36,7 @@ final class CodexSettingsView: NSView {
         (heading.arrangedSubviews.last as? NSStackView)?.orientation = .vertical; (heading.arrangedSubviews.last as? NSStackView)?.alignment = .leading
         func label(_ text: String) -> NSTextField { let field = NSTextField(labelWithString: text); field.font = .systemFont(ofSize: 11); field.textColor = .secondaryLabelColor; return field }
         status.font = .systemFont(ofSize: 12); status.isSelectable = true; status.identifier = .init("Docklark.Codex.Status")
-        let note = NSTextField(wrappingLabelWithString: "供应商 Key 直接从钥匙串读取。ChatGPT 登录使用独立账户存储，凭据保存在系统钥匙串；SSH 修改仍需 Docklark 确认。")
+        let note = NSTextField(wrappingLabelWithString: "供应商 Key 从本地加密库读取。ChatGPT 登录仅保留在当前运行时内存，锁定或重启运行时后需重新登录；同一账户的请求依次处理。SSH 修改仍需 Docklark 确认。")
         note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor
         let root = NSStackView(views: [heading,
             aiSettingsCard("运行时", views: [label("Codex 可执行文件"), NSStackView(views: [executable, browse, detect]), status]),
@@ -79,7 +79,10 @@ final class CodexSettingsView: NSView {
     private func detect() {
         let snapshot = settings()
         perform { [weak self] in
-            let rpc = CodexRPCClient(); defer { rpc.close() }; try await rpc.start(settings: snapshot)
+            let lease = snapshot.authMode == "chatgpt" ? try await CodexAccountSession.shared.acquire(settings: snapshot) : nil
+            let rpc = lease?.client ?? CodexRPCClient()
+            defer { if let lease { CodexAccountSession.shared.release(lease) } else { rpc.close() } }
+            if lease == nil { try await rpc.start(settings: snapshot) }
             let result = try await rpc.request("model/list", ["includeHidden": false])
             let ids = (result["data"] as? [[String: Any]] ?? []).compactMap { $0["model"] as? String }
             CodexConfiguration.shared.models = ids; NotificationCenter.default.post(name: CodexConfiguration.changed, object: nil)
@@ -91,23 +94,31 @@ final class CodexSettingsView: NSView {
         var snapshot = settings(); snapshot.authMode = "chatgpt"
         perform { [weak self] in
             guard let self else { throw CancellationError() }
-            loginClient?.close(); let rpc = CodexRPCClient(home: CodexConfiguration.authDirectory); loginClient = rpc
-            try await rpc.start(settings: snapshot)
-            rpc.onNotification = { [weak self, weak rpc] method, params in
+            if loginLease != nil { CodexAccountSession.shared.close(); loginLease = nil }
+            let lease = try await CodexAccountSession.shared.acquire(settings: snapshot)
+            loginLease = lease; let rpc = lease.client
+            rpc.onNotification = { [weak self] method, params in
                 guard method == "account/login/completed" else { return }
-                self?.status.stringValue = params["success"] as? Bool == true ? "ChatGPT 登录成功，凭据已保存在系统钥匙串。" : "登录未完成，可重新登录。"
-                rpc?.close(); self?.loginClient = nil
+                self?.status.stringValue = params["success"] as? Bool == true ? "ChatGPT 登录成功，仅在当前运行时内存中保留。" : "登录未完成，可重新登录。"
+                CodexAccountSession.shared.release(lease); self?.loginLease = nil
             }
-            let result = try await rpc.request("account/login/start", ["type": "chatgpt"])
-            guard let text = result["authUrl"] as? String, let url = URL(string: text), url.scheme == "https", let host = url.host,
-                  host == "chatgpt.com" || host == "openai.com" || host.hasSuffix(".openai.com") else { throw CodexRuntimeError.message("Codex 未返回有效的官方登录地址。") }
-            NSWorkspace.shared.open(url); return "已打开登录页面，完成后会自动更新状态。"
+            do {
+                let result = try await rpc.request("account/login/start", ["type": "chatgpt"])
+                guard let text = result["authUrl"] as? String, let url = URL(string: text), url.scheme == "https", let host = url.host,
+                      host == "chatgpt.com" || host == "openai.com" || host.hasSuffix(".openai.com") else { throw CodexRuntimeError.message("Codex 未返回有效的官方登录地址。") }
+                NSWorkspace.shared.open(url); return "已打开登录页面，完成后会自动更新状态。"
+            } catch {
+                if loginLease?.id == lease.id { CodexAccountSession.shared.close(); loginLease = nil }
+                throw error
+            }
         }
     }
     private func checkAccount() {
         var snapshot = settings(); snapshot.authMode = "chatgpt"
         perform {
-            let rpc = CodexRPCClient(home: CodexConfiguration.authDirectory); defer { rpc.close() }; try await rpc.start(settings: snapshot)
+            let lease = try await CodexAccountSession.shared.acquire(settings: snapshot)
+            defer { CodexAccountSession.shared.release(lease) }
+            let rpc = lease.client
             let result = try await rpc.request("account/read", ["refreshToken": false])
             return result["account"] is [String: Any] ? "ChatGPT 已登录。" : "尚未登录 ChatGPT。"
         }
@@ -124,5 +135,5 @@ final class CodexSettingsView: NSView {
             return "已完成真实 Codex 对话：" + String(answer.prefix(160))
         }
     }
-    func cancelPending() { task?.cancel(); loginClient?.close(); loginClient = nil }
+    func cancelPending() { task?.cancel(); if loginLease != nil { CodexAccountSession.shared.close(); loginLease = nil } }
 }

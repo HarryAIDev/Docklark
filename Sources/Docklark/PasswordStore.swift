@@ -11,20 +11,11 @@ struct ConnectionEdit {
     }
 }
 
-struct PasswordMigrationProgress: Equatable, Sendable {
-    var processed = 0
-    var total = 0
-    var missing = 0
-    var pendingCleanup = 0
-}
-
 enum PasswordVaultError: Error, LocalizedError {
-    case invalidFormat, verificationFailed, migrationRequired, batchUnavailable, insertionConflict
+    case verificationFailed, batchUnavailable, insertionConflict
     var errorDescription: String? {
         switch self {
-        case .invalidFormat: L10n.text("password_vault.invalid_format")
         case .verificationFailed: L10n.text("password_vault.verification_failed")
-        case .migrationRequired: L10n.text("password_vault.migration_required")
         case .batchUnavailable: L10n.text("connection_backup.batch_unavailable")
         case .insertionConflict: L10n.text("connection_backup.credential_conflict")
         }
@@ -43,17 +34,13 @@ protocol PasswordVault {
     func remove(account: String) async throws
     func insertPasswords(_ passwords: [String: String]) async throws -> PasswordVaultInsertion
     func rollbackInsertion(_ insertion: PasswordVaultInsertion) async throws
-    /// Attributes only: never requests legacy secret data.
-    func legacyAccounts() async throws -> Set<String>
-    func migrate(accounts: [String], progress: @escaping @MainActor (PasswordMigrationProgress) -> Void) async throws
+
 }
 
 extension PasswordVault {
     // Preview/test vaults without a batch implementation must fail before writing anything.
     func insertPasswords(_ passwords: [String: String]) async throws -> PasswordVaultInsertion { throw PasswordVaultError.batchUnavailable }
     func rollbackInsertion(_ insertion: PasswordVaultInsertion) async throws { throw PasswordVaultError.batchUnavailable }
-    func legacyAccounts() async throws -> Set<String> { [] }
-    func migrate(accounts: [String], progress: @escaping @MainActor (PasswordMigrationProgress) -> Void) async throws {}
 }
 
 /// FIFO exclusion across suspension points. MainActor isolation alone is not a transaction.
