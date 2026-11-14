@@ -1252,3 +1252,17 @@
 "z_modem_transfer.requesting_file_end" = "Requesting the remote file-end header again";
 "z_modem_transfer.file_end_repeated_too_many_times" = "The file-end header was repeated too many times. Transfer stopped.";
 "z_modem_transfer.waiting_for_packet_tail" = "Timed out waiting for a data packet's checksum; requesting retransmission";
+"command_archive.import" = "Import JSON…";
+"command_archive.export" = "Export JSON…";
+"command_archive.import_description" = "Choose a Docklark quick command JSON file. Commands and empty groups are merged, identical entries are skipped, and different commands with the same name are kept. Importing does not execute commands.";
+"command_archive.export_tooltip" = "Export all regular quick commands and groups as plaintext JSON, regardless of search or selection. Encrypted sensitive snippets are excluded.";
+"command_archive.export_description" = "Export all %1$@ regular quick commands and their groups as plaintext JSON, preserving order and send settings. Encrypted sensitive snippets skipped: %2$@.";
+"command_archive.unsupported_format" = "Choose a Docklark quick command JSON file (version 1). Connection backups cannot be imported here.";
+"command_archive.sensitive_reference" = "Quick command JSON cannot contain vault-backed sensitive snippet references. Export the regular quick commands again.";
+"command_archive.size_limit" = "Quick command JSON files cannot exceed 8 MiB. Reduce the number or size of commands.";
+"command_archive.invalid_json" = "The quick command JSON is invalid or missing required fields. Choose a quick command file exported by Docklark.";
+"command_archive.import_failed" = "Quick command import failed; original configuration unchanged";
+"command_archive.import_finished" = "Quick command import complete";
+"command_archive.export_finished" = "Quick command export complete";
+"command_archive.import_result" = "Commands added: %1$@. Duplicates skipped: %2$@. Groups from the file have been merged.";
+"command_archive.export_result" = "Commands exported as plaintext JSON with their groups: %1$@. Encrypted sensitive snippets skipped: %2$@.";

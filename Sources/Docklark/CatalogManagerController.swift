@@ -49,6 +49,21 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     private var keyManager: SSHKeyManagerController?
     private var archiveTask: Task<Void, Never>?
     private var archiveButtons: [NSButton] = []
+    lazy var commandArchiveController: QuickCommandArchiveController = {
+        let controller = QuickCommandArchiveController(store: store, canPerform: { [weak self] in
+            self.map { !$0.isClosed && $0.isPresented } ?? false
+        })
+        controller.onWorkingChanged = { [weak self] working in
+            self?.archiveButtons.forEach { $0.isEnabled = !working }
+        }
+        controller.onImported = { [weak self] ids in
+            guard let self else { return }
+            folder = nil; search.stringValue = ""; reload()
+            let selected = Set(ids)
+            table.selectRowIndexes(IndexSet(commands.indices.filter { selected.contains(commands[$0].id) }), byExtendingSelection: false)
+        }
+        return controller
+    }()
     var requestCommandGroupName: @MainActor (String?) -> String? = CommandGroupDialogs.name
     var chooseCommandGroup: ([String], String, String, String) -> String? = { CommandGroupDialogs.destination($0, title: $1, detail: $2, accept: $3) }
     var confirmEmptyCommandGroupDeletion: (String) -> Bool = {
@@ -114,8 +129,14 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
         let more = ToolActionButton(toolText("更多…", "More…")) { [weak self] in self?.showMoreActions() }
         buttons.addArrangedSubview(more)
         buttons.spacing = 5
-        let importButton = ToolActionButton(L10n.text("catalog_manager_controller.import")) { [weak self] in self?.importConnections() }
-        let exportButton = ToolActionButton(L10n.text("common.export")) { [weak self] in self?.exportConnections() }
+        let importButton = ToolActionButton(L10n.text(kind == .commands ? "command_archive.import" : "catalog_manager_controller.import")) { [weak self] in
+            guard let self else { return }
+            if kind == .commands { commandArchiveController.importCommands() } else { importConnections() }
+        }
+        let exportButton = ToolActionButton(L10n.text(kind == .commands ? "command_archive.export" : "common.export")) { [weak self] in
+            guard let self else { return }
+            if kind == .commands { commandArchiveController.exportCommands() } else { exportConnections() }
+        }
         archiveButtons = [importButton, exportButton]
         let tools = NSStackView(views: kind == .connections ? [
             ToolActionButton(L10n.text("catalog_manager_controller.rename_folder")) { [weak self] in self?.renameFolder() },
@@ -134,7 +155,11 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
             removeGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Remove")
             moveGroup.identifier = NSUserInterfaceItemIdentifier("Docklark.CommandGroup.Move")
             removeGroupButton = removeGroup; moveGroupButton = moveGroup
-            [addGroup, favoriteButton!, removeGroup, moveGroup].forEach { tools.addArrangedSubview($0) }
+            importButton.identifier = .init("Docklark.Commands.Import")
+            exportButton.identifier = .init("Docklark.Commands.Export")
+            importButton.toolTip = L10n.text("command_archive.import_description")
+            exportButton.toolTip = L10n.text("command_archive.export_tooltip")
+            [addGroup, favoriteButton!, removeGroup, moveGroup, importButton, exportButton].forEach { tools.addArrangedSubview($0) }
         }
         tools.spacing = 6
         if kind == .connections {
@@ -182,7 +207,10 @@ final class CatalogManagerController: NSWindowController, NSTableViewDataSource,
     }
     required init?(coder: NSCoder) { fatalError("Use init") }
     override func showWindow(_ sender: Any?) { isClosed = false; super.showWindow(sender) }
-    func windowWillClose(_ notification: Notification) { isClosed = true; archiveTask?.cancel() }
+    func windowWillClose(_ notification: Notification) {
+        isClosed = true; archiveTask?.cancel()
+        if kind == .commands { commandArchiveController.cancel() }
+    }
     func windowDidResize(_ notification: Notification) { fitCommandColumns() }
     private func fitCommandColumns() {
         guard kind == .commands, let scroll = table.enclosingScrollView else { return }

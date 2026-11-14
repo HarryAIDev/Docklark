@@ -1169,6 +1169,20 @@
 // Quick-command groups
 "command_groups.default" = "常用";
 "command_groups.invalid_list" = "配置包含过多快捷命令分组或重复分组名。";
+"command_archive.import" = "导入 JSON…";
+"command_archive.export" = "导出 JSON…";
+"command_archive.import_description" = "选择 Docklark 快捷命令 JSON 文件。合并命令及空分组，相同内容跳过，同名不同内容保留；导入不会执行命令。";
+"command_archive.export_tooltip" = "导出全部普通快捷命令及分组为明文 JSON，不受搜索或选中项影响；不包含加密敏感片段。";
+"command_archive.export_description" = "将全部 %1$@ 条普通快捷命令及分组导出为明文 JSON，保留顺序和发送设置。跳过 %2$@ 条加密敏感片段。";
+"command_archive.unsupported_format" = "请选择 Docklark 快捷命令 JSON 文件（版本 1），连接备份不能在此导入。";
+"command_archive.sensitive_reference" = "快捷命令 JSON 不能包含加密库敏感片段引用，请重新导出普通快捷命令。";
+"command_archive.size_limit" = "快捷命令 JSON 文件不能超过 8 MiB，请减少命令数量或内容。";
+"command_archive.invalid_json" = "快捷命令 JSON 文件格式无效或缺少必要字段，请选择由 Docklark 导出的快捷命令文件。";
+"command_archive.import_failed" = "快捷命令导入失败，原配置未改变";
+"command_archive.import_finished" = "快捷命令导入完成";
+"command_archive.export_finished" = "快捷命令导出完成";
+"command_archive.import_result" = "已添加 %1$@ 条快捷命令，跳过 %2$@ 条重复命令；文件中的分组已合并。";
+"command_archive.export_result" = "已导出 %1$@ 条快捷命令及分组为明文 JSON，跳过 %2$@ 条加密敏感片段。";
 "command_groups.duplicate" = "已存在同名快捷命令分组，请使用其他名称。";
 "command_groups.choose_destination" = "请选择已存在的目标分组，且不能选择正在删除的分组。";
 "command_groups.selection_changed" = "所选快捷命令已发生变化，请重新选择后再试。";
