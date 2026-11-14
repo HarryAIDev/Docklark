@@ -7,7 +7,7 @@ final class DockerComposeCoordinator {
     private var windows: [UUID: DockerComposeController] = [:]
     func open(_ session: SSHSession, file: SFTPRemotePath? = nil) {
         let controller: DockerComposeController
-        if let existing = windows[session.id], existing.generation == session.inputGeneration, existing.isOpen {
+        if let existing = windows[session.id], existing.generation == session.monitoringGeneration, existing.isOpen {
             controller = existing
         } else {
             windows[session.id]?.close()
@@ -50,7 +50,7 @@ final class DockerComposeController: NSWindowController, NSWindowDelegate, NSTab
     private var cancelButton: NSButton?
     private var preferenceKey: String { "Docklark.Compose.Projects." + endpoint }
     var isOpen: Bool { open }
-    private var current: Bool { open && session?.canOpenSFTP == true && session?.inputGeneration == generation }
+    private var current: Bool { open && session?.canOpenSFTP == true && session?.monitoringGeneration == generation }
     private var selectedName: String? { projects.titleOfSelectedItem }
     private var selectedProject: ComposeProject? {
         guard let name = selectedName else { return nil }
@@ -61,8 +61,8 @@ final class DockerComposeController: NSWindowController, NSWindowDelegate, NSTab
     init(session: SSHSession, defaults: UserDefaults = .standard) {
         self.session = session
         self.defaults = defaults
-        generation = session.inputGeneration
-        endpoint = session.endpointLabel
+        generation = session.monitoringGeneration
+        endpoint = session.monitoringEndpointLabel
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 730), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "Compose · " + endpoint
         window.isReleasedWhenClosed = false

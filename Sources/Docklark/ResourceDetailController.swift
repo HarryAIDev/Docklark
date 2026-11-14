@@ -10,7 +10,7 @@ final class ResourceDetailCoordinator {
     private var controllers: [String: ResourceDetailController] = [:]
     func open(_ section: ResourceDetailSection, session: SSHSession) {
         let key = session.id.uuidString + section.rawValue
-        if let old = controllers[key], old.generation == session.inputGeneration, old.isOpen { old.showWindow(nil); old.window?.makeKeyAndOrderFront(nil); return }
+        if let old = controllers[key], old.generation == session.monitoringGeneration, old.isOpen { old.showWindow(nil); old.window?.makeKeyAndOrderFront(nil); return }
         controllers[key]?.close()
         let controller = ResourceDetailController(section: section, session: session); controllers[key] = controller
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
@@ -44,14 +44,14 @@ final class ResourceDetailController: NSWindowController, NSWindowDelegate, NSTa
     private var publicIP = "尚未查询公网地址"
     private var ipDetails = "点击查询获取这条 SSH 连接的公网出口及位置信息。"
     private var coordinate: CLLocationCoordinate2D?
-    private var current: Bool { isOpen && session?.inputGeneration == generation && session?.canOpenSFTP == true }
+    private var current: Bool { isOpen && session?.monitoringGeneration == generation && session?.canOpenSFTP == true }
     init(section: ResourceDetailSection, session: SSHSession, monitoring: SessionMonitoringService = .shared, processes: ProcessSnapshotService = .shared) {
-        self.section = section; self.session = session; self.monitoring = monitoring; self.processes = processes; generation = session.inputGeneration
+        self.section = section; self.session = session; self.monitoring = monitoring; self.processes = processes; generation = session.monitoringGeneration
         let size = section == .processes ? NSSize(width: 800, height: 650) : NSSize(width: 590, height: 680)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = section.rawValue + " · " + session.endpointLabel; window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 440, height: 420)
+        window.title = section.rawValue + " · " + session.monitoringEndpointLabel; window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 440, height: 420)
         super.init(window: window); window.delegate = self
-        let target = NSTextField(labelWithString: session.displayName + " · " + session.endpointLabel)
+        let target = NSTextField(labelWithString: session.displayName + " · " + session.monitoringEndpointLabel)
         target.font = .systemFont(ofSize: 12, weight: .semibold); target.isSelectable = true
         status.font = .systemFont(ofSize: 10); status.textColor = .secondaryLabelColor; status.isSelectable = true
         let close = ActionButton("关闭") { [weak self] in self?.close() }

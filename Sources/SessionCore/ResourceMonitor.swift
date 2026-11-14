@@ -76,8 +76,8 @@ public final class ResourceMonitor {
     public init(schedulesAutomatically: Bool = true, runner: Runner? = nil) {
         self.schedulesAutomatically = schedulesAutomatically
         self.runner = runner ?? { target, done in
-            let job = MonitorProcess(executable: "/usr/bin/ssh", arguments: target.arguments, completion: done)
-            return { job.cancel() }
+            RemoteToolExecutor.run(target: target, command: RemoteMetricsCommand.script,
+                                   maximumBytes: RemoteMetricsCommand.maximumBytes, completion: done)
         }
     }
     isolated deinit { timer?.cancel(); cancelRequest?() }

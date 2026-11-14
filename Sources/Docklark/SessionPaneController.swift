@@ -268,7 +268,7 @@ final class SessionPaneController: NSViewController {
         var status = session?.statusText ?? L10n.text("common.not_connected")
         if let directory = session?.shellIntegration.directory { status += " · " + directory.path }
         if let code = session?.shellIntegration.exitStatus { status += " · " + L10n.text("terminal_improvements.exit_status", String(code)) }
-        monitorBar.updateConnection(endpoint: session?.endpointLabel, status: status,
+        monitorBar.updateConnection(endpoint: session?.monitoringEndpointLabel, status: status,
             state: session?.state ?? .idle, dimensions: size.map { "\($0.cols)×\($0.rows)" })
         monitorBar.updateSessionStatus(session?.statusPresentation ?? .init())
         refreshTraffic(); refreshActivityIndicators()
@@ -277,7 +277,7 @@ final class SessionPaneController: NSViewController {
     @objc private func sharedMonitorChanged(_ note: Notification) {
         guard monitoringVisible, let selected,
               note.userInfo?["sessionID"] as? UUID == selected.id else { return }
-        monitorBar.update(SessionMonitoringService.shared.presentation(for: selected), endpoint: selected.endpointLabel)
+        monitorBar.update(SessionMonitoringService.shared.presentation(for: selected), endpoint: selected.monitoringEndpointLabel)
     }
     private var monitoringVisible: Bool {
         view.window?.isVisible == true && view.window?.isMiniaturized == false &&
@@ -287,7 +287,7 @@ final class SessionPaneController: NSViewController {
     func refreshMonitoring() {
         guard monitoringVisible else { return }
         if let session = selected {
-            monitorBar.update(SessionMonitoringService.shared.presentation(for: session), endpoint: session.endpointLabel)
+            monitorBar.update(SessionMonitoringService.shared.presentation(for: session), endpoint: session.monitoringEndpointLabel)
         } else { monitorBar.update(ResourceMonitorPresentation(), endpoint: nil) }
     }
 }

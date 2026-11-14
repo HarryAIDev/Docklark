@@ -235,9 +235,9 @@ final class ResourceMonitorBar: NSView {
         func percent(_ value: Double) -> String { String(format: "%.1f%%", value) }
         func bytes(_ kib: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(kib) * 1024, countStyle: .memory) }
         let timestamp = presentation.updatedAt.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium) }
-        let detail = L10n.text("resource_monitor_bar.ssh_endpoint_n_n", "\(endpoint ?? L10n.text("common.not_connected"))", "\(presentation.message)") +
+        let detail = toolText("当前采集目标：", "Current collection target: ") + (endpoint ?? L10n.text("common.not_connected")) + "\n" + presentation.message + "\n" +
             (timestamp.map { L10n.text("resource_monitor_bar.last_successful_update_n", "\($0)") } ?? "") +
-            L10n.text("resource_monitor_bar.collected_from_the_ssh_login_endpoint_through_a_dedicated")
+            toolText("采集使用经核实的独立目标通道；目标变化时清空旧数据。", "Collection uses a verified independent target channel; changing targets clears previous data.")
         toolTip = detail; stateField.toolTip = detail; sourceField.toolTip = detail
         for field in [cpuField, memoryField, networkField, swapField, loadField, uptimeField, sourceField] {
             field.textColor = presentation.isStale ? .secondaryLabelColor : .labelColor

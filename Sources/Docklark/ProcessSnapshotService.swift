@@ -22,7 +22,7 @@ final class ProcessSnapshotService: NSObject {
         var lastAttempt = Date.distantPast
         var ticket: UUID?
         var cancel: (() -> Void)?
-        init(_ session: SSHSession) { self.session = session; generation = session.inputGeneration }
+        init(_ session: SSHSession) { self.session = session; generation = session.monitoringGeneration }
     }
     private var entries: [UUID: Entry] = [:]
     #if DEBUG
@@ -55,7 +55,7 @@ final class ProcessSnapshotService: NSObject {
     func observe(_ session: SSHSession?, consumer: UUID) {
         if consumers[consumer] != session?.id { release(consumer) }
         guard let session, session.state != .closed else { release(consumer); return }
-        if let old = entries[session.id], old.generation != session.inputGeneration {
+        if let old = entries[session.id], old.generation != session.monitoringGeneration {
             cancel(old); entries.removeValue(forKey: session.id)
         }
         if entries[session.id] == nil { entries[session.id] = Entry(session) }
@@ -78,7 +78,7 @@ final class ProcessSnapshotService: NSObject {
         #if DEBUG
         if let value = offline[session.id] { return value }
         #endif
-        guard let entry = entries[session.id], entry.generation == session.inputGeneration else { return ProcessSnapshot() }
+        guard let entry = entries[session.id], entry.generation == session.monitoringGeneration else { return ProcessSnapshot() }
         return entry.snapshot
     }
     func refresh(_ session: SSHSession) {
@@ -96,7 +96,7 @@ final class ProcessSnapshotService: NSObject {
     }
     func tick(now: Date = Date()) {
         for (id, entry) in Array(entries) {
-            guard let session = entry.session, session.state != .closed, session.inputGeneration == entry.generation else {
+            guard let session = entry.session, session.state != .closed, session.monitoringGeneration == entry.generation else {
                 cancel(entry); entries.removeValue(forKey: id); continue
             }
             guard consumers.values.contains(id), !sleeping, session.canOpenSFTP, !session.isTransferring,
@@ -110,7 +110,7 @@ final class ProcessSnapshotService: NSObject {
             entry.snapshot.isLoading = true
             let cancellation = runner(target) { [weak self, weak entry, weak session] result in
                 guard let self, let entry, let session, self.entries[id] === entry,
-                      entry.ticket == ticket, session.inputGeneration == entry.generation, session.canOpenSFTP else { return }
+                      entry.ticket == ticket, session.monitoringGeneration == entry.generation, session.canOpenSFTP else { return }
                 entry.ticket = nil; entry.cancel = nil; entry.snapshot.isLoading = false
                 do {
                     entry.snapshot.entries = try RemoteProcessEntry.parse(result.get())

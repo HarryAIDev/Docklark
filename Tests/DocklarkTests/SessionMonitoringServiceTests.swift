@@ -216,4 +216,30 @@ final class SessionMonitoringServiceTests: XCTestCase {
         XCTAssertFalse(service.presentation(for: f.session).isStale)
         f.session.close(); XCTAssertFalse(service.hasBackgroundActivity)
     }
+    func testAssetChangeClearsAllSamplesAndRejectsLateRepliesWithoutChangingEntry() async throws {
+        let f = try fixture(), (service, _, requests) = try service()
+        service.register(f.session); try await connect(f, forceCommand: false)
+        let entry = try f.session.prepareConnectionChannel()
+        let transport = f.session.inputGeneration
+        let old = service.monitor(for: f.session)
+        old.refreshNow(); requests.metrics.last?(.success(sample()))
+        let diskReply = try XCTUnwrap(requests.disks.last)
+        old.refreshNow(); let metricReply = try XCTUnwrap(requests.metrics.last)
+        f.type("printf '\\033]2;ssh://root@192.0.2.242\\007'\r")
+        try await f.wait { f.session.resourceMonitorTarget?.interactiveAsset?.host == "192.0.2.242" }
+        XCTAssertEqual(f.session.inputGeneration, transport)
+        XCTAssertNotEqual(f.session.monitoringGeneration, transport)
+        XCTAssertEqual(try f.session.prepareConnectionChannel(), entry, "SFTP must retain the original authenticated entry")
+        let next = service.monitor(for: f.session)
+        XCTAssertFalse(next === old); XCTAssertNil(next.presentation.sample)
+        metricReply(.success(sample(200))); diskReply(.success(Data("bad disk data".utf8)))
+        XCTAssertNil(service.presentation(for: f.session).sample)
+        XCTAssertNil(service.presentation(for: f.session).filesystemUpdatedAt)
+        let firstAsset = f.session.monitoringGeneration
+        f.type("printf '\\nOpt> '\r")
+        try await f.wait { f.session.resourceMonitorTarget == nil }
+        XCTAssertNotEqual(f.session.monitoringGeneration, firstAsset)
+        XCTAssertNil(service.presentation(for: f.session).sample)
+        XCTAssertTrue(f.session.canSendCommands)
+    }
 }

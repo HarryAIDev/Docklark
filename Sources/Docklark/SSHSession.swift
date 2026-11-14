@@ -22,6 +22,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private weak var auxiliarySource: SSHSession?
     private var auxiliaryTarget: RemoteMonitorTarget?
     private var auxiliaryCommand: String?
+    private var auxiliaryBootstrap: SSHAssetBootstrap?
+    private var auxiliaryBootstrapStarted = Date()
     func configureAuxiliary(source: SSHSession, target: RemoteMonitorTarget, command: String) {
         isAuxiliaryTool = true; auxiliarySource = source; auxiliaryTarget = target; auxiliaryCommand = command
     }
@@ -33,7 +35,16 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func tabTitle(showTerminalTitle: Bool) -> String {
         tabName.title(showTerminalTitle: showTerminalTitle)
     }
-    var monitoringEndpointLabel: String { lastManualInvocation?.endpoint ?? configuration.endpointLabel }
+    var monitoringEndpointLabel: String {
+        if terminalTarget.blocked { return toolText("当前目标待确认", "Current target unverified") }
+        if terminalTarget.isMenu { return toolText("堡垒机菜单 · ", "Bastion menu · ") + entryEndpointLabel }
+        if let nested = terminalTarget.nestedHops.last { return nested.label + toolText(" · 经 ", " · via ") + entryEndpointLabel }
+        return terminalTarget.asset.map { $0.label + toolText(" · 经 ", " · via ") + entryEndpointLabel } ?? entryEndpointLabel
+    }
+    private var entryEndpointLabel: String { lastManualInvocation?.endpoint ?? configuration.endpointLabel }
+    private var terminalTarget = TerminalTargetRoute()
+    private var targetEpoch: UUID?
+    var monitoringGeneration: UUID { targetEpoch ?? inputGeneration }
     var reconnectTargetLabel: String { lastManualInvocation?.endpoint ?? "\(profile.name) · \(configuration.endpointLabel)" }
     func makeDuplicate() throws -> SSHSession {
         rememberLocalDirectory()
@@ -42,7 +53,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                                   passwords: passwords, preparePasswordAccess: preparePasswordAccess)
         if isAuxiliaryTool {
             guard let source = auxiliarySource, let target = auxiliaryTarget, let command = auxiliaryCommand,
-                  source.inputGeneration == target.generation, source.state == .connected else { throw ResourceMonitorError.invalidTarget }
+                  source.monitoringGeneration == target.generation, source.state == .connected else { throw ResourceMonitorError.invalidTarget }
             copy.configureAuxiliary(source: source, target: target, command: command)
         }
         copy.lastManualInvocation = lastManualInvocation; copy.localDirectory = localDirectory
@@ -133,16 +144,23 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     var onFinished: (() -> Void)?
     var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
-    var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && (!state.isRemote || !transfer.isBusy) }
+    var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && auxiliaryBootstrap == nil && (!state.isRemote || !transfer.isBusy) }
     var canSendCommands: Bool { canAcceptInput && !isAIExecuting && (state == .connected || state == .local) }
     var canUpload: Bool { !isAuxiliaryTool && state == .connected && canAcceptInput && !isAIExecuting }
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
 
-    /// Monitoring and SFTP use the same authenticated SSH channel metadata, not each other's UI state.
+    /// SFTP retains the saved entry. Resource tools use a separately versioned,
+    /// verified route to the terminal's currently selected asset.
     var resourceMonitorTarget: RemoteMonitorTarget? {
-        guard canOpenSFTP else { return nil }
-        return try? prepareConnectionChannel().target
+        guard canOpenSFTP, !terminalTarget.isMenu, !terminalTarget.blocked,
+              let entry = try? prepareConnectionChannel().target else { return nil }
+        guard targetEpoch != nil else { return entry }
+        guard var target = try? RemoteMonitorTarget(generation: monitoringGeneration, socketPath: entry.socketPath,
+                                                    host: entry.host, port: entry.port, username: entry.username) else { return nil }
+        target.interactiveAsset = terminalTarget.asset
+        target.nestedHops = terminalTarget.nestedHops
+        return target
     }
     // A connected entry stays actionable so that a missing channel produces a useful explanation.
     var canOpenSFTP: Bool { !isAuxiliaryTool && state == .connected && !disconnecting }
@@ -151,6 +169,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if state == .connecting { return L10n.text("ssh_session.waiting_for_ssh_authentication") }
         if state == .local { return L10n.text("ssh_session.local_shell_establish_an_ssh_connection_first") }
         guard state == .connected, !disconnecting else { return L10n.text("common.connect_to_monitor_linux_macos_resources") }
+        if terminalTarget.isMenu { return toolText("请在堡垒机菜单选择目标机器；未采集入口数据。", "Select an asset in the bastion menu; entry data is not collected.") }
+        if terminalTarget.blocked { return toolText("终端目标正在变化或尚未核实；已停止采集和远端操作，避免使用上一台机器的数据。", "Terminal target is changing or unverified; collection and remote operations stopped.") }
         if resourceMonitorTarget != nil { return nil }
         return channelPreparationError ?? L10n.text("ssh_session.the_dedicated_ssh_channel_is_not_ready_reconnect_this")
     }
@@ -264,6 +284,11 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func feed(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
+        if state == .connected, !isAuxiliaryTool {
+            let revision = terminalTarget.revision
+            terminalTarget.consume(Data(bytes))
+            if revision != terminalTarget.revision { targetContextChanged() }
+        }
         var visible = bytes
         if let operation = aiCommand, operation.generation == inputGeneration {
             let started = operation.capture.hasStarted
@@ -290,9 +315,13 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     #endif
     private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
         if newTarget {
+            let previousTarget = monitoringGeneration
+            state = next
+            terminalTarget = TerminalTargetRoute(); targetEpoch = UUID()
+            InteractiveAssetChannel.invalidate(previousTarget)
             cancelAICommand(error: AIError.toolDenied("连接已变化，终端执行结果未确认。"), interrupt: false)
             (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
-            inputGeneration = UUID(); clearWriter()
+            inputGeneration = UUID(); targetEpoch = nil; clearWriter()
             hasPendingTerminalInput = false
             activity.resetTransport(generation: inputGeneration)
             oscObservation?.cancel(); shellIntegration = ShellIntegrationState()
@@ -445,13 +474,18 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private var vaultIdentityArguments: [String] = []
     private func launchAuxiliary() {
         guard let target = auxiliaryTarget, let command = auxiliaryCommand,
-              auxiliarySource?.inputGeneration == target.generation, auxiliarySource?.state == .connected else {
+              auxiliarySource?.monitoringGeneration == target.generation, auxiliarySource?.state == .connected else {
             transition(.disconnected, toolText("原 SSH 会话已结束或重连", "Source SSH session ended or reconnected")); return
         }
         let child = makeProcess(); remoteProcess = child
         transition(.connected, toolText("容器终端 · ", "Container terminal · ") + target.endpointLabel, newTarget: true)
         endpointLabel = target.endpointLabel + " · " + profile.name
-        var args = target.arguments(command: command)
+        var args = target.arguments(command: command, interactive: true)
+        if let asset = target.interactiveAsset {
+            auxiliaryBootstrapStarted = Date()
+            auxiliaryBootstrap = SSHAssetBootstrap(asset: asset)
+            args = Array(target.arguments.dropLast())
+        }
         if let i = args.firstIndex(of: "-T") { args[i] = "-tt" }
         if let i = args.firstIndex(of: "RequestTTY=no") { args[i] = "RequestTTY=force" }
         var env = environment(); env["SSH_ASKPASS_REQUIRE"] = "never"
@@ -459,7 +493,8 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.auxiliarySource?.inputGeneration != target.generation || self.auxiliarySource?.state != .connected { self.remoteProcess?.stop() }
+                if self.auxiliarySource?.monitoringGeneration != target.generation || self.auxiliarySource?.state != .connected { self.remoteProcess?.stop() }
+                if self.auxiliaryBootstrap != nil, Date().timeIntervalSince(self.auxiliaryBootstrapStarted) > 12 { self.remoteProcess?.stop() }
             }
         }
     }
@@ -607,6 +642,20 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
         guard !bytes.isEmpty else { return }
+        if remoteProcess?.id == id, auxiliaryBootstrap != nil {
+            do {
+                if let input = try auxiliaryBootstrap?.consume(Data(bytes)) { _ = enqueue(Array(input.utf8)) }
+                if let identity = auxiliaryBootstrap?.identity, let command = auxiliaryCommand {
+                    auxiliaryBootstrap = nil
+                    let routed = auxiliaryTarget?.routedCommand(command, interactive: true) ?? "false"
+                    _ = enqueue(Array(("sh -c " + ShellArgument.quote(SSHAssetBootstrap.guardCommand(identity) + routed) + "\r").utf8))
+                }
+            } catch {
+                auxiliaryBootstrap = nil
+                feed(Array((error.localizedDescription + "\r\n").utf8)); remoteProcess?.stop()
+            }
+            return
+        }
         if remoteProcess?.id == id, state.isRemote, !disconnecting {
             if state == .connecting, reconnectAttempt > 0 {
                 retryDiagnostics = String((retryDiagnostics + String(decoding: bytes, as: UTF8.self)).suffix(4096))
@@ -670,7 +719,20 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func enqueueCommandText(_ text: String, execute: Bool) throws -> Bool {
         try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
         hasPendingTerminalInput = !execute && !text.isEmpty
+        if execute, state == .connected, !isAIExecuting { observeTargetCommand(text) }
         return enqueue(Array(text.utf8) + (execute ? [13] : []))
+    }
+    private func observeTargetCommand(_ text: String) {
+        let revision = terminalTarget.revision
+        terminalTarget.submitted(text)
+        if revision != terminalTarget.revision { targetContextChanged() }
+    }
+    private func targetContextChanged() {
+        let previousTarget = monitoringGeneration
+        targetEpoch = UUID()
+        InteractiveAssetChannel.invalidate(previousTarget)
+        NotificationCenter.default.post(name: Self.lifecycleChanged, object: self)
+        onChanged?()
     }
     @discardableResult
     private func enqueue(_ bytes: [UInt8]) -> Bool {
@@ -855,6 +917,21 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
         guard canAcceptInput else { return }
+        if data.last == 13 || data.last == 10, state == .connected {
+            // Only inspect the submitted visible line for a transition intent;
+            // it never supplies a host identity and is never retained or logged.
+            let snapshot = terminal.terminalStateSnapshot()
+            let rows = snapshot.visibleRows.filter { $0.row <= snapshot.cursor.row }
+            var line = rows.last?.text ?? ""
+            var index = rows.count - 1
+            while index > 0, rows[index].isWrapped, line.utf8.count < 4096 {
+                index -= 1; line = rows[index].text + line
+            }
+            if !line.isEmpty,
+               let range = line.range(of: "[#$%>] ", options: [.regularExpression, .backwards]) {
+                observeTargetCommand(String(line[range.upperBound...]))
+            }
+        }
         if data.last == 13 || data.last == 10 || Array(data) == [3] || Array(data) == [21] { hasPendingTerminalInput = false }
         else if !data.isEmpty { hasPendingTerminalInput = true }
         enqueue(Array(data))
@@ -863,6 +940,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard generation == inputGeneration, state == .connected, canSendCommands, !hasPendingTerminalInput else {
             throw AIError.toolDenied("当前终端不可执行命令、存在未提交输入，或已有 AI 命令正在运行。请回到空闲 Shell 提示符后重试。")
         }
+        observeTargetCommand(command)
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

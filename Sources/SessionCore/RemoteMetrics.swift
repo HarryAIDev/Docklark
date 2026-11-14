@@ -2,6 +2,7 @@ import Foundation
 
 public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
     case invalidTarget, invalidSample, outputLimit, timeout, cancelled, launchFailed, commandFailed(Int32)
+    case unavailable(String)
     public var errorDescription: String? {
         switch self {
         case .invalidTarget: L10n.text("remote_metrics.invalid_monitoring_target")
@@ -11,6 +12,7 @@ public enum ResourceMonitorError: Error, LocalizedError, Equatable, Sendable {
         case .cancelled: L10n.text("remote_metrics.resource_monitoring_was_canceled")
         case .launchFailed: L10n.text("remote_metrics.unable_to_start_the_system_ssh_monitoring_process")
         case .commandFailed: L10n.text("remote_metrics.the_dedicated_monitoring_channel_is_unavailable_check_that_the")
+        case .unavailable(let message): message
         }
     }
 }
@@ -69,7 +71,9 @@ public struct RemoteMonitorTarget: Equatable, Sendable {
     public let host: String
     public let port: Int
     public let username: String
-    public var endpointLabel: String { "\(username)@\(host):\(port)" }
+    public var interactiveAsset: SSHAssetEndpoint? = nil
+    public var nestedHops: [NestedSSHHop] = []
+    public var endpointLabel: String { nestedHops.last?.label ?? interactiveAsset?.label ?? "\(username)@\(host):\(port)" }
     public init(generation: UUID, socketPath: String, host: String, port: Int, username: String) throws {
         let validation = SSHEntryValidation(socketPath: socketPath, host: host, port: port, username: username)
         validation.record(consumer: .monitor, generation: generation)
@@ -77,8 +81,11 @@ public struct RemoteMonitorTarget: Equatable, Sendable {
         self.generation = generation; self.socketPath = socketPath
         self.host = host; self.port = port; self.username = username
     }
-    public func arguments(command: String) -> [String] {
-        Array(arguments.dropLast()) + ["sh -c " + ShellArgument.quote(command)]
+    public func routedCommand(_ command: String, interactive: Bool = false) -> String {
+        nestedHops.reversed().reduce("sh -c " + ShellArgument.quote(command)) { $1.wrap($0, interactive: interactive) }
+    }
+    public func arguments(command: String, interactive: Bool = false) -> [String] {
+        Array(arguments.dropLast()) + [routedCommand(command, interactive: interactive)]
     }
     public var arguments: [String] {
         // OpenSSH normally falls back to a new TCP connection when multiplexing fails.

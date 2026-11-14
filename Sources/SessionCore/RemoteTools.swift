@@ -15,12 +15,14 @@ public struct RemoteProcessEntry: Equatable, Sendable {
         guard data.count <= 1024 * 1024, let text = String(data: data, encoding: .utf8) else {
             throw ResourceMonitorError.invalidSample
         }
-        return text.split(separator: "\n").prefix(1000).compactMap { line in
+        let lines = text.split(separator: "\n")
+        guard !lines.isEmpty else { throw ResourceMonitorError.unavailable("进程通道未返回有效数据；不能作为空进程列表。") }
+        return try lines.prefix(1000).map { line in
             let f = line.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
             guard f.count == 6, let pid = Int(f[0]), pid > 0, pid <= Int32.max, let cpu = Double(f[3]), cpu.isFinite,
                 cpu >= 0,
                 let memory = UInt64(f[4]), memory <= UInt64.max / 1024, !f[1].isEmpty
-            else { return nil }
+            else { throw ResourceMonitorError.unavailable("进程响应格式不正确；未显示不完整的进程列表。") }
             return Self(
                 pid: pid, start: String(f[1]), user: String(f[2]), cpu: cpu, memoryKiB: memory, command: String(f[5]))
         }
@@ -55,8 +57,11 @@ public struct RemoteContainer: Equatable, Sendable {
             }
         }
         guard data.count <= 2 * 1024 * 1024 else { throw ResourceMonitorError.outputLimit }
-        return try JSONDecoder().decode([Record].self, from: data).prefix(256).compactMap { r in
-            guard validID(r.Id) else { return nil }
+        let records: [Record]
+        do { records = try JSONDecoder().decode([Record].self, from: data) }
+        catch { throw ResourceMonitorError.unavailable("容器通道返回了无效数据；这不代表目标机器没有容器。") }
+        return try records.prefix(256).map { r in
+            guard validID(r.Id) else { throw ResourceMonitorError.unavailable("容器响应包含无效标识；未显示不完整的容器列表。") }
             let ports = (r.NetworkSettings?.Ports ?? [:]).sorted { $0.key < $1.key }.flatMap { port, bindings in
                 (bindings ?? []).map { "\($0.HostIp):\($0.HostPort) → \(port)" }
             }.joined(separator: ", ")
@@ -94,7 +99,11 @@ public enum RemoteToolCommand {
     public static let containers = #"""
         PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin; export PATH
         command -v docker >/dev/null 2>&1 || exit 69
-        ids=$(docker ps -aq --no-trunc) || exit 77
+        ids=$(docker ps -aq --no-trunc 2>&1) || {
+          case "$ids" in *'permission denied'*|*'Permission denied'*) exit 77;;
+            *'Cannot connect'*|*'Is the docker daemon running'*) exit 79;;
+            *) exit 80;; esac
+        }
         [ -n "$ids" ] || { printf '[]'; exit 0; }
         selected=''; count=0
         for id in $ids; do
@@ -129,6 +138,10 @@ public enum RemoteToolExecutor {
         onOutput: ((Data) -> Void)? = nil,
         completion: @escaping (Result<Data, ResourceMonitorError>) -> Void
     ) -> () -> Void {
+        if target.interactiveAsset != nil {
+            return InteractiveAssetChannel.run(target: target, command: command, timeout: timeout,
+                                               maximumBytes: maximumBytes, onOutput: onOutput, completion: completion)
+        }
         let process = MonitorProcess(
             executable: "/usr/bin/ssh", arguments: target.arguments(command: command),
             timeout: timeout, maximumBytes: maximumBytes, onOutput: onOutput, completion: { result in

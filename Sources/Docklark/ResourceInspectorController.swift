@@ -214,7 +214,7 @@ final class ResourceInspectorController: NSViewController {
     }
     @objc func update() {
         let session = sessionProvider()
-        cpuTrend.sourceID = session.map { $0.id.uuidString + $0.inputGeneration.uuidString }; netTrend.sourceID = cpuTrend.sourceID
+        cpuTrend.sourceID = session.map { $0.id.uuidString + $0.monitoringGeneration.uuidString }; netTrend.sourceID = cpuTrend.sourceID
         cpuTrend.samplingInterval = Double(ResourceMonitorPreferences.shared.interval); netTrend.samplingInterval = cpuTrend.samplingInterval
         guard let session else {
             systemLabel.stringValue = ""; cpuValue.stringValue = "—"; memoryOverview.update(nil); networkOverview.update(nil, rate: nil)
@@ -228,7 +228,7 @@ final class ResourceInspectorController: NSViewController {
         }
         let p = monitoring.presentation(for: session)
         settings.updateConnection(endpoint: session.monitoringEndpointLabel, status: session.statusText, state: session.state, dimensions: session.statusPresentation.dimensions)
-        settings.updateSessionStatus(session.statusPresentation); settings.update(p, endpoint: session.endpointLabel)
+        settings.updateSessionStatus(session.statusPresentation); settings.update(p, endpoint: session.monitoringEndpointLabel)
         host.stringValue = session.displayName + "\n" + session.monitoringEndpointLabel + "\n" + (p.sample?.hostname ?? "")
         host.toolTip = host.stringValue
         let collection = !monitoring.isMonitoringEnabled ? toolText("监控已暂停", "Monitoring paused")
@@ -276,7 +276,7 @@ final class ResourceInspectorController: NSViewController {
                 + " · 平均延迟 " + (activity?.averageMilliseconds.map { String(format: "%.2f ms", $0) } ?? "—")
         }.joined(separator: "\n")
         if ioDetails.stringValue.isEmpty { ioDetails.stringValue = "磁盘 IO：等待采样或不支持" }
-        let chosen = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.endpointLabel) ?? sample.defaultInterface
+        let chosen = UserDefaults.standard.string(forKey: "Docklark.NetworkInterface." + session.monitoringEndpointLabel) ?? sample.defaultInterface
         let names = sample.networkInterfaces.map(\.name)
         if Array(interface.itemTitles.dropFirst()) != names || interface.numberOfItems == 0 {
             interface.removeAllItems(); interface.addItem(withTitle: toolText("选择网卡…", "Choose interface…")); interface.addItems(withTitles: names)
@@ -317,6 +317,6 @@ final class ResourceInspectorController: NSViewController {
     }
     @objc private func selectInterface() {
         guard let session = sessionProvider(), interface.indexOfSelectedItem > 0, let name = interface.titleOfSelectedItem else { return }
-        UserDefaults.standard.set(name, forKey: "Docklark.NetworkInterface." + session.endpointLabel); update()
+        UserDefaults.standard.set(name, forKey: "Docklark.NetworkInterface." + session.monitoringEndpointLabel); update()
     }
 }

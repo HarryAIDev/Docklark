@@ -19,7 +19,7 @@ final class SessionMonitoringService: NSObject {
         init(_ session: SSHSession, monitor: ResourceMonitor) {
             self.monitor = monitor
             self.session = session
-            generation = session.inputGeneration
+            generation = session.monitoringGeneration
         }
         isolated deinit {
             monitor.onChange = nil
@@ -86,7 +86,7 @@ final class SessionMonitoringService: NSObject {
         refresh()
     }
     func monitor(for session: SSHSession) -> ResourceMonitor {
-        if let entry = entries[session.id], entry.generation == session.inputGeneration || session.state != .connected {
+        if let entry = entries[session.id], entry.generation == session.monitoringGeneration || session.state != .connected {
             return entry.monitor
         }
         entries.removeValue(forKey: session.id)
@@ -130,7 +130,7 @@ final class SessionMonitoringService: NSObject {
     private func canPoll(_ entry: Entry?) -> Bool {
         guard let entry, let session = entry.session else { return false }
         return preferences.isEnabled && !sleeping && session.canOpenSFTP
-            && session.inputGeneration == entry.generation
+            && session.monitoringGeneration == entry.generation
     }
     func refresh() {
         var hasActiveSession = false
