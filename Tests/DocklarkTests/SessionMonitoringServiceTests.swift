@@ -288,4 +288,19 @@ final class SessionMonitoringServiceTests: XCTestCase {
         XCTAssertFalse(String(decoding: auxiliary.terminal.getBufferAsData(), as: UTF8.self).contains("MUST_NOT_RUN_ON_ENTRY"))
         XCTAssertEqual(f.session.state, .connected)
     }
+    func testAuxiliaryTerminalRendersOutputFromItsOwnGeneration() async throws {
+        let f = try fixture(); try await connect(f, forceCommand: false)
+        let target = try f.session.prepareConnectionChannel().target
+        let auxiliary = try f.session.makeDuplicate()
+        addTeardownBlock { @MainActor in
+            auxiliary.close()
+            for _ in 0..<150 where auxiliary.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        auxiliary.configureAuxiliary(source: f.session, target: target, command: "printf AUXILIARY_VISIBLE_RECEIPT; sleep 0.5")
+        auxiliary.start()
+        try await f.wait { String(decoding: auxiliary.terminal.getBufferAsData(), as: UTF8.self).contains("AUXILIARY_VISIBLE_RECEIPT") }
+        XCTAssertEqual(f.session.state, .connected)
+        XCTAssertFalse(f.output.contains("AUXILIARY_VISIBLE_RECEIPT"))
+        XCTAssertNotEqual(auxiliary.inputGeneration, f.session.inputGeneration)
+    }
 }

@@ -183,10 +183,15 @@ final class ToolCenterStateTests: XCTestCase {
         tools.preferredWorkspace = workspace; tools.selectSession(fixture.session); tools.show(.containers)
         defer { tools.close() }
         let id = String(repeating: "a", count: 64)
-        replies[0](.success(try containerData([(id, "Target container")])))
+        let originalWidth = try XCTUnwrap(tools.window).frame.width
+        let data = try containerData([(id, "Target container")])
+        let longImage = String(repeating: "registry.example/image-with-a-long-version-tag-", count: 20)
+        replies[0](.success(Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "test-image", with: longImage).utf8)))
         replies[1](.success(Data(#"{"ID":"aaaaaaaaaaaa","CPUPerc":"2.0%","MemUsage":"10MiB / 1GiB","PIDs":4}"#.utf8)))
         let toggle = try XCTUnwrap(controls(tools).compactMap { $0 as? NSButton }.first { $0.title == toolText("表格／卡片", "Table / cards") })
         toggle.performClick(nil)
+        tools.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(try XCTUnwrap(tools.window).frame.width, originalWidth + 1)
         XCTAssertTrue(try table(tools).enclosingScrollView?.isHidden == true)
         let card = try XCTUnwrap(controls(tools).compactMap { $0 as? OverviewCardButton }.first)
         XCTAssertTrue(card.title.contains("Target container")); XCTAssertTrue(card.title.contains("2.0%"))

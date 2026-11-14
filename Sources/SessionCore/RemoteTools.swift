@@ -115,6 +115,7 @@ public enum RemoteToolCommand {
             """#
     }
     public static let containers = #"""
+        LC_ALL=C; export LC_ALL
         PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin; export PATH
         command -v docker >/dev/null 2>&1 || exit 69
         ids=$(docker ps -aq --no-trunc 2>&1) || {
@@ -129,7 +130,7 @@ public enum RemoteToolCommand {
           count=$((count+1)); [ "$count" -le 256 ] || break
           selected="$selected $id"
         done
-        format='{"Id":{{json .Id}},"Name":{{json .Name}},"Config":{"Image":{{json .Config.Image}}},"State":{"Running":{{json .State.Running}},"Status":{{if .State.Paused}}"paused"{{else if .State.Restarting}}"restarting"{{else if .State.Running}}"running"{{else}}"exited"{{end}}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+        format='{"Id":{{json .Id}},"Name":{{json .Name}},"Config":{"Image":{{json .Config.Image}}},"State":{"Running":{{json .State.Running}},"Status":{{json .State.Status}}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
         records=$(docker inspect --format "$format" $selected) || exit 78
         printf '%s\n' "$records" | awk 'BEGIN{printf "["} {if(NR>1)printf ",";printf "%s",$0} END{printf "]"}'
         """#

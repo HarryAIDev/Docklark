@@ -483,6 +483,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
         let child = makeProcess(); remoteProcess = child
         transition(.connected, toolText("容器终端 · ", "Container terminal · ") + target.endpointLabel, newTarget: true)
+        configureTransfer(); transferState = TransferPresentation(); destination = nil
         endpointLabel = target.endpointLabel + " · " + profile.name
         var args = target.arguments(command: command, interactive: true)
         if let asset = target.interactiveAsset {

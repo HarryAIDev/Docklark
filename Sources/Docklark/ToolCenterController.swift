@@ -34,6 +34,7 @@ final class OverviewCardButton: ToolHoverButton {
         heightAnchor.constraint(equalToConstant: 112).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("Use init(values:action:)") }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 112) }
     @objc private func invoke() { handler() }
     override func draw(_ dirtyRect: NSRect) {
         (isHighlighted || state == .on ? NSColor.selectedContentBackgroundColor : NSColor.controlBackgroundColor).setFill()

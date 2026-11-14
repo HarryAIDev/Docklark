@@ -115,6 +115,11 @@ final class SSHAssetLiveTests: XCTestCase {
         XCTAssertFalse(processes.isEmpty)
         let containers = try RemoteContainer.parse(await query(RemoteToolCommand.containers))
         XCTAssertFalse(containers.isEmpty)
+        let states = try await query("docker inspect --format '{{.Id}} {{.State.Status}}' " + containers.map(\.id).joined(separator: " "))
+        let actualStates = Dictionary(uniqueKeysWithValues: String(decoding: states, as: UTF8.self).split(separator: "\n").compactMap { line -> (String, String)? in
+            let parts = line.split(separator: " "); return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+        })
+        for container in containers { XCTAssertEqual(container.state, actualStates[container.id], container.name) }
         let stats = try await query(RemoteToolCommand.containerStats)
         XCTAssertFalse(try RemoteContainerStatistic.parse(stats).isEmpty)
         let statLine = try XCTUnwrap(String(decoding: stats, as: UTF8.self).split(separator: "\n").first)
