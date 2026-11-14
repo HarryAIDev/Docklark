@@ -16,9 +16,14 @@ final class ToolTableView: NSTableView {
 @MainActor
 final class OverviewCardButton: ToolHoverButton {
     private let values: [String]
+    private let displayLines: [String]
     private var handler: () -> Void
-    init(values: [String], action: @escaping () -> Void) {
+    init(values: [String], lines: [String]? = nil, action: @escaping () -> Void) {
         self.values = values
+        displayLines = lines ?? (values.count >= 8 ? [
+            values[0], "CPU " + values[1] + "    RAM " + values[2] + "    " + toolText("磁盘 ", "Disk ") + values[3],
+            "↓ RX " + values[4] + "    ↑ TX " + values[5], values[6] + " · " + values[7],
+        ] : values)
         handler = action
         super.init(frame: .zero)
         isBordered = false
@@ -31,28 +36,24 @@ final class OverviewCardButton: ToolHoverButton {
     required init?(coder: NSCoder) { fatalError("Use init(values:action:)") }
     @objc private func invoke() { handler() }
     override func draw(_ dirtyRect: NSRect) {
-        (isHighlighted ? NSColor.selectedContentBackgroundColor : NSColor.controlBackgroundColor).setFill()
+        (isHighlighted || state == .on ? NSColor.selectedContentBackgroundColor : NSColor.controlBackgroundColor).setFill()
         let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
         card.fill()
         NSColor.separatorColor.setStroke()
         card.lineWidth = 0.5
         card.stroke()
         ToolButtonAppearance.drawHover(on: self, hovered: hoverFeedback.isHovered)
-        guard values.count >= 8 else { return }
-        let lines = [
-            values[0], "CPU " + values[1] + "    RAM " + values[2] + "    " + toolText("磁盘 ", "Disk ") + values[3],
-            "↓ RX " + values[4] + "    ↑ TX " + values[5], values[6] + " · " + values[7],
-        ]
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingMiddle
-        for (index, text) in lines.enumerated() {
+        for (index, text) in displayLines.prefix(4).enumerated() {
             (text as NSString).draw(
                 in: NSRect(x: 14, y: 10 + CGFloat(index) * 24, width: bounds.width - 28, height: 20),
                 withAttributes: [
                     .font: index == 0
                         ? NSFont.systemFont(ofSize: 13, weight: .semibold)
                         : NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-                    .foregroundColor: index == 3 ? NSColor.secondaryLabelColor : NSColor.labelColor,
+                    .foregroundColor: isHighlighted || state == .on ? NSColor.selectedControlTextColor
+                        : (index == 3 ? NSColor.secondaryLabelColor : NSColor.labelColor),
                     .paragraphStyle: paragraph,
                 ])
         }
@@ -644,7 +645,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 return (
                     s.id.uuidString,
                     [
-                        (warning ? "⚠ " : "") + s.displayName + " · " + s.monitoringEndpointLabel,
+                        (warning ? "⚠ " : "") + (sample?.hostname ?? s.displayName) + " · " + s.monitoringEndpointLabel,
                         MetricFormat.percent(p.cpuPercent), MetricFormat.percent(sample?.memoryPercent),
                         diskEntry.map { (($0.inodePercent ?? 0) >= 90 ? MetricFormat.percent($0.inodePercent) + " inode" : MetricFormat.percent($0.usedPercent)) + " · " + $0.mount } ?? "—", MetricFormat.rate(network?.received),
                         MetricFormat.rate(network?.sent),
@@ -733,7 +734,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             }
         }
         let changed = !renderedRows.elementsEqual(shownRows, by: { $0.key == $1.key && $0.values == $1.values })
-        let useCards = page == .overview && !tableMode
+        let useCards = [.overview, .processes, .containers].contains(page) && !tableMode
         let modeChanged = renderedCardMode != useCards
         renderedRows = shownRows
         renderedCardMode = useCards
@@ -749,14 +750,32 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 $0.removeFromSuperview()
             }
             for row in shownRows {
-                let button = OverviewCardButton(values: row.values) { [weak self] in
-                    self?.table.deselectAll(nil)
-                    self?.selectedSessionID = UUID(uuidString: row.key)
-                    self?.showResources()
+                let lines: [String]?
+                if page == .containers {
+                    lines = [row.values[0], row.values[1], row.values[2] + " · CPU / RAM " + row.values[4], row.values[3]]
+                } else if page == .processes {
+                    lines = ["PID " + row.values[0] + " · " + row.values[1], row.values[4], "CPU " + row.values[2] + "% · RSS " + row.values[3]]
+                } else { lines = nil }
+                let button = OverviewCardButton(values: row.values, lines: lines) { [weak self] in
+                    guard let self else { return }
+                    if self.page == .overview {
+                        self.table.deselectAll(nil); self.selectedSessionID = UUID(uuidString: row.key); self.showResources()
+                    } else if let index = self.shownRows.firstIndex(where: { $0.key == row.key }) {
+                        self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                        self.updateCardSelection(); self.updateActions()
+                    }
                 }
+                button.identifier = .init("Docklark.Tools.Card." + row.key)
+                button.state = selectedKey == row.key ? .on : .off
                 cards.addArrangedSubview(button)
                 button.widthAnchor.constraint(equalTo: cards.widthAnchor).isActive = true
             }
+        }
+    }
+    private func updateCardSelection() {
+        for case let button as OverviewCardButton in cards.arrangedSubviews {
+            button.state = button.identifier?.rawValue == selectedKey.map { "Docklark.Tools.Card." + $0 } ? .on : .off
+            button.needsDisplay = true
         }
     }
     private static func number(_ text: String) -> Double? {
@@ -789,6 +808,7 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
         return view
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
+        updateCardSelection()
         if !rebuilding { updateActions() }
     }
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
@@ -883,7 +903,6 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 source?.auxiliaryUnavailableReason ?? toolText("请选择已连接的 SSH 会话", "Select a connected SSH session")
             return
         }
-        selectedSessionID = session.id
         lastRemote = Date()
         let ticket = UUID()
         jobEpoch = ticket
@@ -899,7 +918,8 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
                 self.rowsSource = session?.id
                 self.rowsGeneration = generation
                 self.containers = try RemoteContainer.parse(data)
-                self.rows = self.containers.map { ($0.id, [$0.name, $0.image, $0.state, $0.ports, "—"]) }
+                let previous = Dictionary(uniqueKeysWithValues: self.rows.filter { $0.values.count > 4 }.map { ($0.key, $0.values[4]) })
+                self.rows = self.containers.map { ($0.id, [$0.name, $0.image, $0.state, $0.ports, $0.state == "running" ? previous[$0.id] ?? "—" : "—"]) }
                 self.status.stringValue =
                     target.endpointLabel + " · " + String(self.rows.count)
                     + toolText(" 项 · 每 5 秒刷新", " entries · 5-second refresh")
@@ -917,14 +937,16 @@ final class ToolCenterController: NSWindowController, NSWindowDelegate, NSTableV
             [weak self] result in
             guard let self, self.jobEpoch == ticket, self.source?.monitoringGeneration == generation else { return }
             self.cancelRemote = nil
-            guard case .success(let data) = result, let text = String(data: data, encoding: .utf8) else { return }
-            for line in text.split(separator: "\n") {
-                if let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String],
-                    let id = object["ID"],
-                    let index = self.rows.firstIndex(where: { $0.key.hasPrefix(id) })
-                {
-                    self.rows[index].values[4] = (object["CPUPerc"] ?? "—") + " / " + (object["MemUsage"] ?? "—")
+            do {
+                let statistics = try RemoteContainerStatistic.parse(result.get())
+                for value in statistics {
+                    if let index = self.rows.firstIndex(where: { $0.key.hasPrefix(value.id) }) {
+                        self.rows[index].values[4] = value.cpu + " / " + value.memory
+                    }
                 }
+            } catch {
+                for index in self.rows.indices { self.rows[index].values[4] = "—" }
+                self.status.stringValue += toolText(" · 容器实时指标不可用：", " · Container metrics unavailable: ") + error.localizedDescription
             }
             self.filterRows(keeping: self.selectedKey)
         }

@@ -176,4 +176,44 @@ final class ToolCenterStateTests: XCTestCase {
         tools.tick()
         XCTAssertFalse(try button("details", tools).isEnabled); XCTAssertFalse(try button("terminate", tools).isEnabled)
     }
+    func testContainerCardsSelectTheSameIdentityAndKeepActionsBoundToIt() async throws {
+        let workspace = try workspace(), fixture = try await connected(workspace)
+        var replies: [(Result<Data, ResourceMonitorError>) -> Void] = []
+        let tools = ToolCenterController(store: workspace.store, queryRunner: { _, _, _, done in replies.append(done); return {} })
+        tools.preferredWorkspace = workspace; tools.selectSession(fixture.session); tools.show(.containers)
+        defer { tools.close() }
+        let id = String(repeating: "a", count: 64)
+        replies[0](.success(try containerData([(id, "Target container")])))
+        replies[1](.success(Data(#"{"ID":"aaaaaaaaaaaa","CPUPerc":"2.0%","MemUsage":"10MiB / 1GiB","PIDs":4}"#.utf8)))
+        let toggle = try XCTUnwrap(controls(tools).compactMap { $0 as? NSButton }.first { $0.title == toolText("表格／卡片", "Table / cards") })
+        toggle.performClick(nil)
+        XCTAssertTrue(try table(tools).enclosingScrollView?.isHidden == true)
+        let card = try XCTUnwrap(controls(tools).compactMap { $0 as? OverviewCardButton }.first)
+        XCTAssertTrue(card.title.contains("Target container")); XCTAssertTrue(card.title.contains("2.0%"))
+        card.performClick(nil)
+        XCTAssertEqual(tools.selectedKey, id); XCTAssertTrue(try button("logs", tools).isEnabled)
+        toggle.performClick(nil)
+        XCTAssertFalse(try table(tools).enclosingScrollView?.isHidden ?? true)
+        XCTAssertEqual(tools.selectedKey, id)
+        fixture.session.disconnect(); try await fixture.wait { fixture.session.state == .local }
+        tools.tick(); XCTAssertFalse(try button("logs", tools).isEnabled)
+    }
+    func testCurrentSessionPickerFollowsTabChangesAndDiscardsPreviousReply() async throws {
+        let workspace = try workspace(), first = try await connected(workspace)
+        var queries: [(RemoteMonitorTarget, (Result<Data, ResourceMonitorError>) -> Void)] = []
+        let tools = ToolCenterController(store: workspace.store, queryRunner: { target, _, _, done in queries.append((target, done)); return {} })
+        tools.preferredWorkspace = workspace; tools.show(.containers)
+        defer { tools.close() }
+        XCTAssertEqual(queries.first?.0.generation, first.session.monitoringGeneration)
+        let previous = try XCTUnwrap(queries.first?.1)
+        let second = try await connected(workspace)
+        tools.tick()
+        XCTAssertEqual(queries.last?.0.generation, second.session.monitoringGeneration)
+        previous(.success(try containerData([(String(repeating: "b", count: 64), "STALE FIRST TAB")])))
+        XCTAssertEqual(try table(tools).numberOfRows, 0)
+        queries.last?.1(.success(try containerData([(String(repeating: "c", count: 64), "SECOND TAB")])))
+        XCTAssertEqual(try table(tools).numberOfRows, 1)
+        let picker = try XCTUnwrap(controls(tools).compactMap { $0 as? NSPopUpButton }.first)
+        XCTAssertEqual(picker.titleOfSelectedItem, toolText("当前会话", "Current session"))
+    }
 }

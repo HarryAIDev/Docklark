@@ -229,7 +229,7 @@ final class ResourceInspectorController: NSViewController {
         let p = monitoring.presentation(for: session)
         settings.updateConnection(endpoint: session.monitoringEndpointLabel, status: session.statusText, state: session.state, dimensions: session.statusPresentation.dimensions)
         settings.updateSessionStatus(session.statusPresentation); settings.update(p, endpoint: session.monitoringEndpointLabel)
-        host.stringValue = session.displayName + "\n" + session.monitoringEndpointLabel + "\n" + (p.sample?.hostname ?? "")
+        host.stringValue = (p.sample?.hostname ?? session.displayName) + "\n" + session.monitoringEndpointLabel + "\n" + toolText("保存入口：", "Saved entry: ") + session.displayName
         host.toolTip = host.stringValue
         let collection = !monitoring.isMonitoringEnabled ? toolText("监控已暂停", "Monitoring paused")
             : p.collectionError.map { toolText("采集失败：", "Collection failed: ") + $0 }

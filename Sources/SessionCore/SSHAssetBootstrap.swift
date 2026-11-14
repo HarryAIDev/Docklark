@@ -17,7 +17,7 @@ public struct SSHAssetBootstrap: Sendable {
             guard let result = capture?.result else { return nil }
             let fields = result.output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
             guard result.exitCode == 0, !result.truncated, fields.count == 4,
-                  fields[1] == asset.username, fields[2].split(separator: " ").contains(Substring(asset.host)),
+                  fields[1] == asset.username, (fields[2].split(separator: " ").contains(Substring(asset.host)) || fields[0] == asset.host),
                   !fields[0].isEmpty, !fields[3].isEmpty else {
                 throw ResourceMonitorError.unavailable("目标身份校验失败：独立通道的用户或内网地址与所选资产不符，未采集或执行操作。")
             }
@@ -41,6 +41,7 @@ public struct SSHAssetBootstrap: Sendable {
         return nil
     }
     public static let identityCommand = #"""
+        stty -echo 2>/dev/null
         printf '%s\n' "$(hostname)" "$(id -un)" "$(hostname -I 2>/dev/null || ifconfig 2>/dev/null | awk '/inet /{printf "%s ",$2}')" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime)"
         """#
     public static func guardCommand(_ identity: [String]) -> String {

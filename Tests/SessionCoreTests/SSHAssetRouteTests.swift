@@ -20,6 +20,18 @@ final class SSHAssetRouteTests: XCTestCase {
             XCTAssertNil(SSHAssetEndpoint(title: title))
         }
     }
+    func testSearchAndAccountMenusClearThePreviousAssetAndPasswordInputIsNotARoute() {
+        for menu in ["Opt> ", "[Host]>", "[Account]> ", "[Asset]> "] {
+            var route = TerminalTargetRoute()
+            route.consume(Data("\u{1b}]2;ssh://root@192.0.2.242\u{7}".utf8))
+            route.consume(Data(("logout\r\n" + menu).utf8))
+            XCTAssertNil(route.asset); XCTAssertTrue(route.isMenu, menu)
+        }
+        var route = TerminalTargetRoute()
+        route.consume(Data("\r\n[sudo] password for root: ".utf8))
+        route.submitted("ssh root@192.0.2.1") // sensitive input must never become SSH arguments
+        XCTAssertTrue(route.nestedHops.isEmpty); XCTAssertFalse(route.blocked)
+    }
     func testNestedSSHStopsParentCollectionUntilNewAssetAnnouncement() {
         var route = TerminalTargetRoute()
         route.consume(Data("\u{1b}]2;ssh://root@192.0.2.242\u{7}".utf8))
@@ -58,6 +70,9 @@ final class SSHAssetRouteTests: XCTestCase {
             XCTAssertThrowsError(try RemoteContainer.parse(Data(value.utf8)))
         }
         XCTAssertEqual(try RemoteContainer.parse(Data("[]".utf8)), [])
+        XCTAssertThrowsError(try RemoteContainerStatistic.parse(Data("invalid".utf8)))
+        let statistics = try RemoteContainerStatistic.parse(Data(#"{"ID":"aaaaaaaaaaaa","CPUPerc":"1.0%","MemUsage":"10MiB / 1GiB","PIDs":3}"#.utf8))
+        XCTAssertEqual(statistics.first?.cpu, "1.0%", "Unrelated numeric fields must not discard valid metrics")
     }
     func testNestedRouteAndExitAreBoundToExplicitSSHAndTransportClose() throws {
         var route = TerminalTargetRoute()
@@ -100,9 +115,17 @@ final class SSHAssetLiveTests: XCTestCase {
         XCTAssertFalse(processes.isEmpty)
         let containers = try RemoteContainer.parse(await query(RemoteToolCommand.containers))
         XCTAssertFalse(containers.isEmpty)
+        let stats = try await query(RemoteToolCommand.containerStats)
+        XCTAssertFalse(try RemoteContainerStatistic.parse(stats).isEmpty)
+        let statLine = try XCTUnwrap(String(decoding: stats, as: UTF8.self).split(separator: "\n").first)
+        let statRecord = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statLine.utf8)) as? [String: Any])
+        print("BASTION_STATS_FIELDS=" + statRecord.keys.sorted().joined(separator: ","))
+        print("BASTION_STATS_TYPES=" + statRecord.keys.sorted().map { $0 + ":" + String(describing: type(of: statRecord[$0]!)) }.joined(separator: ","))
+        let statID = statRecord["ID"] as? String ?? ""
+        XCTAssertTrue(!statID.isEmpty && containers.contains(where: { $0.id.hasPrefix(statID) }))
         let logs = try await query(RemoteToolCommand.container(try XCTUnwrap(containers.first).id, action: "logs"))
         XCTAssertFalse(logs.isEmpty)
-        print("BASTION_ASSET_OK host=\(metrics.hostname) processes=\(processes.count) containers=\(containers.count) logBytes=\(logs.count)")
+        print("BASTION_ASSET_OK host=\(metrics.hostname) processes=\(processes.count) containers=\(containers.count) statBytes=\(stats.count) logBytes=\(logs.count)")
         if let command = environment["DOCKLARK_ASSET_LIVE_NESTED"] {
             InteractiveAssetChannel.invalidate(target.generation)
             let asset = target.interactiveAsset

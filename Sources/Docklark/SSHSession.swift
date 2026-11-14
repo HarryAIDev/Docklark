@@ -23,6 +23,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private var auxiliaryTarget: RemoteMonitorTarget?
     private var auxiliaryCommand: String?
     private var auxiliaryBootstrap: SSHAssetBootstrap?
+    private var auxiliaryOutputRoute = TerminalTargetRoute()
     private var auxiliaryBootstrapStarted = Date()
     func configureAuxiliary(source: SSHSession, target: RemoteMonitorTarget, command: String) {
         isAuxiliaryTool = true; auxiliarySource = source; auxiliaryTarget = target; auxiliaryCommand = command
@@ -41,9 +42,11 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if let nested = terminalTarget.nestedHops.last { return nested.label + toolText(" · 经 ", " · via ") + entryEndpointLabel }
         return terminalTarget.asset.map { $0.label + toolText(" · 经 ", " · via ") + entryEndpointLabel } ?? entryEndpointLabel
     }
-    private var entryEndpointLabel: String { lastManualInvocation?.endpoint ?? configuration.endpointLabel }
+    var entryEndpointLabel: String { lastManualInvocation?.endpoint ?? configuration.endpointLabel }
     private var terminalTarget = TerminalTargetRoute()
     private var targetEpoch: UUID?
+    private var terminalInputLine = Data()
+    private var terminalInputEdited = false
     var monitoringGeneration: UUID { targetEpoch ?? inputGeneration }
     var reconnectTargetLabel: String { lastManualInvocation?.endpoint ?? "\(profile.name) · \(configuration.endpointLabel)" }
     func makeDuplicate() throws -> SSHSession {
@@ -323,6 +326,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
             inputGeneration = UUID(); targetEpoch = nil; clearWriter()
             hasPendingTerminalInput = false
+            terminalInputLine = Data(); terminalInputEdited = false
             activity.resetTransport(generation: inputGeneration)
             oscObservation?.cancel(); shellIntegration = ShellIntegrationState()
             terminal.resetConnectionState()
@@ -608,6 +612,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         if stopLocal { localProcess?.stop() }
     }
     private func cleanRemote() {
+        auxiliaryBootstrap = nil; auxiliaryOutputRoute = TerminalTargetRoute()
         jumpRoute?.close(); jumpRoute = nil
         connectionChannel = nil; multiplexingSocketPath = nil; channelPreparationError = nil
         // beginStop invalidates consumers immediately; remove the address only after
@@ -642,13 +647,21 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     }
     private func receive(_ bytes: ArraySlice<UInt8>, from id: UUID) {
         guard !bytes.isEmpty else { return }
+        if remoteProcess?.id == id, isAuxiliaryTool {
+            guard state == .connected, auxiliarySource?.monitoringGeneration == auxiliaryTarget?.generation,
+                  auxiliarySource?.state == .connected else { remoteProcess?.stop(); return }
+            if auxiliaryBootstrap == nil, auxiliaryTarget?.interactiveAsset != nil {
+                auxiliaryOutputRoute.consume(Data(bytes))
+                if auxiliaryOutputRoute.isMenu { remoteProcess?.stop(); return }
+            }
+        }
         if remoteProcess?.id == id, auxiliaryBootstrap != nil {
             do {
                 if let input = try auxiliaryBootstrap?.consume(Data(bytes)) { _ = enqueue(Array(input.utf8)) }
                 if let identity = auxiliaryBootstrap?.identity, let command = auxiliaryCommand {
                     auxiliaryBootstrap = nil
                     let routed = auxiliaryTarget?.routedCommand(command, interactive: true) ?? "false"
-                    _ = enqueue(Array(("sh -c " + ShellArgument.quote(SSHAssetBootstrap.guardCommand(identity) + routed) + "\r").utf8))
+                    _ = enqueue(Array(("exec sh -c " + ShellArgument.quote(SSHAssetBootstrap.guardCommand(identity) + routed) + "\r").utf8))
                 }
             } catch {
                 auxiliaryBootstrap = nil
@@ -719,13 +732,44 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func enqueueCommandText(_ text: String, execute: Bool) throws -> Bool {
         try QuickCommand(name: L10n.text("common.send"), text: text, mode: execute ? .execute : .send).validate()
         hasPendingTerminalInput = !execute && !text.isEmpty
-        if execute, state == .connected, !isAIExecuting { observeTargetCommand(text) }
+        if state == .connected, !isAIExecuting {
+            if execute {
+                observeTargetCommand(text); terminalInputLine = Data(); terminalInputEdited = false
+            } else { observeTypedTargetInput(Array(text.utf8)) }
+        }
         return enqueue(Array(text.utf8) + (execute ? [13] : []))
     }
     private func observeTargetCommand(_ text: String) {
         let revision = terminalTarget.revision
         terminalTarget.submitted(text)
         if revision != terminalTarget.revision { targetContextChanged() }
+    }
+    private func observeTypedTargetInput(_ bytes: [UInt8]) {
+        for byte in bytes {
+            switch byte {
+            case 13, 10:
+                let submitted: String
+                if !terminalInputEdited { submitted = String(decoding: terminalInputLine, as: UTF8.self) }
+                else {
+                    let snapshot = terminal.terminalStateSnapshot()
+                    let rows = snapshot.visibleRows.filter { $0.row <= snapshot.cursor.row }
+                    var line = rows.last?.text ?? "", index = rows.count - 1
+                    while index > 0, rows[index].isWrapped, line.utf8.count < 4096 {
+                        index -= 1; line = rows[index].text + line
+                    }
+                    submitted = line.range(of: "[#$%>] ", options: [.regularExpression, .backwards]).map { String(line[$0.upperBound...]) } ?? ""
+                }
+                terminalInputLine = Data(); terminalInputEdited = false
+                observeTargetCommand(submitted)
+            case 3, 21: terminalInputLine = Data(); terminalInputEdited = false
+            case 8, 127: if !terminalInputLine.isEmpty { terminalInputLine.removeLast() }
+            case 9, 27: terminalInputEdited = true
+            case 0...31: if !terminalInputLine.isEmpty { terminalInputEdited = true }
+            default:
+                if terminalInputLine.count < 4096 { terminalInputLine.append(byte) }
+                else { terminalInputEdited = true }
+            }
+        }
     }
     private func targetContextChanged() {
         let previousTarget = monitoringGeneration
@@ -917,21 +961,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
         // Including terminal paste/control sequences: no ordinary input enters a transfer.
         guard canAcceptInput else { return }
-        if data.last == 13 || data.last == 10, state == .connected {
-            // Only inspect the submitted visible line for a transition intent;
-            // it never supplies a host identity and is never retained or logged.
-            let snapshot = terminal.terminalStateSnapshot()
-            let rows = snapshot.visibleRows.filter { $0.row <= snapshot.cursor.row }
-            var line = rows.last?.text ?? ""
-            var index = rows.count - 1
-            while index > 0, rows[index].isWrapped, line.utf8.count < 4096 {
-                index -= 1; line = rows[index].text + line
-            }
-            if !line.isEmpty,
-               let range = line.range(of: "[#$%>] ", options: [.regularExpression, .backwards]) {
-                observeTargetCommand(String(line[range.upperBound...]))
-            }
-        }
+        // Transient input observation prevents fast typing or wrapped lines from
+        // outrunning remote echo. Nothing here supplies identity or is logged.
+        if state == .connected { observeTypedTargetInput(Array(data)) }
         if data.last == 13 || data.last == 10 || Array(data) == [3] || Array(data) == [21] { hasPendingTerminalInput = false }
         else if !data.isEmpty { hasPendingTerminalInput = true }
         enqueue(Array(data))

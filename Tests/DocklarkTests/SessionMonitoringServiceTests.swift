@@ -236,10 +236,56 @@ final class SessionMonitoringServiceTests: XCTestCase {
         XCTAssertNil(service.presentation(for: f.session).sample)
         XCTAssertNil(service.presentation(for: f.session).filesystemUpdatedAt)
         let firstAsset = f.session.monitoringGeneration
-        f.type("printf '\\nOpt> '\r")
+        f.type("printf '\\n[Host]>'; read -r ignored\r")
         try await f.wait { f.session.resourceMonitorTarget == nil }
         XCTAssertNotEqual(f.session.monitoringGeneration, firstAsset)
         XCTAssertNil(service.presentation(for: f.session).sample)
         XCTAssertTrue(f.session.canSendCommands)
+    }
+    func testDirectNestedChannelPinsIdentityAndCancellationNeverStopsSourceTerminal() async throws {
+        let f = try fixture(); try await connect(f, forceCommand: false)
+        var target = try f.session.prepareConnectionChannel().target
+        let known = f.directory.appendingPathComponent("nested_known_hosts")
+        let key = try String(contentsOf: f.directory.appendingPathComponent("host.pub"), encoding: .utf8).split(separator: " ").prefix(2).joined(separator: " ")
+        try "[127.0.0.1]:\(target.port) \(key)\n".write(to: known, atomically: true, encoding: .utf8)
+        let command = "ssh -F /dev/null -i " + ShellArgument.quote(f.directory.appendingPathComponent("identity").path)
+            + " -o " + ShellArgument.quote("UserKnownHostsFile=" + known.path) + " -p " + String(target.port) + " " + NSUserName() + "@127.0.0.1"
+        target.nestedHops = [try XCTUnwrap(NestedSSHHop(command: command))]
+        defer { InteractiveAssetChannel.invalidate(target.generation) }
+        let bytes: Data = try await withCheckedThrowingContinuation { continuation in
+            _ = RemoteToolExecutor.run(target: target, command: "printf NESTED_ACTUAL_CHANNEL; uname -s", timeout: 12) { continuation.resume(with: $0) }
+        }
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "NESTED_ACTUAL_CHANNELDarwin\n")
+        var cancel: (() -> Void)?
+        let error: ResourceMonitorError? = await withCheckedContinuation { continuation in
+            cancel = RemoteToolExecutor.run(target: target, command: "sleep 4; printf MUST_NOT_RETURN", timeout: 8) { result in
+                if case .failure(let error) = result { continuation.resume(returning: error) }
+                else { continuation.resume(returning: nil) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { cancel?() }
+        }
+        XCTAssertEqual(error, .cancelled)
+        XCTAssertEqual(f.session.state, .connected); XCTAssertTrue(f.session.canSendCommands)
+        XCTAssertFalse(f.output.contains("tcgetattr"))
+        XCTAssertFalse(f.output.contains("NESTED_ACTUAL_CHANNEL"))
+        XCTAssertFalse(f.output.contains("DocklarkAI="))
+        let operation = try RemoteToolCommand.container(String(repeating: "a", count: 64), action: "stop")
+        let routed = target.routedCommand(operation)
+        XCTAssertTrue(routed.contains("StrictHostKeyChecking=yes")); XCTAssertTrue(routed.contains("UserKnownHostsFile="))
+        XCTAssertTrue(routed.contains("docker stop")); XCTAssertTrue(routed.contains(String(target.port)))
+    }
+    func testCancellingAuxiliaryBootstrapRestoresUsableLocalInput() async throws {
+        let f = try fixture(); try await connect(f, forceCommand: false)
+        var target = try f.session.prepareConnectionChannel().target
+        target.interactiveAsset = try XCTUnwrap(SSHAssetEndpoint(title: "ssh://root@192.0.2.10"))
+        let auxiliary = try f.session.makeDuplicate()
+        defer { auxiliary.close() }
+        auxiliary.configureAuxiliary(source: f.session, target: target, command: "printf MUST_NOT_RUN_ON_ENTRY")
+        auxiliary.start(); try await f.wait { auxiliary.state == .connected }
+        XCTAssertFalse(auxiliary.canAcceptInput)
+        auxiliary.disconnect(); try await f.wait { auxiliary.state == .local }
+        XCTAssertTrue(auxiliary.canAcceptInput); XCTAssertTrue(auxiliary.canSendCommands)
+        XCTAssertFalse(String(decoding: auxiliary.terminal.getBufferAsData(), as: UTF8.self).contains("MUST_NOT_RUN_ON_ENTRY"))
+        XCTAssertEqual(f.session.state, .connected)
     }
 }

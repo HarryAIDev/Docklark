@@ -72,6 +72,24 @@ public struct RemoteContainer: Equatable, Sendable {
     }
 }
 
+public struct RemoteContainerStatistic: Decodable, Equatable, Sendable {
+    public let id: String
+    public let cpu: String
+    public let memory: String
+    private enum CodingKeys: String, CodingKey { case id = "ID", cpu = "CPUPerc", memory = "MemUsage" }
+    public static func parse(_ data: Data) throws -> [Self] {
+        guard data.count <= 1024 * 1024, let text = String(data: data, encoding: .utf8) else { throw ResourceMonitorError.outputLimit }
+        do {
+            return try text.split(separator: "\n").prefix(256).map { line in
+                let value = try JSONDecoder().decode(Self.self, from: Data(line.utf8))
+                guard (12...64).contains(value.id.count), value.id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                      !value.cpu.isEmpty, !value.memory.isEmpty else { throw ResourceMonitorError.invalidSample }
+                return value
+            }
+        } catch { throw ResourceMonitorError.unavailable("容器实时指标响应格式无效；容器列表仍可查看。") }
+    }
+}
+
 public enum RemoteToolCommand {
     public static let processes = #"""
         LC_ALL=C; export LC_ALL; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
@@ -138,7 +156,7 @@ public enum RemoteToolExecutor {
         onOutput: ((Data) -> Void)? = nil,
         completion: @escaping (Result<Data, ResourceMonitorError>) -> Void
     ) -> () -> Void {
-        if target.interactiveAsset != nil {
+        if target.interactiveAsset != nil || !target.nestedHops.isEmpty {
             return InteractiveAssetChannel.run(target: target, command: command, timeout: timeout,
                                                maximumBytes: maximumBytes, onOutput: onOutput, completion: completion)
         }

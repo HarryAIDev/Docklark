@@ -11,7 +11,7 @@ public struct SSHAssetEndpoint: Equatable, Sendable {
         guard title.hasPrefix("ssh://"), title.utf8.count <= 512,
               let url = URLComponents(string: title), url.scheme == "ssh",
               let host = url.host, let username = url.user, url.password == nil,
-              url.query == nil, url.fragment == nil, url.path.isEmpty,
+              url.query == nil, url.fragment == nil, url.path.isEmpty, url.port == nil,
               !host.isEmpty, !username.isEmpty,
               host.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,58].contains($0) }),
               username.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,95].contains($0) })
@@ -30,6 +30,7 @@ public struct TerminalTargetRoute: Sendable {
     public private(set) var nestedHops: [NestedSSHHop] = []
     private var waitingForShell = false
     private var returning = false
+    private var sensitiveInput = false
     private var pending = Data()
     private var tail = ""
     public init() {}
@@ -49,6 +50,9 @@ public struct TerminalTargetRoute: Sendable {
         if pending.count > 1024 { pending = Data(pending.suffix(1024)) }
         tail = String((tail + String(decoding: bytes, as: UTF8.self)).suffix(1024))
         let plain = tail.replacingOccurrences(of: "\u{1b}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+        let lastLine = plain.components(separatedBy: .newlines).last?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        sensitiveInput = (lastLine.hasSuffix(":") || lastLine.hasSuffix("："))
+            && ["password", "passphrase", "verification", "验证码", "密码", "口令"].contains(where: { lastLine.contains($0) })
         if waitingForShell, plain.contains("Permission denied") || plain.contains("Connection refused") || plain.contains("Host key verification failed") || plain.contains("Could not resolve hostname") {
             if !nestedHops.isEmpty { nestedHops.removeLast() }
             waitingForShell = false; blocked = false; revision += 1; tail = ""
@@ -60,8 +64,9 @@ public struct TerminalTargetRoute: Sendable {
             // route and data are still verified through a separate SSH exchange.
             waitingForShell = false; blocked = false; revision += 1; tail = ""
         }
-        // KoKo emits Opt> only after returning control to its asset menu.
-        if plain.hasSuffix("Opt> ") || plain.hasSuffix("Opt> \r\n") {
+        // KoKo may return to the search/account view rather than the top-level
+        // menu. Both mean that there is no currently selected terminal asset.
+        if plain.range(of: "(^|[\\r\\n])(?:Opt|\\[(?:Host|Account|Asset|主机|账号|资产)\\])>[ \\r\\n]*$", options: .regularExpression) != nil {
             if !isMenu || asset != nil || blocked {
                 asset = nil; isMenu = true; blocked = false; nestedHops = []; waitingForShell = false; returning = false; revision += 1
             }
@@ -71,7 +76,7 @@ public struct TerminalTargetRoute: Sendable {
     /// A nested interactive environment cannot safely keep using its parent
     /// channel. Until a new authenticated asset announcement arrives, fail closed.
     public mutating func submitted(_ text: String) {
-        guard !isMenu else { return }
+        guard !isMenu, !blocked, !sensitiveInput, !waitingForShell, !returning else { return }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0 == " " || $0 == "\t" })
         guard let first = words.first else { return }
         let executable = first.split(separator: "/").last.map(String.init) ?? ""
@@ -97,6 +102,7 @@ public struct NestedSSHHop: Equatable, Sendable {
     public let port: Int
     public let username: String?
     public let identityFile: String?
+    public let knownHostsFile: String?
     public var label: String { (username.map { $0 + "@" } ?? "") + host + ":" + String(port) }
     public init?(command: String) {
         guard command.utf8.count < 4096 else { return nil }
@@ -115,18 +121,29 @@ public struct NestedSSHHop: Equatable, Sendable {
         guard quote == nil, !escaping else { return nil }
         if !word.isEmpty { words.append(word) }
         guard words.first?.split(separator: "/").last == "ssh" else { return nil }
-        var port = 22, username: String?, identity: String?, destination: String?, i = 1
+        var port = 22, username: String?, identity: String?, knownHosts: String?, destination: String?, i = 1
         while i < words.count {
             let value = words[i]
             if ["-t", "-tt", "-T", "-q", "-v", "-vv", "-vvv", "-4", "-6"].contains(value) { i += 1; continue }
-            if ["-p", "-l", "-i", "-o"].contains(value) {
+            if value == "--" {
+                guard destination == nil, i + 2 == words.count else { return nil }; destination = words[i + 1]; break
+            }
+            if value.hasPrefix("-p"), value.count > 2 {
+                guard let p = Int(value.dropFirst(2)), (1...65535).contains(p) else { return nil }; port = p; i += 1; continue
+            }
+            if ["-p", "-l", "-i", "-o", "-F"].contains(value) {
                 i += 1; guard i < words.count else { return nil }; let option = words[i]
                 if value == "-p" { guard let p = Int(option), (1...65535).contains(p) else { return nil }; port = p }
                 if value == "-l" { username = option }
                 if value == "-i" { guard option.hasPrefix("/") || option.hasPrefix("~/") else { return nil }; identity = option }
+                if value == "-F", option != "/dev/null" { return nil }
                 if value == "-o" {
-                    let name = option.lowercased().split(whereSeparator: { $0 == "=" || $0 == " " }).first
-                    guard name == "stricthostkeychecking" else { return nil } // helper always enforces yes
+                    let parts = option.split(maxSplits: 1, whereSeparator: { $0 == "=" || $0 == " " })
+                    guard parts.count == 2 else { return nil }
+                    let name = parts[0].lowercased(), setting = String(parts[1])
+                    if name == "userknownhostsfile" {
+                        guard setting.hasPrefix("/") || setting.hasPrefix("~/") else { return nil }; knownHosts = setting
+                    } else { guard ["stricthostkeychecking", "batchmode", "identitiesonly"].contains(name) else { return nil } }
                 }
             } else {
                 guard !value.hasPrefix("-"), destination == nil else { return nil }; destination = value
@@ -139,7 +156,7 @@ public struct NestedSSHHop: Equatable, Sendable {
         if endpoint.count == 2 { username = String(endpoint[0]) }
         let host = String(endpoint.last!)
         guard let valid = SSHAssetEndpoint(title: "ssh://" + (username ?? "probe") + "@" + host) else { return nil }
-        self.host = valid.host; self.port = port; self.username = username; identityFile = identity
+        self.host = valid.host; self.port = port; self.username = username; identityFile = identity; knownHostsFile = knownHosts
     }
     public func wrap(_ command: String, interactive: Bool = false) -> String {
         var args = ["ssh", "-F", "/dev/null", interactive ? "-tt" : "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -147,6 +164,7 @@ public struct NestedSSHHop: Equatable, Sendable {
                     "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=5", "-p", String(port)]
         if let username { args += ["-l", username] }
         if let identityFile { args += ["-i", identityFile] }
+        if let knownHostsFile { args += ["-o", "UserKnownHostsFile=" + knownHostsFile] }
         args += ["--", host, command]
         return args.map(ShellArgument.quote).joined(separator: " ")
     }

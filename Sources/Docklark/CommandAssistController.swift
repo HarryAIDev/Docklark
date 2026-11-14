@@ -213,7 +213,7 @@ final class CommandAssistController: NSViewController, NSTableViewDataSource, NS
         if base == nil && !confirmedTargets.contains(identity) {
             guard approvePathTarget?(session) == true else {
                 pendingPathSession = session; readButton?.isHidden = false
-                status.stringValue = session.monitoringEndpointLabel + "\n" + toolText("请确认 SSH 入口。将从主目录读取路径，不跟随终端内嵌套 SSH。", "Confirm the SSH entry host. Reads paths from home, without following nested SSH.")
+                status.stringValue = session.entryEndpointLabel + "\n" + toolText("请确认 SSH 入口。将从主目录读取路径，不跟随终端内嵌套 SSH。", "Confirm the SSH entry host. Reads paths from home, without following nested SSH.")
                 reloadTable(); return
             }
             confirmedTargets.insert(identity)
@@ -221,7 +221,7 @@ final class CommandAssistController: NSViewController, NSTableViewDataSource, NS
         do {
             let (directory, prefix) = try ShellPathCompletionContext.directoryAndPrefix(search.stringValue, base: base ?? ".")
             let cancellation = SFTPCancellation(), ticket = UUID(); token = cancellation; epoch = ticket
-            status.stringValue = session.monitoringEndpointLabel + " · " + toolText("读取目录…", "Reading directory…"); reloadTable()
+            status.stringValue = session.entryEndpointLabel + " · " + toolText("读取目录…", "Reading directory…"); reloadTable()
             task = Task { [weak self, weak session] in
                 try? await Task.sleep(for: .milliseconds(180))
                 guard !Task.isCancelled, !cancellation.isCancelled else { return }
@@ -238,7 +238,7 @@ final class CommandAssistController: NSViewController, NSTableViewDataSource, NS
                             guard let replacement = ShellPathCompletionContext.replacement(directory: listing.path, entry: $0) else { return nil }
                             return .path($0.name + ($0.attributes.kind == .directory ? "/" : ""), replacement)
                         }
-                    self.status.stringValue = (session?.monitoringEndpointLabel ?? "") + " · " + listing.path.display + "\n" + toolText("只插入路径，不执行；不可安全插入的名称请在文件面板操作。", "Inserts paths without executing. Use the file panel for names that cannot be safely inserted.")
+                    self.status.stringValue = (session?.entryEndpointLabel ?? "") + " · " + listing.path.display + "\n" + toolText("只插入路径，不执行；不可安全插入的名称请在文件面板操作。", "Inserts paths without executing. Use the file panel for names that cannot be safely inserted.")
                 case .failure(let error): self.status.stringValue = error.localizedDescription
                 }
                 self.reloadTable()
