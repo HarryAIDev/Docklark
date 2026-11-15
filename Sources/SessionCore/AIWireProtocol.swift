@@ -46,7 +46,7 @@ public enum AIWireProtocol {
     }
 
     public static func request(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String,
-                               models: Bool = false, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = []) throws -> URLRequest {
+                               models: Bool = false, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = [], timeline: [AIRequestEntry]? = nil) throws -> URLRequest {
         try provider.validate(requireModel: !models); try credentials.validate()
         var request = URLRequest(url: try endpoint(provider, models: models), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: provider.timeout)
         request.httpMethod = models ? "GET" : "POST"
@@ -74,6 +74,36 @@ public enum AIWireProtocol {
         if models { return request }
         try messages.forEach { try AIAttachment.validate($0.attachments ?? []) }
         if messages.contains(where: { ($0.attachments ?? []).contains { $0.kind == .image } }), AIModelDescriptor(id: provider.model).imageSupport == false { throw AIError.imageNotSupported }
+        var body = messageBody(provider: provider, messages: messages, system: system, host: request.url?.host?.lowercased())
+        if let timeline {
+            let key = provider.kind == .gemini ? "contents" : provider.kind == .openAIResponses ? "input" : "messages"
+            body[key] = provider.kind == .openAIChat || provider.kind == .ollama ? [["role": "system", "content": system]] : []
+            for entry in timeline {
+                switch entry {
+                case .message(let message):
+                    try AIAttachment.validate(message.attachments ?? [])
+                    if (message.attachments ?? []).contains(where: { $0.kind == .image }), AIModelDescriptor(id: provider.model).imageSupport == false { throw AIError.imageNotSupported }
+                    var items = messageBody(provider: provider, messages: [message], system: system, host: request.url?.host?.lowercased())[key] as? [[String: Any]] ?? []
+                    if provider.kind == .openAIChat || provider.kind == .ollama { items.removeFirst() }
+                    body[key] = (body[key] as? [[String: Any]] ?? []) + items
+                case .exchange(let exchange):
+                    try AIToolWire.apply(to: &body, kind: provider.kind, tools: tools, exchanges: [exchange])
+                }
+            }
+        }
+        if let temperature = provider.temperature {
+            if provider.kind == .gemini {
+                var config = body["generationConfig"] as! [String: Any]; config["temperature"] = temperature; body["generationConfig"] = config
+            } else if provider.kind == .ollama {
+                var options = body["options"] as! [String: Any]; options["temperature"] = temperature; body["options"] = options
+            } else { body["temperature"] = temperature }
+        }
+        try AIToolWire.apply(to: &body, kind: provider.kind, tools: tools, exchanges: exchanges)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    private static func messageBody(provider: AIProviderConfiguration, messages: [AIMessage], system: String, host: String?) -> [String: Any] {
         let turns: [[String: Any]] = messages.map { message in
             let images = (message.attachments ?? []).filter { $0.kind == .image }
             if images.isEmpty { return ["role": message.role.rawValue, "content": message.requestText] }
@@ -88,7 +118,6 @@ public enum AIWireProtocol {
             body["messages"] = [["role": "system", "content": system]] + turns
             // Official OpenAI accepts max_completion_tokens, including modern reasoning models
             // which reject the legacy max_tokens default. Keep explicit gateway compatibility.
-            let host = request.url?.host?.lowercased()
             let kimiK3 = ["api.moonshot.cn", "api.moonshot.ai"].contains(host ?? "") && provider.model.hasPrefix("kimi-k3")
             let tokenField: AIChatTokenField = host == "api.openai.com" || kimiK3 ? .maxCompletionTokens : provider.chatTokenField
             body[tokenField.rawValue] = provider.maxOutputTokens
@@ -122,16 +151,7 @@ public enum AIWireProtocol {
             }
             body["options"] = ["num_predict": provider.maxOutputTokens]
         }
-        if let temperature = provider.temperature {
-            if provider.kind == .gemini {
-                var config = body["generationConfig"] as! [String: Any]; config["temperature"] = temperature; body["generationConfig"] = config
-            } else if provider.kind == .ollama {
-                var options = body["options"] as! [String: Any]; options["temperature"] = temperature; body["options"] = options
-            } else { body["temperature"] = temperature }
-        }
-        try AIToolWire.apply(to: &body, kind: provider.kind, tools: tools, exchanges: exchanges)
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        return request
+        return body
     }
 
     public static func models(from data: Data, kind: AIProtocolKind) throws -> [String] {

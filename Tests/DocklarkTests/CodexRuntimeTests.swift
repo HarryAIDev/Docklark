@@ -35,7 +35,12 @@ for line in sys.stdin:
    emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'failed','error':{'message':'actual turn failure'}}}})
    emit({'id':rid,'result':{'turn':{'id':'turn-fixture'}}});continue
   emit({'id':rid,'result':{'turn':{'id':'turn-fixture'}}})
-  if scenario=='stall': continue
+  if scenario in ['modelsteer','modelold']:
+   fallback=scenario=='modelold' and 'UPDATED' in q['params']['input'][0]['text']
+   emit({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','itemId':'answer','delta':'FALLBACK' if fallback else 'INITIAL'}})
+   if fallback: emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'completed'}}})
+   continue
+  if scenario in ['stall','steer','old']: continue
   for n in range(2):
    emit({'id':'tool'+str(n),'method':'item/tool/call','params':{'threadId':'thread-fixture','turnId':'turn-fixture','callId':'call'+str(n),'tool':'docklark_get_environment','arguments':{}}})
  elif rid in ['tool0','tool1']:
@@ -44,6 +49,14 @@ for line in sys.stdin:
    emit({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','itemId':'answer','delta':'实际结果'}})
    emit({'method':'item/completed','params':{'threadId':'thread-fixture','item':{'id':'answer','type':'agentMessage','text':'实际结果已确认'}}})
    emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'completed'}}})
+ elif method=='turn/steer':
+  if scenario in ['old','modelold']: emit({'id':rid,'error':{'code':-32601,'message':'Method not found'}});continue
+  if q['params'].get('expectedTurnId')!='turn-fixture' or q['params'].get('threadId')!='thread-fixture':
+   emit({'id':rid,'error':{'code':-32602,'message':'wrong target'}});continue
+  emit({'id':rid,'result':{'turnId':'turn-fixture'}})
+  text=q['params']['input'][0]['text']
+  emit({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','itemId':'answer','delta':text}})
+  emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'completed'}}})
  elif method=='turn/interrupt': emit({'id':rid,'result':{}})
 """#
         try Data(script.utf8).write(to: path); try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
@@ -129,6 +142,59 @@ for line in sys.stdin:
         XCTAssertTrue(next.client === login.client)
         let account = try await next.client.request("account/read", [:])
         XCTAssertNotNil(account["account"] as? [String: Any])
+    }
+
+    func testOfficialSteerAddsInputToTheExpectedActiveTurn() async throws {
+        let (_, settings) = try fixture("steer")
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        let runner = CodexAgentRun(); var answer = "", submission: Task<Void, Error>?
+        runner.onReady = {
+            guard runner.canSteer, submission == nil else { return }
+            runner.prepareSteering()
+            submission = Task { try await runner.steer("后续只检查数据盘") }
+        }
+        defer { runner.onReady = nil }
+        try await runner.run(settings: settings, provider: provider, credentials: .init(apiKey: "fixture-secret"), instructions: "fixture", input: "查询磁盘",
+                             tools: [], onMessage: { _, text, _, _ in answer += text }, execute: { _ in throw AIError.invalidCommand })
+        try await submission?.value
+        XCTAssertEqual(answer, "后续只检查数据盘")
+    }
+    func testOldRuntimeReportsUnsupportedWithoutPretendingInputWasAccepted() async throws {
+        let (_, settings) = try fixture("old")
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        let runner = CodexAgentRun(); var submission: Task<Void, Error>?
+        runner.onReady = {
+            guard runner.canSteer, submission == nil else { return }
+            submission = Task { try await runner.steer("补充") }
+        }
+        let task = Task { try await runner.run(settings: settings, provider: provider, credentials: .init(apiKey: "fixture-secret"), instructions: "fixture", input: "查询", tools: [], onMessage: { _, _, _, _ in }, execute: { _ in throw AIError.invalidCommand }) }
+        defer { task.cancel(); runner.onReady = nil }
+        let end = Date().addingTimeInterval(3)
+        while submission == nil, Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+        let sending = try XCTUnwrap(submission)
+        do { try await sending.value; XCTFail("Old runtimes must use the explicit fallback") }
+        catch { XCTAssertEqual(error as? AISteeringError, .unsupported) }
+        task.cancel(); _ = try? await task.value
+    }
+
+    func testModelDeliversNativeCodexInputAndFallsBackForOldRuntime() async throws {
+        for old in [false, true] {
+            let (root, settings) = try fixture(old ? "modelold" : "modelsteer")
+            let store = AIStore(directory: root.appendingPathComponent("AI"), vault: TestAIVault())
+            var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+            try await store.save(provider, credentials: .init(apiKey: "fixture-key"), makeDefault: true)
+            let model = AIAssistantModel(store: store, codexPreferences: { settings })
+            model.follow(.init(target: nil, profileID: nil, endpoint: "", title: "fixture", context: "")); model.selectRuntime(true)
+            XCTAssertTrue(model.send("ORIGINAL"))
+            let end = Date().addingTimeInterval(5)
+            while model.active?.messages.last?.text != "INITIAL", Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(model.active?.messages.last?.text, "INITIAL")
+            XCTAssertTrue(model.send("UPDATED"))
+            while model.isGenerating, Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(model.isGenerating); XCTAssertEqual(model.active?.messages.compactMap(\.delivery), [.sent])
+            XCTAssertEqual(model.active?.messages.last?.text, old ? "FALLBACK" : "UPDATED")
+            model.stopAll(); await model.flush()
+        }
     }
 
     func testRealInstalledCodexWithSavedKeyAndHostTool() async throws {

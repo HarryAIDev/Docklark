@@ -48,7 +48,7 @@ final class AITransportTests: XCTestCase {
     func testURLSessionDelegateDeliversSplitUTF8SSEAndCompletes() async throws {
         var events: [AIStreamEvent] = []
         for try await event in client().stream(provider: provider("/stream"), credentials: .init(), messages: [.init(role: .user, text: "test")], system: "test") { events.append(event) }
-        XCTAssertEqual(events, [.text("中文"), .finished(.stop)])
+        XCTAssertEqual(events, [.accepted, .text("中文"), .finished(.stop)])
     }
     func testHTTPAndNetworkErrorsRemainStructured() async throws {
         for (path, expected) in [("/unauthorized", AIError.http(401)), ("/timeout", AIError.network(URLError.timedOut.rawValue))] {

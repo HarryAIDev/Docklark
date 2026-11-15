@@ -307,8 +307,11 @@ final class AIAssistantController: NSViewController {
         }
         starters.isHidden = model.active?.messages.isEmpty != true
         modePicker.isEnabled = !model.isGenerating
-        providerPicker.isEnabled = !model.isGenerating; sendButton.isEnabled = !model.isGenerating
-        stopButton.isEnabled = model.isGenerating; stopButton.isHidden = !model.isGenerating; sendButton.isHidden = model.isGenerating; retryButton.isHidden = model.notice.isEmpty; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
+        providerPicker.isEnabled = !model.isGenerating; sendButton.isEnabled = true
+        let sendLabel = model.isGenerating ? toolText("追加", "Add input") : toolText("发送", "Send")
+        sendButton.title = sendLabel; sendButton.setAccessibilityLabel(sendLabel)
+        sendButton.toolTip = model.isGenerating ? "追加想法；当前命令返回后结合补充继续" : "发送 · Enter"
+        stopButton.isEnabled = model.isGenerating; stopButton.isHidden = !model.isGenerating; sendButton.isHidden = false; retryButton.isHidden = model.notice.isEmpty; retryButton.isEnabled = !model.isGenerating && model.active?.messages.contains(where: { $0.role == .user }) == true
         let content = model.activeID.flatMap { attachments[$0] } ?? ""
         contextLabel.stringValue = (model.isDirectoryFixed ? "固定目录 · " + (model.confirmedDirectory ?? "") : "跟随当前终端目录" + (model.confirmedDirectory.map { " · 上次 " + $0 } ?? "")) + (content.isEmpty ? "" : " · 附件 \(content.utf8.count) 字节")
         let currentFiles = model.activeID.flatMap { files[$0] } ?? []

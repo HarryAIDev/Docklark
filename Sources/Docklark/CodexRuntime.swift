@@ -4,7 +4,8 @@ import SessionCore
 
 enum CodexRuntimeError: LocalizedError {
     case message(String)
-    var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
+    case rpc(Int, String)
+    var errorDescription: String? { switch self { case .message(let text), .rpc(_, let text): text } }
 }
 
 struct CodexPreferences: Codable, Equatable {
@@ -154,7 +155,7 @@ final class CodexRPCClient {
             } else if let id = value["id"] as? Int {
                 if let error = value["error"] as? [String: Any] {
                     let text = AIContextPolicy.redact(error["message"] as? String ?? "Codex 拒绝了请求。", secrets: secrets)
-                    finishRequest(id, .failure(CodexRuntimeError.message(text)))
+                    finishRequest(id, .failure(CodexRuntimeError.rpc(error["code"] as? Int ?? -1, text)))
                 } else if let data = try? JSONSerialization.data(withJSONObject: value["result"] as? [String: Any] ?? [:]) { finishRequest(id, .success(data)) }
             }
         }
@@ -183,6 +184,9 @@ final class CodexRPCClient {
 
 @MainActor
 final class CodexAgentRun {
+    var onReady: (() -> Void)?
+    private var pausedForSteering = false
+    var canSteer: Bool { rpc != nil && turnID != nil && !finished && toolTask == nil }
     private(set) var diagnosticEvents: [String] = []
     private var rpc: CodexRPCClient?
     private var completion: CheckedContinuation<Void, Error>?
@@ -235,6 +239,7 @@ final class CodexAgentRun {
             guard let id = (thread["thread"] as? [String: Any])?["id"] as? String else { throw CodexRuntimeError.message("Codex 未返回有效会话。请更新运行时。") }; threadID = id
             let turn = try await client.request("turn/start", ["threadId": id, "model": provider.model, "input": [["type": "text", "text": input, "text_elements": []]]])
             turnID = (turn["turn"] as? [String: Any])?["id"] as? String
+            onReady?()
             try Task.checkCancellation()
             if let finalResult { try finalResult.get() }
             else { try await withCheckedThrowingContinuation { completion = $0 } }
@@ -260,11 +265,11 @@ final class CodexAgentRun {
         }
     }
     private func drainTools() {
-        guard toolTask == nil, !toolQueue.isEmpty, !finished, let rpc else { return }
+        guard !pausedForSteering, toolTask == nil, !toolQueue.isEmpty, !finished, let rpc else { return }
         let (id, params) = toolQueue.removeFirst()
         toolTask = Task { [weak self] in
             guard let self else { return }
-            defer { toolTask = nil; drainTools() }
+            defer { toolTask = nil; onReady?(); drainTools() }
             do {
                 count += 1; guard count <= AIToolPolicy.maximumCalls else { throw AIError.toolDenied("本轮工具步骤已达上限，请查看已有结果后继续。") }
                 guard let name = params["tool"] as? String, name.hasPrefix("docklark_"), let callID = params["callId"] as? String,
@@ -283,6 +288,27 @@ final class CodexAgentRun {
     }
     private func finish(_ result: Result<Void, Error>) {
         guard !finished else { return }; finished = true; finalResult = result; completion?.resume(with: result); completion = nil
+    }
+    func prepareSteering() { pausedForSteering = true }
+    func steer(_ text: String) async throws {
+        guard canSteer, let rpc, let threadID, let turnID else { throw AISteeringError.inactive }
+        // The active host command has returned. Close queued tool calls with
+        // honest receipts before allowing the revised plan to run.
+        let queued = toolQueue; toolQueue = []
+        for (id, _) in queued {
+            rpc.respond(id, result: ["contentItems": [["type": "inputText", "text": "Cancelled before execution because the user updated the task. Replan using the latest user input."]], "success": false])
+        }
+        do {
+            let reply = try await rpc.request("turn/steer", ["threadId": threadID, "expectedTurnId": turnID, "input": [["type": "text", "text": text]]])
+            guard reply["turnId"] as? String == turnID else { throw AISteeringError.uncertain }
+            pausedForSteering = false; drainTools()
+        } catch let error as CodexRuntimeError {
+            if case .rpc(let code, let message) = error {
+                if code == -32601 { throw AISteeringError.unsupported }
+                if ["no active turn", "turn mismatch", "turn id mismatch"].contains(where: message.lowercased().contains) { throw AISteeringError.inactive }
+            }
+            throw AISteeringError.uncertain
+        }
     }
     private func cancel() {
         toolTask?.cancel(); toolQueue = []

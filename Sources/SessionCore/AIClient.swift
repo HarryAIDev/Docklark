@@ -74,12 +74,14 @@ private final class AIHTTPOperation: NSObject, URLSessionDataDelegate, @unchecke
 
 public struct AIClient: Sendable {
     private let transport: any AIHTTPTransport
-    public init(transport: any AIHTTPTransport = URLSessionAITransport()) { self.transport = transport }
-    public func stream(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = []) -> AsyncThrowingStream<AIStreamEvent, Error> {
+    public let prefersNativeWebSocket: Bool
+    public init() { transport = URLSessionAITransport(); prefersNativeWebSocket = true }
+    public init(transport: any AIHTTPTransport) { self.transport = transport; prefersNativeWebSocket = false }
+    public func stream(provider: AIProviderConfiguration, credentials: AICredentials, messages: [AIMessage], system: String, tools: [AIToolDefinition] = [], exchanges: [AIToolExchange] = [], timeline: [AIRequestEntry]? = nil) -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: messages, system: system, tools: tools, exchanges: exchanges)
+                    let request = try AIWireProtocol.request(provider: provider, credentials: credentials, messages: messages, system: system, tools: tools, exchanges: exchanges, timeline: timeline)
                     try Task.checkCancellation()
                     var decoder: AIResponseDecoder?
                     var failureStatus: Int?, failureBody = Data()
@@ -90,6 +92,7 @@ public struct AIClient: Sendable {
                             if !(200...299).contains(status) { failureStatus = status; continue }
                             let type = contentType.lowercased()
                             let streams = type.contains("event-stream") || type.contains("ndjson") || (provider.streaming && !type.contains("application/json"))
+                            continuation.yield(.accepted)
                             decoder = AIResponseDecoder(kind: provider.kind, streaming: streams, captureTools: !tools.isEmpty)
                         case .data(let data):
                             if failureStatus != nil { failureBody.append(data.prefix(max(0, 8192 - failureBody.count))); continue }

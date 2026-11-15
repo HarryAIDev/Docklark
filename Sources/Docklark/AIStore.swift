@@ -91,6 +91,9 @@ actor AIHistoryStore {
             let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key, authenticating: Data(id.uuidString.utf8))
             var conversation = try JSONDecoder().decode(AIConversation.self, from: plain)
             guard conversation.id == id else { throw AIError.invalidHistory }; try conversation.validate()
+            for index in conversation.messages.indices where conversation.messages[index].delivery == .queued || conversation.messages[index].delivery == .sending {
+                conversation.messages[index].delivery = .failed
+            }
             for index in conversation.messages.indices where conversation.messages[index].status == .streaming {
                 conversation.messages[index].status = .interrupted
                 // A saved queue may predate a command starting. After a crash,

@@ -76,7 +76,18 @@ final class AIMessageContentView: NSView {
     func update(_ message: AIMessage) {
         self.message = message
         let name = message.role == .user ? toolText("你", "You") : (message.providerName ?? "AI") + (message.model.map { " · " + $0 } ?? "")
-        let title = name + (message.status == .complete ? "" : " · " + (message.status == .streaming ? "正在回答" : message.status == .interrupted ? "已停止" : "未完成"))
+        let suffix: String
+        if let delivery = message.delivery {
+            switch delivery {
+            case .queued: suffix = toolText("补充 · 等待处理", "Update · queued")
+            case .sending: suffix = toolText("补充 · 正在发送", "Update · sending")
+            case .sent: suffix = toolText("补充 · 已发送", "Update · sent")
+            case .failed: suffix = toolText("补充 · 发送未确认，可复制重发", "Update · unconfirmed; copy to resend")
+            case .cancelled: suffix = toolText("补充 · 已取消", "Update · cancelled")
+            }
+        } else if message.endedForSteering == true { suffix = toolText("已转入补充后的回答", "Continued with your update") }
+        else { suffix = message.status == .complete ? "" : message.status == .streaming ? "正在回答" : message.status == .interrupted ? "已停止" : "未完成" }
+        let title = name + (suffix.isEmpty ? "" : " · " + suffix)
         if caption.stringValue != title { caption.stringValue = title }
         let hidesContext = message.context.isEmpty || message.role == .user
         if context.isHidden != hidesContext { context.isHidden = hidesContext }

@@ -125,6 +125,7 @@ public struct AITerminalTarget: Codable, Equatable, Sendable {
 }
 
 public enum AIMessageStatus: String, Codable, Sendable { case complete, streaming, interrupted, failed, truncated }
+public enum AIMessageDelivery: String, Codable, Sendable { case queued, sending, sent, failed, cancelled }
 public enum AIMessageRole: String, Codable, Sendable { case user, assistant }
 public struct AIMessage: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
@@ -138,6 +139,9 @@ public struct AIMessage: Codable, Equatable, Identifiable, Sendable {
     public var usage: AIUsage?
     public var toolRecord: AIToolRecord?
     public var attachments: [AIAttachment]?
+    /// Optional for compatibility with histories created before mid-turn input.
+    public var delivery: AIMessageDelivery?
+    public var endedForSteering: Bool?
     public var createdAt = Date()
     public init(role: AIMessageRole, text: String, context: String = "", status: AIMessageStatus = .complete, target: AITerminalTarget? = nil) {
         self.role = role; self.text = text; self.context = context; self.status = status; self.target = target
@@ -190,7 +194,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
     }
 }
 public enum AIFinishReason: String, Sendable { case stop, length, blocked, toolCall }
-public enum AIStreamEvent: Equatable, Sendable { case text(String), usage(AIUsage), toolTurn(AIToolTurn), finished(AIFinishReason) }
+public enum AIStreamEvent: Equatable, Sendable { case accepted, continuation, text(String), usage(AIUsage), toolTurn(AIToolTurn), finished(AIFinishReason) }
 
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
@@ -260,7 +264,7 @@ public enum AIContextPolicy {
         // Tool-only turns can have an empty assistant preamble. Keep its local usage
         // record, but never send an empty content block to another provider.
         var eligible = messages.filter {
-            $0.status == .complete && !($0.role == .assistant && $0.requestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            $0.status == .complete && ($0.delivery == nil || $0.delivery == .sent) && !($0.role == .assistant && $0.requestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         let originalCount = eligible.count
         func size() -> Int { system.utf8.count + 256 + eligible.reduce(0) { $0 + $1.requestText.utf8.count + ($1.attachments ?? []).reduce(0) { $0 + $1.estimatedImageTokens * 2 } + 32 } }
