@@ -125,6 +125,86 @@ final class AIQueryInterfaceTests: XCTestCase {
         XCTAssertFalse(assistant.model.isGenerating); XCTAssertFalse(send.isHidden); XCTAssertTrue(stop.isHidden)
         await assistant.model.flush()
     }
+    func testComposerReclaimsEmptyStatusSpaceAndRestoresNoticeAfterHistory() async throws {
+        _ = NSApplication.shared
+        let url = try directory()
+        let workspace = SessionWindowController(store: CatalogStore(url: url.appendingPathComponent("catalog.json")), allowsConnections: false, recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+        let store = AIStore(directory: url.appendingPathComponent("AI"), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = ControlledAITransport()
+        let assistant = AIAssistantController(workspace: workspace, store: store, client: AIClient(transport: transport))
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 120, width: 460, height: 760), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.title = "Docklark AI 输入区布局验收"; window.contentViewController = assistant
+        defer { assistant.stop(); window.close(); workspace.close() }
+        assistant.model.follow(.init(target: nil, profileID: nil, endpoint: "demo@server.example:22", title: "测试主机", context: ""))
+        var conversation = AIConversation(profileID: nil, endpoint: "demo@server.example:22", title: "检查磁盘空间")
+        conversation.providerID = provider.id
+        conversation.messages = [.init(role: .user, text: "检查这台机器的磁盘空间，指出需要关注的挂载点。"), .init(role: .assistant, text: "## 磁盘检查结果\n\n根分区使用率为 **93%**，剩余约 **62 GiB**，建议关注日志与编译缓存的增长。\n\nInode 使用率正常，可继续检查大目录。")]
+        XCTAssertTrue(assistant.model.restore(conversation)); window.makeKeyAndOrderFront(nil)
+        assistant.input.replaceDraft(with: "继续查看根分区中占用最大的目录")
+        let status = try XCTUnwrap(assistant.statusLabel.superview as? NSStackView)
+        let retry = try XCTUnwrap(status.arrangedSubviews.compactMap { $0 as? NSButton }.first)
+        let composer = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSBox }.first { descendants($0).contains(assistant.input) })
+        let scroll = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? AIConversationScrollView }.first)
+        let history = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.History" })
+        let browser = try XCTUnwrap(descendants(assistant.view).compactMap { $0 as? AIHistoryBrowserView }.first)
+        let close = try XCTUnwrap(descendants(browser).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "Docklark.AI.History.Close" })
+        func frame(_ child: NSView) -> NSRect { child.convert(child.bounds, to: assistant.view) }
+        func settleLayout() async throws {
+            assistant.view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(70))
+            assistant.view.layoutSubtreeIfNeeded()
+        }
+        let notices = ["查询暂时失败，请稍后重试。", "查询暂时失败，请检查网络连接后重试。\n已有结果和当前草稿均已保留。"]
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: theme)
+            for width in [360.0, 460.0] {
+                window.setContentSize(NSSize(width: width, height: 760)); assistant.model.setNotice("")
+                try await settleLayout()
+                let name = "ai-composer-\(Int(width))-\(theme == .aqua ? "light" : "dark")"
+                XCTAssertTrue(status.isHidden, "无提示时应收起整条状态栏")
+                XCTAssertEqual(frame(composer).minY, 12, accuracy: 1, "输入框底部只保留面板边距")
+                let composerHeight = composer.bounds.height, conversationHeight = scroll.bounds.height
+                XCTAssertEqual(assistant.input.enclosingScrollView?.bounds.height ?? 0, 76, accuracy: 1)
+                try capture(window, name: name + "-empty.png")
+                for (index, notice) in notices.enumerated() {
+                    assistant.model.setNotice(notice); try await settleLayout()
+                    XCTAssertFalse(status.isHiddenOrHasHiddenAncestor); XCTAssertFalse(retry.isHiddenOrHasHiddenAncestor); XCTAssertTrue(retry.isEnabled)
+                    XCTAssertEqual(assistant.statusLabel.stringValue, notice)
+                    XCTAssertEqual(frame(status).minY, 12, accuracy: 1)
+                    XCTAssertEqual(frame(composer).minY, frame(status).maxY + 9, accuracy: 1)
+                    XCTAssertEqual(composer.bounds.height, composerHeight, accuracy: 1)
+                    XCTAssertLessThan(scroll.bounds.height, conversationHeight)
+                    XCTAssertFalse(assistant.view.hasAmbiguousLayout)
+                    for control in [assistant.statusLabel, retry] {
+                        let rect = frame(control)
+                        XCTAssertGreaterThanOrEqual(rect.minX, -1); XCTAssertLessThanOrEqual(rect.maxX, assistant.view.bounds.maxX + 1)
+                        XCTAssertGreaterThanOrEqual(rect.minY, 0); XCTAssertLessThanOrEqual(rect.maxY, frame(composer).minY)
+                    }
+                    try capture(window, name: name + "-notice-\(index + 1).png")
+                }
+                for notice in ["", notices[1]] {
+                    assistant.model.setNotice(notice); history.performClick(nil); try await settleLayout()
+                    XCTAssertFalse(browser.isHiddenOrHasHiddenAncestor); XCTAssertTrue(composer.isHiddenOrHasHiddenAncestor); XCTAssertTrue(status.isHidden)
+                    assistant.model.setNotice(notice)
+                    XCTAssertTrue(status.isHidden, "历史页刷新不能重新显示对话状态栏")
+                    close.performClick(nil); try await settleLayout()
+                    XCTAssertTrue(browser.isHidden); XCTAssertFalse(composer.isHiddenOrHasHiddenAncestor)
+                    XCTAssertEqual(status.isHidden, notice.isEmpty)
+                    XCTAssertEqual(assistant.statusLabel.stringValue, notice)
+                    XCTAssertFalse(assistant.view.hasAmbiguousLayout)
+                    if notice.isEmpty { XCTAssertEqual(frame(composer).minY, 12, accuracy: 1) }
+                }
+                assistant.model.setNotice(""); try await settleLayout()
+                XCTAssertTrue(status.isHidden); XCTAssertEqual(frame(composer).minY, 12, accuracy: 1)
+                XCTAssertEqual(scroll.bounds.height, conversationHeight, accuracy: 1)
+                XCTAssertEqual(assistant.input.string, "继续查看根分区中占用最大的目录")
+            }
+        }
+        XCTAssertEqual(transport.count, 0)
+        await assistant.model.flush()
+    }
     private func capture(_ window: NSWindow, name: String) throws {
         guard let folder = UITestEvidence.directory else { return }
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)

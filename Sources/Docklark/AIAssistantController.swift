@@ -10,6 +10,7 @@ final class AIAssistantController: NSViewController {
     let targetLabel = NSTextField(wrappingLabelWithString: "")
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let contextLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusRow = NSStackView()
     private let capacityView = AIContextUsageView()
     private let fileTray = AIAttachmentTray()
     private var files: [UUID: [AIAttachment]] = [:]
@@ -176,7 +177,7 @@ final class AIAssistantController: NSViewController {
         let composerBox = AIMessageRow.surface(composer)
         retryButton = ActionButton("重试上次") { [weak self] in self?.model.retryLastQuestion() }; retryButton.controlSize = .small
         statusLabel.font = .systemFont(ofSize: 11); statusLabel.textColor = .secondaryLabelColor; statusLabel.maximumNumberOfLines = 4; statusLabel.isSelectable = true
-        let status = NSStackView(views: [statusLabel, retryButton!]); status.spacing = 4
+        statusRow.addArrangedSubview(statusLabel); statusRow.addArrangedSubview(retryButton!); statusRow.spacing = 4
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         starters.orientation = .vertical; starters.alignment = .leading; starters.spacing = 7
         let welcome = NSTextField(wrappingLabelWithString: "从当前终端开始\n我会查询真实状态，再整理成清楚的结果。")
@@ -189,7 +190,7 @@ final class AIAssistantController: NSViewController {
             }
             starters.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: starters.widthAnchor).isActive = true
         }
-        historySurfaces = [targetLabel, directoryRow, starters, conversation, composerBox, status]
+        historySurfaces = [targetLabel, directoryRow, starters, conversation, composerBox, statusRow]
         historyBrowser.isHidden = true
         historyBrowser.onClose = { [weak self] in self?.closeHistory() }
         historyBrowser.loader = { [weak self] offset in
@@ -203,7 +204,7 @@ final class AIAssistantController: NSViewController {
         historyBrowser.onDelete = { [weak self] id in
             guard let self, !ended else { throw CancellationError() }; try await model.deleteHistory(id)
         }
-        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, historyBrowser, starters, conversation, composerBox, status])
+        let root = NSStackView(views: [titleRow, targetLabel, directoryRow, historyBrowser, starters, conversation, composerBox, statusRow])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 9; root.detachesHiddenViews = true; root.distribution = .fill
         for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         pin(root, to: view, inset: 12)
@@ -320,6 +321,7 @@ final class AIAssistantController: NSViewController {
         if let provider = model.provider { capacityView.update(model.contextUsage(draft: input.string, files: currentFiles), capacity: AIContextCapacity.window(provider), capacityEstimated: AIContextCapacity.isEstimated(provider)) }
 
         statusLabel.stringValue = model.notice
+        statusRow.isHidden = model.notice.isEmpty || historyVisible
         if earlierButton.superview == nil { messages.insertArrangedSubview(earlierButton, at: 0) }
         let remaining = max(0, (model.active?.messages.count ?? 0) - displayedMessageLimit)
         earlierButton.isHidden = remaining == 0
