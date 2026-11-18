@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class CommandComposerView: NSTextView {
     var placeholder: String? { didSet { needsDisplay = true } }
+    var homeAndEndMoveToLineBoundaries = false
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty, !hasMarkedText(), let placeholder {
@@ -76,6 +77,18 @@ final class CommandComposerView: NSTextView {
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if event.keyCode == 15, flags == .control, let onHistory { onHistory(); return }
             if event.keyCode == 48, flags.isEmpty, let onCompletion { onCompletion(); return }
+            if homeAndEndMoveToLineBoundaries, flags.isEmpty {
+                switch (event.keyCode, event.specialKey) {
+                case (115, _), (_, .home):
+                    moveToBeginningOfLine(nil)
+                    return
+                case (119, _), (_, .end):
+                    moveToEndOfLine(nil)
+                    return
+                default:
+                    break
+                }
+            }
         }
         if event.keyCode == 53, !hasMarkedText(), onCancel?() == true { return }
         let isReturn = event.keyCode == 36 || event.keyCode == 76

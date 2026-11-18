@@ -208,6 +208,42 @@ final class AIAssistantTests: XCTestCase {
         assistant.input.keyDown(with: try event(36, "\r")); XCTAssertEqual(submits, 0)
         assistant.input.unmarkText(); assistant.input.keyDown(with: try event(36, "\r")); XCTAssertEqual(submits, 1)
     }
+    func testAIInputHomeAndEndMoveToCurrentLineBoundaries() throws {
+        let workspace = try workspace()
+        workspace.toolPanels.toggleAssistant()
+        let input = try XCTUnwrap(workspace.toolPanels.assistant?.input)
+        let window = try XCTUnwrap(input.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(input))
+
+        let firstLine = "第一行\n"
+        let middleLine = "中文🙂 mixed text"
+        let draft = firstLine + middleLine + "\n最后一行"
+        let lineStart = firstLine.utf16.count
+        let midLine = lineStart + "中文🙂".utf16.count
+        let lineEnd = lineStart + middleLine.utf16.count
+        input.replaceDraft(with: draft)
+
+        func press(_ key: NSEvent.SpecialKey, code: UInt16, flags: NSEvent.ModifierFlags) throws {
+            let text = String(key.unicodeScalar)
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+
+        for (homeCode, endCode, flags) in [(UInt16(115), UInt16(119), NSEvent.ModifierFlags([.function, .numericPad])),
+                                          (123, 124, .function)] {
+            input.setSelectedRange(NSRange(location: lineEnd, length: 0))
+            try press(.home, code: homeCode, flags: flags)
+            XCTAssertEqual(input.selectedRange(), NSRange(location: lineStart, length: 0))
+
+            input.setSelectedRange(NSRange(location: midLine, length: 0))
+            try press(.end, code: endCode, flags: flags)
+            XCTAssertEqual(input.selectedRange(), NSRange(location: lineEnd, length: 0))
+        }
+        XCTAssertEqual(input.string, draft)
+    }
     func testPreviewMatchesRequestContextAndCodeRendererPreservesShellSyntax() async throws {
         let store = try await configuredStore(), transport = ControlledAITransport()
         let model = AIAssistantModel(store: store, client: AIClient(transport: transport)); model.follow(environment("preview-host"))

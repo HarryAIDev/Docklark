@@ -147,6 +147,7 @@ final class AIAssistantController: NSViewController {
         input.isAutomaticQuoteSubstitutionEnabled = false; input.isAutomaticDashSubstitutionEnabled = false
         input.textContainerInset = NSSize(width: 3, height: 6); input.isHorizontallyResizable = false
         input.autoresizingMask = [.width]; input.textContainer?.widthTracksTextView = true; input.drawsBackground = false
+        input.homeAndEndMoveToLineBoundaries = true
         input.onSubmit = { [weak self] in self?.send() }
         input.onCancel = { [weak self] in guard let self, self.model.isGenerating else { return false }; self.model.stop(); return true }
         input.setAccessibilityLabel("向 AI 提问"); input.identifier = .init("Docklark.AI.Input")
