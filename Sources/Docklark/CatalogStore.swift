@@ -8,7 +8,7 @@ final class CatalogStore {
     let passwords: any PasswordVault
     private let credentialOperations = PasswordOperationLock()
     private(set) var isSavingCredentials = false
-    var preparePasswordAccess: ((String) async -> Bool)?
+    var preparePasswordAccess: ((String) async throws -> Bool)?
     private(set) var value = Catalog()
     private(set) var loadError: String?
     private(set) var lockedByAnotherInstance = false
@@ -35,8 +35,12 @@ final class CatalogStore {
         if let local = passwords as? LocalPasswords,
            local !== LocalPasswords.shared || ApplicationStartup.ownsDataDirectory,
            local.vault.exists {
-            guard local.vault.isUnlocked, let state = try? local.vault.snapshotSync(requireComplete: false), state.pendingImport == nil else {
-                reportError(toolText("配置修改暂不可用", "Configuration changes are unavailable"), toolText("请先解锁凭据库，并等待备份恢复完成后重试。原配置已保留。", "Unlock the credential vault and let backup recovery finish before retrying. The existing configuration is preserved.")); return false
+            let state = try? local.vault.snapshotSync(requireComplete: false)
+            guard let state, state.pendingImport == nil else {
+                let detail = state == nil
+                    ? LocalVaultError.locked.localizedDescription
+                    : toolText("请等待备份恢复完成后重试。原配置已保留。", "Let backup recovery finish before retrying. The existing configuration is preserved.")
+                reportError(toolText("配置修改暂不可用", "Configuration changes are unavailable"), detail); return false
             }
         }
         return true
@@ -131,11 +135,11 @@ final class CatalogStore {
         if !includePasswords {
             return ConnectionExportSnapshot(contents: .init(archive: ConnectionArchive(catalog: value, ids: ids)), missingPasswordCount: 0)
         }
-        // Migration uses this same gate. Offer it before locking, never from inside the snapshot.
+        // Wait for credential access before acquiring the catalog lock.
         let candidates = value.connections.filter { (ids == nil || ids!.contains($0.id)) && $0.authenticationMethod == .password }
         for profile in candidates {
             try Task.checkCancellation()
-            if let preparePasswordAccess, !(await preparePasswordAccess(profile.credentialAccount)) { throw CancellationError() }
+            if let preparePasswordAccess, !(try await preparePasswordAccess(profile.credentialAccount)) { throw CancellationError() }
         }
         await credentialOperations.acquire()
         defer { isSavingCredentials = false; credentialOperations.release() }
@@ -166,16 +170,23 @@ final class CatalogStore {
 
     @discardableResult
     func importConnections(_ contents: ConnectionBackupContents, ifCurrent: () -> Bool = { true }) async -> Bool {
+        let fullBackup = contents.privateKeys != nil || contents.aiProviders != nil
         if let local = passwords as? LocalPasswords, local === LocalPasswords.shared {
-            do { try await LocalVaultController.shared.ensureUnlocked(forRestore: true) }
+            do {
+                let restoresCredentials = fullBackup || !contents.passwords.isEmpty
+                if restoresCredentials {
+                    guard ifCurrent(), !Task.isCancelled else { return false }
+                    try contents.validate()
+                }
+                try await LocalVaultController.shared.ensureUnlocked(forRestore: restoresCredentials)
+            } catch is CancellationError { return false }
             catch { reportError(L10n.text("common.import_failed"), error.localizedDescription); return false }
         }
-        if contents.privateKeys != nil || contents.aiProviders != nil {
+        if fullBackup {
             guard let local = passwords as? LocalPasswords else {
                 reportError(L10n.text("common.import_failed"), LocalVaultError.notMigrated.localizedDescription); return false
             }
             do {
-                if local === LocalPasswords.shared { try await LocalVaultController.shared.ensureUnlocked() }
                 await credentialOperations.acquire()
                 defer { isSavingCredentials = false; credentialOperations.release() }
                 guard ifCurrent(), canWrite(), !Task.isCancelled else { return false }
@@ -226,8 +237,12 @@ final class CatalogStore {
     @discardableResult
     func upsert(_ edit: ConnectionEdit, ifCurrent: () -> Bool = { true }) async -> Bool {
         guard ifCurrent(), canWrite() else { return false }
-        if edit.profile.authenticationMethod == .password, let preparePasswordAccess,
-           !(await preparePasswordAccess(edit.profile.credentialAccount)) { return false }
+        if edit.profile.authenticationMethod == .password, let preparePasswordAccess {
+            do {
+                guard try await preparePasswordAccess(edit.profile.credentialAccount) else { return false }
+            } catch is CancellationError { return false }
+            catch { reportError(L10n.text("catalog_store.connection_not_saved"), error.localizedDescription); return false }
+        }
         var profile = edit.profile
         if passwords is LocalPasswords, profile.authenticationMethod == .privateKey {
             do {

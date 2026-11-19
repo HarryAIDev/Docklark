@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Darwin
 import CSafeFiles
 import SessionCore
@@ -53,7 +53,18 @@ final class LocalSSHAgent: @unchecked Sendable {
     private var directory: URL?
     private var loaded: Set<UUID> = []
     private let executable: String
+    @MainActor private var systemObservers: [NSObjectProtocol] = []
     init(executable: String = Bundle.main.executableURL?.path ?? "") { self.executable = executable }
+    @MainActor
+    func observeSystemTransitions(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+                                  screen: NotificationCenter = DistributedNotificationCenter.default()) {
+        guard systemObservers.isEmpty else { return }
+        let cleanup: @Sendable (Notification) -> Void = { [weak self] _ in self?.close() }
+        systemObservers = [
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: cleanup),
+            screen.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: cleanup)
+        ]
+    }
     static func privatePipe() throws -> Pipe {
         let pipe = Pipe()
         // Foundation Pipe does not set CLOEXEC. Unrelated PTY children must never

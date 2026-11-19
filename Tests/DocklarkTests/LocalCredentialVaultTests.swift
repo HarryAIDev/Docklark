@@ -99,7 +99,10 @@ final class LocalCredentialVaultTests: XCTestCase {
         var prompts = 0
         controller.requestMasterPassword = { create in XCTAssertFalse(create); prompts += 1; return "fixture-master" }
         controller.configure(store: store)
+        let startup = try XCTUnwrap(controller.beginStartupUnlock())
+        XCTAssertNil(controller.beginStartupUnlock())
         let requests = (0..<6).map { _ in Task { try await controller.ensureUnlocked() } }
+        try await startup.value
         for request in requests { try await request.value }
         let state = try await vault.snapshot()
         XCTAssertEqual(prompts, 1); XCTAssertEqual(state.passwords["fixture-account"], "fixture-password")
@@ -107,42 +110,71 @@ final class LocalCredentialVaultTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: vault.url), before)
     }
 
-    func testUnmigratedCatalogIsPreservedAndBackupCanInitializeAnIndependentVault() async throws {
+    func testLegacyBackupSetupAtStartupPreservesOldConfigurationUntilRestore() async throws {
         let vault = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
         XCTAssertTrue(store.upsert(ConnectionProfile(name: "old", host: "old.example.test", username: "fixture")))
         let before = try Data(contentsOf: store.file.url)
+        let cancelled = LocalVaultController(vault: vault)
+        cancelled.requestMasterPassword = { _ in nil }; cancelled.configure(store: store)
+        do { try await XCTUnwrap(cancelled.beginStartupUnlock()).value; XCTFail() } catch is CancellationError {}
+        XCTAssertFalse(vault.exists)
+
         let controller = LocalVaultController(vault: vault)
-        controller.requestMasterPassword = { _ in "fixture-master" }; controller.configure(store: store)
+        var prompts = 0
+        controller.requestMasterPassword = { create in XCTAssertTrue(create); prompts += 1; return "fixture-master" }
+        controller.configure(store: store)
+        try await XCTUnwrap(controller.beginStartupUnlock()).value
         do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.notMigrated {}
-        XCTAssertFalse(vault.exists); XCTAssertEqual(try Data(contentsOf: store.file.url), before)
+        let prepared = try await vault.snapshot(requireComplete: false)
+        XCTAssertFalse(prepared.migrationComplete)
         try await controller.ensureUnlocked(forRestore: true)
         let state = try await vault.snapshot(); XCTAssertTrue(state.migrationComplete)
-        XCTAssertEqual(store.value.connections.count, 1)
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(try Data(contentsOf: store.file.url), before)
     }
 
     func testIncompleteMigrationFileIsNotOverwrittenOrMarkedCompleteOnUnlock() async throws {
         let vault = vault(); try await vault.create(password: "fixture-master", completed: false)
         try await vault.update(requireComplete: false) { $0.passwords["copied"] = "fixture-password"; $0.sshCopied = true }
         let before = try Data(contentsOf: vault.url)
+        vault.lock()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
         let controller = LocalVaultController(vault: vault); controller.configure(store: store)
+        controller.requestMasterPassword = { create in XCTAssertFalse(create); return "fixture-master" }
+        do { try await XCTUnwrap(controller.beginStartupUnlock()).value; XCTFail() } catch LocalVaultError.notMigrated {}
         do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.notMigrated {}
         let state = try await vault.snapshot(requireComplete: false)
         XCTAssertFalse(state.migrationComplete); XCTAssertEqual(state.passwords["copied"], "fixture-password")
         XCTAssertEqual(try Data(contentsOf: vault.url), before)
     }
 
-    func testFreshSetupCreatesACompletedLocalVaultAndCancelCreatesNothing() async throws {
+    func testFreshVaultCanOnlyBeCreatedAtStartup() async throws {
         let vault = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
         let controller = LocalVaultController(vault: vault); controller.configure(store: store)
-        controller.requestMasterPassword = { _ in nil }
-        do { try await controller.ensureUnlocked(); XCTFail() } catch is CancellationError {}
+        var prompts = 0
+        controller.requestMasterPassword = { create in XCTAssertTrue(create); prompts += 1; return "fixture-master" }
+        do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.locked {}
+        XCTAssertEqual(prompts, 0)
         XCTAssertFalse(vault.exists)
-        controller.requestMasterPassword = { create in XCTAssertTrue(create); return "fixture-master" }
-        try await controller.ensureUnlocked()
+        try await XCTUnwrap(controller.beginStartupUnlock()).value
         let state = try await vault.snapshot(); XCTAssertTrue(state.migrationComplete)
+        XCTAssertEqual(prompts, 1)
+    }
+
+    func testCancellingStartupKeepsVaultUnavailableWithoutAnotherPrompt() async throws {
+        let vault = vault()
+        let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
+        let controller = LocalVaultController(vault: vault); controller.configure(store: store)
+        var prompts = 0
+        controller.requestMasterPassword = { _ in prompts += 1; return nil }
+        do { try await XCTUnwrap(controller.beginStartupUnlock()).value; XCTFail() } catch is CancellationError {}
+        do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.locked {}
+        do { try await controller.ensureUnlocked(forRestore: true); XCTFail() } catch LocalVaultError.locked {}
+        XCTAssertNil(controller.beginStartupUnlock())
+        XCTAssertEqual(prompts, 1)
+        XCTAssertFalse(vault.exists)
     }
 
     func testProductionVaultCannotBeActivatedByAPreviewWithoutTheApplicationLease() async throws {
@@ -152,19 +184,32 @@ final class LocalCredentialVaultTests: XCTestCase {
         let controller = LocalVaultController(vault: .shared)
         controller.requestMasterPassword = { _ in XCTFail("A preview must not prompt for the production vault"); return nil }
         controller.configure(store: store)
+        XCTAssertNil(controller.beginStartupUnlock())
         do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.locked {}
     }
 
-    func testLockDiscardsCredentialsAndAllowsReunlock() async throws {
+    func testManualLockDiscardsCredentialsUntilNextStartup() async throws {
         let vault = vault()
         let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
         let controller = LocalVaultController(vault: vault)
-        controller.requestMasterPassword = { _ in "fixture-master" }; controller.configure(store: store)
-        try await controller.ensureUnlocked(); controller.lock()
+        var prompts = 0
+        controller.requestMasterPassword = { _ in prompts += 1; return "fixture-master" }
+        controller.configure(store: store)
+        try await XCTUnwrap(controller.beginStartupUnlock()).value
+        controller.lock()
         for _ in 0..<100 where vault.isUnlocked { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(vault.isUnlocked)
         do { _ = try await vault.snapshot(); XCTFail() } catch LocalVaultError.locked {}
-        try await controller.ensureUnlocked(); XCTAssertTrue(vault.isUnlocked)
+        do { try await controller.ensureUnlocked(); XCTFail() } catch LocalVaultError.locked {}
+        XCTAssertNil(controller.beginStartupUnlock())
+        XCTAssertEqual(prompts, 1)
+
+        let restarted = LocalVaultController(vault: vault)
+        restarted.configure(store: store)
+        restarted.requestMasterPassword = { create in XCTAssertFalse(create); prompts += 1; return "fixture-master" }
+        try await XCTUnwrap(restarted.beginStartupUnlock()).value
+        XCTAssertTrue(vault.isUnlocked)
+        XCTAssertEqual(prompts, 2)
     }
 
     func testEncryptedKeyLibraryStoresNoPrivateMaterialInItsPublicDirectory() async throws {
@@ -192,7 +237,7 @@ final class LocalCredentialVaultTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.directory.appendingPathComponent(imported.id.uuidString).appendingPathComponent("key").path))
     }
 
-    func testPrivateKeyAgentLoadsEncryptedBytesFromMemoryAndIsDestroyedOnClose() async throws {
+    func testScreenLockAndSleepClearPrivateKeyAgentWhileVaultStaysUnlocked() async throws {
         let pipe = try LocalSSHAgent.privatePipe()
         XCTAssertNotEqual(fcntl(pipe.fileHandleForReading.fileDescriptor, F_GETFD) & FD_CLOEXEC, 0)
         XCTAssertNotEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD) & FD_CLOEXEC, 0)
@@ -203,19 +248,35 @@ final class LocalCredentialVaultTests: XCTestCase {
         try FileManager.default.removeItem(at: source.directory)
         let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Docklark").path
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable))
+        let vault = vault()
+        let store = CatalogStore(url: root.appendingPathComponent("catalog.json"), passwords: LocalPasswords(vault: vault))
+        let controller = LocalVaultController(vault: vault); controller.configure(store: store)
+        var prompts = 0
+        controller.requestMasterPassword = { _ in prompts += 1; return "fixture-master" }
+        try await XCTUnwrap(controller.beginStartupUnlock()).value
+        try await vault.update { $0.keys[key.id.uuidString] = key }
+
         let agent = LocalSSHAgent(executable: executable); defer { agent.close() }
-        let args = try await agent.prepare(key)
-        let socket = try XCTUnwrap(args.first { $0.hasPrefix("IdentityAgent=") }).replacingOccurrences(of: "IdentityAgent=", with: "")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: socket))
-        let listing = try FileManager.default.contentsOfDirectory(atPath: URL(fileURLWithPath: socket).deletingLastPathComponent().path)
-        XCTAssertEqual(Set(listing), ["agent", key.id.uuidString + ".pub"])
-        let peer = xs_bridge_connect(socket)
-        XCTAssertGreaterThanOrEqual(peer, 0)
-        let agentPID = xs_bridge_peer_pid(peer); Darwin.close(peer)
-        XCTAssertGreaterThan(agentPID, 1)
-        agent.close()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: socket))
-        for _ in 0..<100 where xs_process_matches_executable(agentPID, "/usr/bin/ssh-agent") == 1 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(xs_process_matches_executable(agentPID, "/usr/bin/ssh-agent"), 0)
+        let workspace = NotificationCenter(), screen = NotificationCenter()
+        agent.observeSystemTransitions(workspace: workspace, screen: screen)
+        for (center, name) in [(screen, Notification.Name("com.apple.screenIsLocked")), (workspace, NSWorkspace.willSleepNotification)] {
+            let stored = try await vault.snapshot().keys[key.id.uuidString]
+            let args = try await agent.prepare(XCTUnwrap(stored))
+            let socket = try XCTUnwrap(args.first { $0.hasPrefix("IdentityAgent=") }).replacingOccurrences(of: "IdentityAgent=", with: "")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: socket))
+            let listing = try FileManager.default.contentsOfDirectory(atPath: URL(fileURLWithPath: socket).deletingLastPathComponent().path)
+            XCTAssertEqual(Set(listing), ["agent", key.id.uuidString + ".pub"])
+            let peer = xs_bridge_connect(socket)
+            XCTAssertGreaterThanOrEqual(peer, 0)
+            let agentPID = xs_bridge_peer_pid(peer); Darwin.close(peer)
+            XCTAssertGreaterThan(agentPID, 1)
+            center.post(name: name, object: nil)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: socket))
+            for _ in 0..<100 where xs_process_matches_executable(agentPID, "/usr/bin/ssh-agent") == 1 { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(xs_process_matches_executable(agentPID, "/usr/bin/ssh-agent"), 0)
+            try await controller.ensureUnlocked()
+            XCTAssertTrue(vault.isUnlocked)
+        }
+        XCTAssertEqual(prompts, 1)
     }
 }

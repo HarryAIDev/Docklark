@@ -107,11 +107,18 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         guard !workspaceReady else { return }
         onboarding?.dismissAfterCompletion(); onboarding = nil; workspaceReady = true
         if allowsConnections, ApplicationStartup.ownsDataDirectory {
-            LocalVaultController.shared.configure(store: store)
+            let vault = LocalVaultController.shared
+            vault.configure(store: store)
             store.preparePasswordAccess = { _ in
-                do { try await LocalVaultController.shared.ensureUnlocked(); return true }
-                catch is CancellationError { return false }
-                catch { message(toolText("凭据库未解锁", "Vault is unavailable"), error.localizedDescription); return false }
+                try await vault.ensureUnlocked()
+                return true
+            }
+            if let unlock = vault.beginStartupUnlock() {
+                Task {
+                    do { try await unlock.value }
+                    catch is CancellationError {}
+                    catch { message(toolText("凭据库启动失败", "Credential vault could not be opened"), error.localizedDescription) }
+                }
             }
         }
         let mode = AppearanceSettings.Mode(rawValue: onboardingState.defaults.string(forKey: "Docklark.Appearance") ?? "") ?? .system
@@ -126,13 +133,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             snapshotTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.saveWorkspaceState() } }
         }
         NSApp.activate(ignoringOtherApps: true)
-        if allowsConnections, ApplicationStartup.ownsDataDirectory {
-            Task {
-                do { try await LocalVaultController.shared.ensureUnlocked() }
-                catch is CancellationError {}
-                catch { message(toolText("凭据迁移未完成", "Credential migration incomplete"), error.localizedDescription) }
-            }
-        }
         if let error = RuntimeDiagnostics.shared.storageError {
             message(L10n.text("app_main.runtime_logging_unavailable"), L10n.text("app_main.nyou_can_continue_using_the_terminal_check_permissions_and", "\(error)", "\(RuntimeDiagnostics.defaultDirectory.path)"))
         }

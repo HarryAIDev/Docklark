@@ -101,7 +101,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private let broadcastButton = NSButton(title: "", target: nil, action: nil)
     private var askPassContext: SSHAskPassContext?
     private let passwords: any PasswordVault
-    private let preparePasswordAccess: ((String) async -> Bool)?
+    private let preparePasswordAccess: ((String) async throws -> Bool)?
     private var credentialPreparation: Task<Void, Never>?
     private var transfer = ZModemTransfer()
     private static let transferLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Docklark", category: "ZMODEM")
@@ -210,7 +210,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     init(profile: ConnectionProfile, helperExecutable: String? = nil, environment: [String: String]? = nil,
          colors: TerminalColorSettings = .shared, preferences: TerminalBehaviorSettings = .shared,
          passwords: any PasswordVault = LocalPasswords.shared,
-         preparePasswordAccess: ((String) async -> Bool)? = nil) throws {
+         preparePasswordAccess: ((String) async throws -> Bool)? = nil) throws {
         let configuration = try profile.configuration()
         self.profile = profile; self.configuration = configuration
         tabName = SessionTabTitle(name: profile.name, target: .init(configuration: configuration))
@@ -456,16 +456,16 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         guard lastManualInvocation == nil, configuration.authentication == .password else {
             launchRemote(); return
         }
-        // Unlock/migrate before starting OpenSSH: the system prompt must not consume its login timeout.
+        // Wait for credential access before starting OpenSSH's login timeout.
         transition(.connecting, L10n.text("password_vault.preparing"), newTarget: true)
         let ticket = inputGeneration, account = profile.credentialAccount
         credentialPreparation = Task { [weak self] in
             guard let self else { return }
             var ready = false
             do {
-                if let preparePasswordAccess { ready = await preparePasswordAccess(account) }
+                if let preparePasswordAccess { ready = try await preparePasswordAccess(account) }
                 else { _ = try await passwords.password(account: account); ready = true }
-            } catch {
+            } catch is CancellationError {} catch {
                 if !Task.isCancelled, inputGeneration == ticket {
                     feed(Array(("\r\n" + error.localizedDescription + "\r\n").utf8))
                 }

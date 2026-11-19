@@ -9,10 +9,10 @@ enum LocalVaultError: Error, LocalizedError {
     case locked, invalidFile, wrongPassword, notMigrated, conflict, verification, missingKey
     var errorDescription: String? {
         switch self {
-        case .locked: toolText("凭据库已锁定，请输入 Docklark 主密码。", "Unlock the credential vault with your Docklark master password.")
+        case .locked: toolText("凭据库已锁定。请重新启动 Docklark，并在启动时输入主密码。", "The credential vault is locked. Restart Docklark and enter your master password at startup.")
         case .invalidFile: toolText("凭据库损坏或版本不受支持，原文件已保留。", "The vault is damaged or unsupported. The original file is preserved.")
         case .wrongPassword: toolText("主密码错误或加密文件校验失败。", "Incorrect master password or vault authentication failed.")
-        case .notMigrated: toolText("此版本不再读取旧钥匙串。请先使用 0.2.134 迁移版，或导入完整加密备份；原文件已保留。", "Use the 0.2.134 migration release or import a full encrypted backup first. This version does not read legacy credentials; original files are preserved.")
+        case .notMigrated: toolText("请使用 0.2.134 迁移版，或导入完整加密备份。若需设置或输入主密码，请在启动 Docklark 时操作。原文件已保留。", "Use the 0.2.134 migration release or import a full encrypted backup. Set or enter your master password at Docklark startup if needed. The original files are preserved.")
         case .conflict: toolText("凭据已存在或数据发生冲突，未覆盖原数据。", "Credential conflict. Existing data was not overwritten.")
         case .verification: toolText("凭据保存后核验失败，请保留原文件并重试。", "Credential read-back verification failed. Preserve the original files and retry.")
         case .missingKey: toolText("私钥尚未导入凭据库，请重新导入私钥。", "Import this private key into the credential vault first.")
@@ -251,11 +251,14 @@ final class LocalCredentialVault: @unchecked Sendable {
 
 @MainActor
 final class LocalPasswords: PasswordVault {
-    static let shared = LocalPasswords(vault: .shared, unlock: true)
+    static let shared = LocalPasswords(vault: .shared)
     let vault: LocalCredentialVault
-    private let prompts: Bool
-    init(vault: LocalCredentialVault, unlock: Bool = false) { self.vault = vault; prompts = unlock }
-    private func ready() async throws { try Task.checkCancellation(); if prompts { try await LocalVaultController.shared.ensureUnlocked() }; try Task.checkCancellation() }
+    init(vault: LocalCredentialVault) { self.vault = vault }
+    private func ready() async throws {
+        try Task.checkCancellation()
+        if vault === LocalCredentialVault.shared { try await LocalVaultController.shared.ensureUnlocked() }
+        try Task.checkCancellation()
+    }
     func password(account: String) async throws -> String? { try await ready(); return try await vault.snapshot().passwords[account] }
     func save(_ password: String, account: String) async throws {
         try SSHPasswordPolicy.validate(password); try await ready()
@@ -279,11 +282,14 @@ final class LocalPasswords: PasswordVault {
 }
 
 actor LocalAISecrets: AISecretVault {
-    static let shared = LocalAISecrets(vault: .shared, unlock: true)
+    static let shared = LocalAISecrets(vault: .shared)
     let vault: LocalCredentialVault
-    private let prompts: Bool
-    init(vault: LocalCredentialVault, unlock: Bool = false) { self.vault = vault; prompts = unlock }
-    private func ready() async throws { try Task.checkCancellation(); if prompts { try await LocalVaultController.shared.ensureUnlocked() }; try Task.checkCancellation() }
+    init(vault: LocalCredentialVault) { self.vault = vault }
+    private func ready() async throws {
+        try Task.checkCancellation()
+        if vault === LocalCredentialVault.shared { try await LocalVaultController.shared.ensureUnlocked() }
+        try Task.checkCancellation()
+    }
     func read(_ account: String) async throws -> Data? { try await ready(); return try await vault.snapshot().ai[account] }
     func write(_ data: Data, account: String) async throws { try await ready(); try await vault.update { $0.ai[account] = data } }
     func remove(_ account: String) async throws { try await ready(); try await vault.update { $0.ai.removeValue(forKey: account) } }

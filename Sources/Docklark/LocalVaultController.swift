@@ -8,9 +8,9 @@ final class LocalVaultController {
     static let didLock = Notification.Name("Docklark.CredentialVaultDidLock")
     private weak var store: CatalogStore?
     private var operation: Task<Void, Error>?
+    private var beganStartupUnlock = false
     private var lockEpoch = UUID()
     private var locking = false
-    private var observers: [NSObjectProtocol] = []
     private var activePrompt: NSAlert?
     private let vault: LocalCredentialVault
     var requestMasterPassword: ((Bool) -> String?)?
@@ -23,38 +23,53 @@ final class LocalVaultController {
         self.store = store
         guard vault === LocalCredentialVault.shared else { return }
         SSHKeySecretStorageRegistry.install(LocalSSHKeyStorage(vault: vault))
-        guard observers.isEmpty else { return }
-        let action: @Sendable (Notification) -> Void = { _ in Task { @MainActor in LocalVaultController.shared.lock() } }
-        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: action))
-        observers.append(DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: action))
+        LocalSSHAgent.shared.observeSystemTransitions()
+    }
+    func beginStartupUnlock() -> Task<Void, Error>? {
+        guard !beganStartupUnlock, !locking, let store, store.loadError == nil else { return nil }
+        beganStartupUnlock = true
+        let epoch = lockEpoch
+        return startOperation { try await self.unlockOnStartup(store: store, epoch: epoch) }
     }
     func ensureUnlocked(forRestore: Bool = false) async throws {
-        guard !locking else { throw LocalVaultError.locked }
-        if let operation { try await operation.value; return }
-        guard store != nil else { throw LocalVaultError.locked } // Tests/previews never open the user's vault.
-        if vault.isUnlocked {
-            let state = try vault.snapshotSync(requireComplete: false)
-            if state.pendingImport != nil, store?.isSavingCredentials == true { throw LocalVaultError.conflict }
-            if state.migrationComplete, state.pendingImport == nil { return }
-        }
+        guard !locking, let store, store.loadError == nil else { throw LocalVaultError.locked }
         let epoch = lockEpoch
-        let task = Task { try await self.open(epoch: epoch, forRestore: forRestore) }; operation = task
-        defer { operation = nil }
+        while let operation {
+            do { try await operation.value }
+            catch LocalVaultError.notMigrated where forRestore { }
+        }
+        try Task.checkCancellation()
+        guard epoch == lockEpoch, !locking else { throw LocalVaultError.locked }
+        let state = try vault.snapshotSync(requireComplete: false)
+        if state.pendingImport != nil, store.isSavingCredentials { throw LocalVaultError.conflict }
+        if state.migrationComplete, state.pendingImport == nil { return }
+        guard state.migrationComplete || forRestore else { throw LocalVaultError.notMigrated }
+        let task = startOperation { try await self.finishOpening(store: store, epoch: epoch, forRestore: forRestore) }
         try await task.value
     }
-    private func open(epoch: UUID, forRestore: Bool) async throws {
-        guard let store, store.loadError == nil else { throw LocalVaultError.locked }
-        let dataDirectory = store.file.url.deletingLastPathComponent(), keyRoot = dataDirectory.appendingPathComponent("Keys")
+    private func startOperation(_ body: @escaping @MainActor () async throws -> Void) -> Task<Void, Error> {
+        let task = Task {
+            defer { operation = nil }
+            try await body()
+        }
+        operation = task
+        return task
+    }
+    private func unlockOnStartup(store: CatalogStore, epoch: UUID) async throws {
+        guard epoch == lockEpoch, !Task.isCancelled else { throw LocalVaultError.locked }
         if !vault.exists {
-            let libraryHasKeys = !(try SSHKeyLibrary(directory: keyRoot).records()).isEmpty
+            let dataDirectory = store.file.url.deletingLastPathComponent()
+            let libraryHasKeys = !(try SSHKeyLibrary(directory: dataDirectory.appendingPathComponent("Keys")).records()).isEmpty
             let legacyExists = !store.value.connections.isEmpty || store.value.commands.contains { $0.secretReference != nil }
                 || FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("AI/providers.json").path)
                 || libraryHasKeys
-            guard !legacyExists || forRestore else { throw LocalVaultError.notMigrated }
-            let value = requestMasterPassword.map { $0(true) } ?? askPassword(create: true)
+            let value = requestMasterPassword.map { $0(true) } ?? askPassword(create: true, forLegacyBackup: legacyExists)
             guard let password = value else { throw CancellationError() }
-            try await vault.create(password: password, completed: true)
-        } else if !vault.isUnlocked {
+            try await vault.create(password: password, completed: !legacyExists)
+            guard epoch == lockEpoch, !Task.isCancelled else { vault.lock(); throw LocalVaultError.locked }
+            return
+        }
+        if !vault.isUnlocked {
             while true {
                 guard epoch == lockEpoch, !Task.isCancelled else { throw LocalVaultError.locked }
                 let value = requestMasterPassword.map { $0(false) } ?? askPassword(create: false)
@@ -63,6 +78,9 @@ final class LocalVaultController {
                 catch LocalVaultError.wrongPassword { message(toolText("无法解锁", "Unable to unlock"), LocalVaultError.wrongPassword.localizedDescription) }
             }
         }
+        try await finishOpening(store: store, epoch: epoch, forRestore: false)
+    }
+    private func finishOpening(store: CatalogStore, epoch: UUID, forRestore: Bool) async throws {
         guard epoch == lockEpoch, !Task.isCancelled else { vault.lock(); throw LocalVaultError.locked }
         let snapshot = try await vault.snapshot(requireComplete: false)
         if !snapshot.migrationComplete {
@@ -72,8 +90,9 @@ final class LocalVaultController {
             }
             throw LocalVaultError.notMigrated
         }
-        if snapshot.migrationComplete { try await recoverImport(store: store) }
+        try await recoverImport(store: store)
         let keys = try await vault.snapshot(requireComplete: false).keys
+        let keyRoot = store.file.url.deletingLastPathComponent().appendingPathComponent("Keys")
         for key in keys.values { try VaultPublicKeyFiles.install(key, root: keyRoot) }
         var mapped = store.value
         for index in mapped.connections.indices where mapped.connections[index].authenticationMethod == .privateKey {
@@ -140,7 +159,7 @@ final class LocalVaultController {
             do {
                 try await ensureUnlocked()
                 let alert = NSAlert(); alert.messageText = toolText("Docklark 凭据库", "Docklark credential vault")
-                alert.informativeText = toolText("密码、私钥和 AI 密钥保存在本地加密库。忘记主密码无法找回，请保存完整加密备份。", "Passwords, private keys and AI secrets are stored in the local encrypted vault. Keep a full encrypted backup: a forgotten master password cannot be recovered.")
+                alert.informativeText = toolText("密码、私钥和 AI 密钥保存在本地加密库。手动锁定后，请重新启动 Docklark 解锁。忘记主密码无法找回，请保存完整加密备份。", "Passwords, private keys and AI secrets are stored in the local encrypted vault. After locking it manually, restart Docklark to unlock it. Keep a full encrypted backup: a forgotten master password cannot be recovered.")
                 alert.addButton(withTitle: toolText("立即锁定", "Lock now")); alert.addButton(withTitle: L10n.text("common.close"))
                 alert.addButton(withTitle: toolText("修改主密码…", "Change master password…"))
                 switch alert.runModal() {
@@ -166,8 +185,12 @@ final class LocalVaultController {
         alert.accessoryView = grid; alert.addButton(withTitle: create ? L10n.text("common.save") : toolText("解锁", "Unlock")); alert.addButton(withTitle: L10n.text("common.cancel"))
         return (alert, field, again)
     }
-    private func askPassword(create: Bool) -> String? {
+    private func askPassword(create: Bool, forLegacyBackup: Bool = false) -> String? {
         let (alert, field, again) = Self.makePasswordPrompt(create: create)
+        if forLegacyBackup {
+            alert.informativeText = toolText("检测到旧配置。若要从完整加密备份恢复，请设置足够长且独立的主密码。若要先使用 0.2.134 迁移版，请选择取消。", "Existing configuration was found. Choose a long, unique master password to prepare for restoring a full encrypted backup. Choose Cancel to use the 0.2.134 migration release first.")
+            alert.buttons[0].title = toolText("设置并准备恢复", "Set password for restore")
+        }
         activePrompt = alert
         defer { field.stringValue = ""; again.stringValue = ""; activePrompt = nil }
         while alert.runModal() == .alertFirstButtonReturn {

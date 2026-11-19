@@ -18,14 +18,14 @@ final class SSHJumpRouteController {
     init(knownHostsFile: URL? = nil) { self.knownHostsFile = knownHostsFile }
     var onStage: ((String) -> Void)?
     func prepare(_ profiles: [ConnectionProfile], passwords: any PasswordVault,
-                 preparePasswordAccess: ((String) async -> Bool)?) async throws {
+                 preparePasswordAccess: ((String) async throws -> Bool)?) async throws {
         do {
             for original in profiles.dropLast() {
                 try Task.checkCancellation()
                 guard !closed else { throw CancellationError() }
                 onStage?(original.name + " · " + original.host)
                 if original.authenticationMethod == .password, let preparePasswordAccess,
-                   !(await preparePasswordAccess(original.credentialAccount)) { throw CancellationError() }
+                   !(try await preparePasswordAccess(original.credentialAccount)) { throw CancellationError() }
                 try Task.checkCancellation(); guard !closed else { throw CancellationError() }
                 var profile = original
                 var options = profile.sshOptions ?? ConnectionOptions(); options.forwards = nil; profile.sshOptions = options
