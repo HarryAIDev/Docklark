@@ -35,7 +35,8 @@ enum WorkspaceSessionMenu {
                 let name = tab.session?.displayName ?? L10n.text("common.new_tab")
                 let endpoint = tab.session?.endpointLabel
                 let unread = tab.session?.activity.state.hasUnreadOutput == true
-                let title = "\(index)  " + (tab.isLocked ? "🔒 " : "") + name +
+                let control = tab.session?.codexLease
+                let title = "\(index)  " + (control == nil ? "" : "Codex · ") + (tab.isLocked ? "🔒 " : "") + name +
                     (showsEndpoints ? endpoint.map { " · " + $0 } ?? "" : "")
                 let item = ActionMenuItem(WorkspaceMenuRules.displayTitle(title)) { [weak workspace] in
                     guard let workspace, workspace.acceptsSessionMoves, workspace.tab(id) != nil else { return }
@@ -43,7 +44,7 @@ enum WorkspaceSessionMenu {
                 }
                 item.representedObject = id; item.isEnabled = workspace.acceptsSessionMoves
                 item.state = id == selectedID ? .on : .off
-                item.toolTip = [name, endpoint, unread ? L10n.text("activity.unread") : nil].compactMap { $0 }.joined(separator: "\n")
+                item.toolTip = [name, endpoint, control.map { "Codex · " + $0.task }, unread ? L10n.text("activity.unread") : nil].compactMap { $0 }.joined(separator: "\n")
                 item.setAccessibilityLabel(title + (unread ? " · " + L10n.text("activity.unread") : ""))
                 if unread {
                     item.image = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: L10n.text("activity.unread"))?

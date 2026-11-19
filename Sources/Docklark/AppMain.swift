@@ -6,6 +6,7 @@ import SessionCore
 @MainActor
 struct AppMain {
     static func main() {
+        if let result = CodexControlCLI.runIfRequested() { Darwin.exit(result) }
         if let result = VaultAgentHelper.runIfRequested() { Darwin.exit(result) }
         if let result = SessionBridgeHelper.runIfRequested() { Darwin.exit(result) }
         LanguageSettings.prepareNativeInterface()
@@ -107,6 +108,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         guard !workspaceReady else { return }
         onboarding?.dismissAfterCompletion(); onboarding = nil; workspaceReady = true
         if allowsConnections, ApplicationStartup.ownsDataDirectory {
+            CodexControlIntegration.shared.restore()
             let vault = LocalVaultController.shared
             vault.configure(store: store)
             store.preparePasswordAccess = { _ in
@@ -210,6 +212,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         return false // The workspace was restored explicitly; AppKit need not choose another window.
     }
     func applicationWillTerminate(_ notification: Notification) {
+        CodexControlIntegration.shared.shutdown()
         LocalVaultController.shared.shutdown()
         RuntimeLog.shared.record(.info, "app", "terminated")
         RuntimeLog.shared.stop()

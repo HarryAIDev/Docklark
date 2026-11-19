@@ -51,6 +51,7 @@ final class SessionPaneController: NSViewController {
         let root = SessionPaneView(frame: NSRect(x: 0, y: 0, width: 420, height: 340)); root.controller = self; view = root
         buildInterface()
         NotificationCenter.default.addObserver(self, selector: #selector(sharedMonitorChanged(_:)), name: SessionMonitoringService.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(codexControlChanged(_:)), name: SSHSession.codexControlChanged, object: nil)
         monitorBar.onPreferencesChanged = { [weak self] in self?.refreshMonitoring() }
         monitorBar.onRefresh = { [weak self] in self?.resourceMonitor.refreshNow() }
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
@@ -230,6 +231,10 @@ final class SessionPaneController: NSViewController {
     func refreshActivityIndicators() {
         tabButtons.forEach { $0.updateUnreadIndicator() }
         statusAccessory.updateCount(workspace?.layout.tabs.count ?? 0, unread: workspace?.unreadCount ?? 0)
+    }
+    @objc private func codexControlChanged(_ notification: Notification) {
+        guard let session = notification.object as? SSHSession else { return }
+        tabButtons.first { $0.sessionID == session.id }?.updateCodexControl()
     }
     func updateCommandTargets() {
         tabButtons.forEach { $0.updateCommandTarget(CommandTargetHighlights.presentation(for: $0.sessionID)) }

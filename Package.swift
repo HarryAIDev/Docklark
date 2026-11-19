@@ -18,6 +18,7 @@ products.append(.executable(name: "Docklark", targets: ["Docklark"]))
 targets.append(.executableTarget(
     name: "Docklark",
     dependencies: ["SessionCore", "CSafeFiles", .product(name: "SwiftTerm", package: "SwiftTerm")],
+    resources: [.copy("Resources/docklark")],
     linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Security")]
 ))
 targets.append(.testTarget(name: "DocklarkTests", dependencies: ["Docklark", "SessionCore", "CSafeFiles"]))

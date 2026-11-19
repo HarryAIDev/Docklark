@@ -71,6 +71,8 @@ public protocol TerminalViewDelegate: AnyObject {
      * - Parameter data: Slice of data that should be sent
      */
     func send (source: TerminalView, data: ArraySlice<UInt8>)
+    /// Device protocol responses, as distinct from keyboard and paste input.
+    func sendTerminalReply(source: TerminalView, data: ArraySlice<UInt8>)
   
     /**
      * Invoked when the terminal has been scrolled and the new position is provided
@@ -186,6 +188,7 @@ public protocol TerminalViewDelegate: AnyObject {
 }
 
 public extension TerminalViewDelegate {
+    func sendTerminalReply(source: TerminalView, data: ArraySlice<UInt8>) { send(source: source, data: data) }
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {}
 }
 #endif

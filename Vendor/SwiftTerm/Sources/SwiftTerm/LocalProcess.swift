@@ -317,6 +317,20 @@ public class LocalProcess {
         }
     }
 
+    /// Submit only bytes the live PTY accepts immediately. A host which must be able
+    /// to revoke the remainder keeps its own queue and serializes this with send(data:).
+    public func writeAvailableInput(_ bytes: ArraySlice<UInt8>) throws -> Int {
+        try session.withLock { state in
+            guard state.phase == .running, state.childfd >= 0 else { throw POSIXError(.ENXIO) }
+            let flags = fcntl(state.childfd, F_GETFL, 0)
+            guard flags >= 0, flags & O_NONBLOCK != 0 else { throw POSIXError(.ENXIO) }
+            let count = bytes.withUnsafeBytes { write(state.childfd, $0.baseAddress, $0.count) }
+            if count < 0, errno == EAGAIN || errno == EINTR { return 0 }
+            guard count >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return count
+        }
+    }
+
     /// Writes owned bytes to the PTY and completes exactly once. Success is
     /// the number of bytes written, not the number consumed by the child.
     /// The completion can run before this method returns when inactive or

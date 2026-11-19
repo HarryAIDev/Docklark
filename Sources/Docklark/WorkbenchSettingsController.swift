@@ -26,6 +26,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         }
     }
     private let catalog: CatalogStore
+    private let codexControl: CodexControlIntegration
     private let configuration: WorkbenchStore
     private let sessionProvider: (() -> SSHSession?)?
     private weak var workspace: SessionWindowController?
@@ -51,7 +52,8 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     private var session: SSHSession? { sessionProvider?() ?? allSessions.first { $0.id == sessionID } }
     private var allSessions: [SSHSession] { SessionMoveCoordinator.shared.registeredWorkspaces.filter { $0.store === catalog }.flatMap(\.sessions) }
     private var selectedID: UUID? { rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].0 : nil }
-    init(catalog: CatalogStore, sessionProvider: (() -> SSHSession?)? = nil) {
+    init(catalog: CatalogStore, codexControl: CodexControlIntegration = .shared, sessionProvider: (() -> SSHSession?)? = nil) {
+        self.codexControl = codexControl
         self.catalog = catalog; self.sessionProvider = sessionProvider; configuration = WorkbenchStore.forCatalog(catalog)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window); window.title = toolText("工作台设置与自动化", "Workbench settings & automation"); window.isReleasedWhenClosed = false; window.delegate = self
@@ -136,6 +138,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             rows = catalog.value.connections.map { ($0.id, $0.name, "\($0.username)@\($0.host):\($0.port)\n" + ConnectionFolder.displayPath($0.group)) }
         case .settings:
             rows = [(UUID(), toolText("推荐工具栏", "Recommended toolbar"), toolText("应用紧凑工具栏并显示常用入口。", "Use a compact toolbar with common actions.")),
+                    (UUID(), toolText("Codex 标签控制", "Codex tab control"), codexControl.startupError ?? toolText("开启后会安装本机 docklark-cli 与 Codex 技能。Codex 可在后台操作你点名的标签，你也可以同时输入。右键受控标签可结束控制。", "Installs the local docklark-cli and Codex skill. Codex can operate a named tab in the background while you type. End control from the tab menu.")),
                     (UUID(), toolText("终端键位", "Terminal keys"), toolText("可视化录入按键、发送文本或应用动作。", "Record keys and choose text or application actions.")),
                     (UUID(), toolText("显示与布局", "Display & layout"), toolText("收藏、工具栏、标签、监控、快捷命令和输入框均可独立显示。", "Control the visibility of favorites, toolbar, tabs, monitoring, quick commands and composer."))]
         }
@@ -239,6 +242,10 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             add(toolText("导出…", "Export…"), enabled: selectedID != nil && loadedLogID == selectedID) { [weak self] in self?.exportLog() }
         case .connection: add(toolText("编辑连接行为…", "Edit connection behavior…"), enabled: selectedID != nil) { [weak self] in self?.editConnectionBehavior() }
         case .settings:
+            let control = NSButton(checkboxWithTitle: toolText("Codex 标签控制", "Codex tab control"), target: self, action: #selector(toggleCodexControl(_:)))
+            control.identifier = .init("Docklark.Workbench.CodexTabControl")
+            control.state = codexControl.enabled ? .on : .off
+            actions.addArrangedSubview(control)
             add(toolText("应用推荐布局", "Apply recommended layout")) { [weak self] in
                 UserDefaults.standard.set(true, forKey: "Docklark.CompactToolbar")
                 NotificationCenter.default.post(name: .init("Docklark.ToolbarModeChanged"), object: nil)
@@ -249,6 +256,11 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
         }
     }
     @objc private func edit() { editSelected(new: false) }
+    @objc private func toggleCodexControl(_ sender: NSButton) {
+        do { try codexControl.setEnabled(sender.state == .on) }
+        catch { message(toolText("无法开启 Codex 标签控制", "Could not enable Codex tab control"), error.localizedDescription) }
+        reload()
+    }
     private func editSelected(new: Bool) {
         let id = new ? nil : selectedID
         switch page {

@@ -1516,7 +1516,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let capturedData = Array(data)
         onMain { [weak self] in
             guard let self else { return }
-            self.terminalDelegate?.send(source: self, data: capturedData[...])
+            self.terminalDelegate?.sendTerminalReply(source: self, data: capturedData[...])
         }
     }
         

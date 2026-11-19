@@ -63,6 +63,13 @@ enum WorkspaceTabMenus {
             let value = NSMenuItem(title: title, action: nil, keyEquivalent: ""); value.submenu = child; menu.addItem(value)
         }
         let session = workspace.session(id)
+        if let lease = session?.codexLease {
+            item(toolText("结束 Codex 控制", "End Codex control")) { workspace in
+                guard let target = workspace.session(id), target.codexLease === lease else { return }
+                target.endCodexControl()
+            }
+            menu.addItem(.separator())
+        }
         item(L10n.text("workspace_menu_definition.new_tab_quick_connect")) { $0.addHomeTab(nextTo: id) }
         item(L10n.text("workspace.duplicate_session"), enabled: workspace.canMove(id)) { _ = $0.duplicateTab(id) }
         menu.addItem(.separator())

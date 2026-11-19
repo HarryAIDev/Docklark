@@ -9,6 +9,8 @@ import OSLog
 @MainActor
 final class SSHSession: NSObject, TerminalViewDelegate {
     static let lifecycleChanged = Notification.Name("Docklark.SSHSessionLifecycleChanged")
+    static let codexControlChanged = Notification.Name("Docklark.CodexControlChanged")
+    private(set) var codexLease: CodexControlLease?
     let id = UUID()
     let tabAppearance = WorkspaceTabAppearance()
     private(set) var profile: ConnectionProfile
@@ -107,7 +109,12 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private static let transferLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Docklark", category: "ZMODEM")
     private(set) var transferDiagnostics: [ZTransferDiagnostic] = []
     private var timer: Timer?
-    private var outgoing: [[UInt8]] = []
+    private struct QueuedInput {
+        var bytes: ArraySlice<UInt8>
+        let lease: UUID?
+    }
+    private var outgoing: [QueuedInput] = []
+    private var codexWriteRetry: Task<Void, Never>?
     private var queuedBytes = 0
     private var writing = false
     private var generation = UUID()
@@ -149,6 +156,27 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     var isTransferring: Bool { state.isRemote && !disconnecting && transfer.isBusy && !transfer.hasFailed }
     var canAcceptInput: Bool { state.acceptsInput && process != nil && !disconnecting && auxiliaryBootstrap == nil && (!state.isRemote || !transfer.isBusy) }
     var canSendCommands: Bool { canAcceptInput && !isAIExecuting && (state == .connected || state == .local) }
+    var canAcceptCodexInput: Bool { canSendCommands }
+
+    func startCodexControl(_ lease: CodexControlLease) {
+        codexLease = lease
+        NotificationCenter.default.post(name: Self.codexControlChanged, object: self)
+    }
+    func endCodexControl(resumeWriter: Bool = true) {
+        guard let lease = codexLease else { return }
+        codexLease = nil
+        codexWriteRetry?.cancel(); codexWriteRetry = nil
+        for index in outgoing.indices.reversed() where outgoing[index].lease == lease.id {
+            queuedBytes -= outgoing.remove(at: index).bytes.count
+        }
+        NotificationCenter.default.post(name: Self.codexControlChanged, object: self)
+        if resumeWriter { pumpWriter() }
+    }
+    func writeCodexInput(_ bytes: [UInt8], lease: CodexControlLease) -> Bool {
+        guard codexLease === lease, inputGeneration == lease.generation, canAcceptCodexInput,
+              !bytes.isEmpty, queuedBytes + bytes.count <= 128 * 1024 else { return false }
+        return enqueue(bytes, owner: lease.id) && codexLease === lease
+    }
     var canUpload: Bool { !isAuxiliaryTool && state == .connected && canAcceptInput && !isAIExecuting }
     var canDisconnect: Bool { state.isRemote && !disconnecting }
     var isClosing: Bool { state == .switching || state == .closing }
@@ -304,7 +332,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 aiCommand = nil; operation.finish(.success(result)); onChanged?()
             }
         }
-        if !visible.isEmpty { terminal.feed(byteArray: visible[...]) }; onOutputChanged?()
+        if !visible.isEmpty { terminal.feed(byteArray: visible[...]); codexLease?.record(visible) }; onOutputChanged?()
         workbench?.consume(bytes)
         activity.recordOutput(generation: inputGeneration)
     }
@@ -318,6 +346,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     #endif
     private func transition(_ next: TerminalSessionState, _ text: String, newTarget: Bool = false) {
         if newTarget {
+            endCodexControl(resumeWriter: false)
             let previousTarget = monitoringGeneration
             state = next
             terminalTarget = TerminalTargetRoute(); targetEpoch = UUID()
@@ -339,6 +368,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         updateStatus(text)
     }
     private func clearWriter() {
+        codexWriteRetry?.cancel(); codexWriteRetry = nil
         generation = UUID(); outgoing = []; queuedBytes = 0; writing = false
     }
     private func environment() -> [String: String] {
@@ -738,7 +768,9 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 observeTargetCommand(text); terminalInputLine = Data(); terminalInputEdited = false
             } else { observeTypedTargetInput(Array(text.utf8)) }
         }
-        return enqueue(Array(text.utf8) + (execute ? [13] : []))
+        let accepted = enqueue(Array(text.utf8) + (execute ? [13] : []))
+        if accepted, !isAIExecuting { codexLease?.sharedInput() }
+        return accepted
     }
     private func observeTargetCommand(_ text: String) {
         let revision = terminalTarget.revision
@@ -780,21 +812,42 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         onChanged?()
     }
     @discardableResult
-    private func enqueue(_ bytes: [UInt8]) -> Bool {
+    private func enqueue(_ bytes: [UInt8], owner: UUID? = nil) -> Bool {
         guard state.acceptsInput, !disconnecting, process != nil, !bytes.isEmpty else { return false }
         guard queuedBytes + bytes.count <= 512 * 1024 else {
             interruptTransfer(L10n.text("ssh_session.send_queue_exceeded_the_limit_the_connection_was_stopped")); if state.isRemote { disconnect() } else { close() }; return false
         }
-        outgoing.append(bytes); queuedBytes += bytes.count; pumpWriter(); return true
+        outgoing.append(QueuedInput(bytes: bytes[...], lease: owner)); queuedBytes += bytes.count; pumpWriter(); return true
     }
     private func pumpWriter() {
-        guard !writing, !outgoing.isEmpty, let process, state.acceptsInput, !disconnecting else { return }
+        guard !writing, codexWriteRetry == nil, let process, state.acceptsInput, !disconnecting else { return }
+        while let head = outgoing.first, head.lease != nil {
+            guard canAcceptCodexInput, head.lease == codexLease?.id else { endCodexControl(); return }
+            do {
+                let count = try process.writeAvailableInput(head.bytes)
+                if count > 0 {
+                    outgoing[0].bytes = head.bytes.dropFirst(count); queuedBytes -= count
+                    let sent = Array(head.bytes.prefix(count))
+                    if outgoing[0].bytes.isEmpty { outgoing.removeFirst() }
+                    observeAcceptedInput(sent)
+                    activity.recordSent(generation: inputGeneration)
+                }
+                if count < head.bytes.count {
+                    codexWriteRetry = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(for: .milliseconds(15)) } catch { return }
+                        self?.codexWriteRetry = nil; self?.pumpWriter()
+                    }
+                    return
+                }
+            } catch { endCodexControl(); return }
+        }
+        guard !outgoing.isEmpty else { return }
         writing = true
-        let bytes = outgoing[0], ticket = generation, activityGeneration = inputGeneration
-        process.send(data: bytes[...]) { [weak self] result in
+        let bytes = outgoing[0].bytes, ticket = generation, activityGeneration = inputGeneration
+        process.send(data: bytes) { [weak self] result in
             Task { @MainActor in
                 guard let self, self.generation == ticket else { return }
-                if !self.outgoing.isEmpty { self.queuedBytes -= self.outgoing.removeFirst().count }
+                if !self.outgoing.isEmpty { self.queuedBytes -= self.outgoing.removeFirst().bytes.count }
                 self.writing = false
                 switch result {
                 case .success:
@@ -851,6 +904,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         transferState.consume(event, at: now)
         switch event {
         case let .started(upload):
+            if outgoing.contains(where: { $0.lease != nil }) { endCodexControl() }
             destination = nil; lastProgressUpdate = 0; transferDiagnostics.removeAll()
             if !upload { transferState.localDirectory = nil }
             publishTransfer()
@@ -951,26 +1005,35 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         var size = getWindowSize()
         _ = localProcess?.child.updateWindowSize(&size); _ = remoteProcess?.child.updateWindowSize(&size)
-        onChanged?(); onOutputChanged?()
+        codexLease?.changed(); onChanged?(); onOutputChanged?()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if receiveTerminalInput(data) { codexLease?.sharedInput() }
+    }
+    func sendTerminalReply(source: TerminalView, data: ArraySlice<UInt8>) {
+        _ = receiveTerminalInput(data)
+    }
+    private func receiveTerminalInput(_ data: ArraySlice<UInt8>) -> Bool {
         if isAIExecuting {
             if Array(data) == [3] { cancelAICommand(error: CancellationError(), interrupt: true) }
             else if aiCommand?.allowsInteractiveInput == true { _ = enqueue(Array(data)) }
             else { NSSound.beep() }
-            return
+            return false
         }
-        // Including terminal paste/control sequences: no ordinary input enters a transfer.
-        guard canAcceptInput else { return }
+        guard canAcceptInput else { return false }
+        let bytes = Array(data)
+        observeAcceptedInput(bytes)
+        return enqueue(bytes)
+    }
+    private func observeAcceptedInput(_ data: [UInt8]) {
         // Transient input observation prevents fast typing or wrapped lines from
         // outrunning remote echo. Nothing here supplies identity or is logged.
-        if state == .connected { observeTypedTargetInput(Array(data)) }
-        if data.last == 13 || data.last == 10 || Array(data) == [3] || Array(data) == [21] { hasPendingTerminalInput = false }
+        if state == .connected { observeTypedTargetInput(data) }
+        if data.last == 13 || data.last == 10 || data == [3] || data == [21] { hasPendingTerminalInput = false }
         else if !data.isEmpty { hasPendingTerminalInput = true }
-        enqueue(Array(data))
     }
     func executeAICommand(_ command: String, generation: UUID, timeout: TimeInterval = 30, allowsInteractiveInput: Bool = false, displayCommand: String? = nil) async throws -> AITerminalResult {
-        guard generation == inputGeneration, state == .connected, canSendCommands, !hasPendingTerminalInput else {
+        guard generation == inputGeneration, state == .connected, canSendCommands, codexLease == nil, !hasPendingTerminalInput else {
             throw AIError.toolDenied("当前终端不可执行命令、存在未提交输入，或已有 AI 命令正在运行。请回到空闲 Shell 提示符后重试。")
         }
         observeTargetCommand(command)
@@ -1067,7 +1130,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     func resetTerminal() {
         guard !isTransferring else { return }
         (terminal.window as? DocklarkWindow)?.cancelArrowKeys(for: terminal)
-        terminal.resetConnectionState(); shellIntegration = ShellIntegrationState()
+        terminal.resetConnectionState(); shellIntegration = ShellIntegrationState(); codexLease?.changed()
         onChanged?()
     }
     func navigateCommand(backward: Bool) {
@@ -1124,6 +1187,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             return
         }
         let completed = shellIntegration.consume(code: event.code, payload: String(decoding: event.payload, as: UTF8.self))
+        if completed { codexLease?.shellCompleted(shellIntegration.exitStatus) }
         if completed && preferences[.completionBell] { bell(source: terminal) }
         if event.code == 7 || completed { onChanged?() }
     }
