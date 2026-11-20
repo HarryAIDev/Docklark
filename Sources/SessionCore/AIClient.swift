@@ -103,10 +103,7 @@ public struct AIClient: Sendable {
                     try Task.checkCancellation()
                     if let status = failureStatus {
                         let object = (try? JSONSerialization.jsonObject(with: failureBody)) as? [String: Any]
-                        let error = object?["error"] as? [String: Any]
-                        let code = error?["code"] as? String ?? ""
-                        if ["insufficient_quota", "unsupported_parameter", "unsupported_value", "model_not_found"].contains(code) { throw AIError.service(status, code) }
-                        throw AIError.http(status)
+                        throw AIError.serviceFailure(from: object ?? [:], httpStatus: status)
                     }
                     guard decoder != nil else { throw AIError.invalidResponse }
                     for event in try decoder!.finish() { continuation.yield(event) }

@@ -22,7 +22,8 @@
 - 等待 `response.created` 后发送 `response.steer`。收到 `response.steer.accepted` 只更新交付状态，继续等待后续响应。
 - `response.incomplete(reason=steered)` 不是任务失败。跟踪自动后续响应，不额外发送重复的 `response.create` 或已接受的补充。
 - 如果需要客户端工具结果，回传全部真实或取消回执，并使用原响应 ID 继续；显式续答仍携带完整工具及指令配置。
-- 初始 WebSocket 请求在尚未创建响应前失败时，允许改用 HTTP。明确的 `steering_not_supported` 可采用兼容续答；断线或交付结果不确定时保留内容并停止，不自动重放。
+- 初次 WebSocket 建连失败可改用 HTTP。工具结果返回后，如果服务端在创建新响应前明确报告 `previous_response_not_found` 或 `websocket_connection_limit_reached`，Docklark 会通过同一供应商的 HTTP Responses 接口发送原问题、已完成的工具调用及对应回执，继续回答。每份回执只提交一次到恢复请求。运行中补充的交付结果不确定时，保留内容并停止。明确的 `steering_not_supported` 仍可采用兼容续答。
+- 内置助手会告诉模型本轮还可调用几次工具。超额批次中的所有工具均未执行，模型有一次机会根据已有结果缩小计划。运行日志中的 `ai / response_failed` 记录出错阶段、已使用的调用次数、已知错误码和恢复方式。
 
 **其他内置供应商** 继续使用现有五种 HTTP 协议。运行中补充由客户端取消生成并续答，不要求更换模型。兼容续答产生新模型请求，等待时间和 Token 用量取决于供应商；连接取消不保证供应商立即停止计费。
 

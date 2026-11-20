@@ -252,8 +252,11 @@ public struct AIResponseDecoder: Sendable {
     }
     private mutating func decode(_ data: Data) throws -> [AIStreamEvent] {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIError.invalidResponse }
-        guard value["error"] == nil || value["error"] is NSNull else { throw AIError.invalidResponse }
-        guard value["type"] as? String != "error" else { throw AIError.invalidResponse }
+        let type = value["type"] as? String
+        if type == "error" || (value["error"] != nil && !(value["error"] is NSNull))
+            || (kind == .openAIResponses && (type == "response.failed" || type == "response.error" || value["status"] as? String == "failed")) {
+            throw AIError.serviceFailure(from: value)
+        }
         tools?.consume(value, streaming: streaming)
         var result: [AIStreamEvent] = []
         func text(_ string: String?) { if let string, !string.isEmpty { result.append(.text(string)) } }
@@ -281,7 +284,6 @@ public struct AIResponseDecoder: Sendable {
         case .openAIResponses:
             let type = value["type"] as? String ?? ""
             if type == "response.output_text.delta" { text(value["delta"] as? String) }
-            if type == "response.failed" || type == "response.error" { throw AIError.invalidResponse }
             let response = (value["response"] as? [String: Any]) ?? value
             if !streaming {
                 for item in response["output"] as? [[String: Any]] ?? [] {

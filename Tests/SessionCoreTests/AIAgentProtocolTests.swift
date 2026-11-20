@@ -25,7 +25,9 @@ final class AIAgentProtocolTests: XCTestCase {
                 var decoder = AIResponseDecoder(kind: kind, streaming: false, captureTools: true)
                 _ = try decoder.consume(JSONSerialization.data(withJSONObject: value))
                 if count > AIToolPolicy.maximumCalls {
-                    XCTAssertThrowsError(try decoder.finish(), kind.rawValue)
+                    XCTAssertThrowsError(try decoder.finish(), kind.rawValue) {
+                        XCTAssertEqual($0 as? AIError, .toolCallLimit(requested: count, remaining: AIToolPolicy.maximumCalls))
+                    }
                 } else {
                     let events = try decoder.finish()
                     let turn = try XCTUnwrap(events.compactMap { if case .toolTurn(let turn) = $0 { return turn }; return nil }.first)

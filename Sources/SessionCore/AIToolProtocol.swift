@@ -185,8 +185,11 @@ struct AIToolAccumulator: @unchecked Sendable {
             }
         }
         guard !result.isEmpty else { return nil }
-        guard result.count <= AIToolPolicy.maximumCalls, Set(result.map(\.id)).count == result.count,
+        guard Set(result.map(\.id)).count == result.count,
               result.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 256 && !$0.name.isEmpty && $0.name.utf8.count <= 128 && $0.arguments.utf8.count <= 16384 }) else { throw AIError.invalidResponse }
+        guard result.count <= AIToolPolicy.maximumCalls else {
+            throw AIError.toolCallLimit(requested: result.count, remaining: AIToolPolicy.maximumCalls)
+        }
         let payload: Any = kind == .openAIChat || kind == .ollama ? message : items
         return .init(calls: result, payload: try JSONSerialization.data(withJSONObject: payload))
     }

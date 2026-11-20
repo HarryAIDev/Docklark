@@ -100,6 +100,25 @@ final class AIProtocolTests: XCTestCase {
             XCTAssertEqual(try decoder.finish(), [.text("OK"), .finished(.stop)])
         }
     }
+    func testResponsesErrorsKeepOnlyKnownCodesAcrossJSONAndSSE() throws {
+        let samples: [(String, Bool, AIError)] = [
+            (#"{"status":"failed","error":{"code":"server_error","message":"private-detail"}}"#, false, .service(nil, "server_error")),
+            (#"{"type":"response.failed","response":{"error":{"code":"insufficient_quota"}}}"#, true, .service(nil, "insufficient_quota")),
+            (#"{"type":"error","code":"rate_limit_exceeded","message":"private-detail"}"#, true, .service(nil, "rate_limit_exceeded")),
+            (#"{"type":"error","error":{"code":"private-detail","message":"private-detail"}}"#, true, .service(nil, "provider_error"))
+        ]
+        for (payload, streaming, expected) in samples {
+            var decoder = AIResponseDecoder(kind: .openAIResponses, streaming: streaming)
+            XCTAssertThrowsError(try {
+                _ = try decoder.consume(Data((streaming ? event(payload) : payload).utf8))
+                _ = try decoder.finish()
+            }()) { error in
+                XCTAssertEqual(error as? AIError, expected)
+                XCTAssertFalse(error.localizedDescription.contains("private-detail"))
+                XCTAssertFalse((error as? AIError)?.responseDiagnosticFields.values.contains("private-detail") == true)
+            }
+        }
+    }
     func testSSECommentsMultilineFramesAndIncompleteAnswers() throws {
         var decoder = AIResponseDecoder(kind: .openAIChat, streaming: true)
         let data = ": heartbeat\n\nevent: chunk\ndata: {\ndata: \"choices\": [{\"delta\":{\"content\":\"partial\"}}]}\n\n"

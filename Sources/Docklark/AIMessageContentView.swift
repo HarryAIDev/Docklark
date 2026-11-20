@@ -93,7 +93,7 @@ final class AIMessageContentView: NSView {
         if context.isHidden != hidesContext { context.isHidden = hidesContext }
         let contextText = "已附带上下文 · \(message.context.utf8.count) 字节"
         if context.stringValue != contextText { context.stringValue = contextText }
-        let hidesFooter = message.role == .user || message.status == .streaming
+        let hidesFooter = message.role == .user || message.status == .streaming || message.text.isEmpty
         if footer.isHidden != hidesFooter { footer.isHidden = hidesFooter }
         if message.role == .user {
             if userSurface == nil {
@@ -107,7 +107,8 @@ final class AIMessageContentView: NSView {
         }
         if userSurface != nil { clearBody(); userSurface = nil }
         var parts: [Part] = []
-        for part in AIMessagePart.parse(message.text.isEmpty ? "正在思考…" : message.text) {
+        let waitingForText = message.text.isEmpty && message.status == .streaming
+        for part in AIMessagePart.parse(waitingForText ? toolText("正在思考…", "Thinking…") : message.text) {
             switch part {
             case .text(let value):
                 for section in AIMarkdownSection.parse(value) {

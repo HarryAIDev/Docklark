@@ -56,6 +56,15 @@ public final class AIResponsesWebSocket {
     public var hasCreatedResponse: Bool { responseID != nil }
     public var canSteer: Bool { socket != nil && responseID != nil && responseActive && !awaitingContinuation && reader != nil }
     public init(factory: @escaping Factory) { self.factory = factory }
+    public func allowsHTTPFallback(after error: AIError, requestAccepted: Bool) -> Bool {
+        guard !requestAccepted, !awaitingContinuation else { return false }
+        switch error {
+        case .service(_, "previous_response_not_found"): return hasCreatedResponse
+        case .service(_, "websocket_connection_limit_reached"): return true
+        case .network, .invalidResponse, .incompleteResponse: return !hasCreatedResponse
+        default: return false
+        }
+    }
     public static func supports(_ provider: AIProviderConfiguration) -> Bool {
         guard provider.kind == .openAIResponses, provider.streaming, provider.model.lowercased().hasPrefix("gpt-6"),
               provider.endpointOverride.isEmpty, [.automatic, .bearer].contains(provider.authentication),
@@ -98,7 +107,11 @@ public final class AIResponsesWebSocket {
                             }
                             responseID = id; currentText = ""; responseActive = true; continuation.yield(.accepted); onReady?()
                         case "response.output_text.delta":
-                            if event["response_id"] as? String == responseID, let text = event["delta"] as? String { currentText += text; continuation.yield(.text(text)) }
+                            // The default lane also streams standard events carrying only an item_id.
+                            if responseActive, event["response_id"] == nil || event["response_id"] as? String == responseID,
+                               let text = event["delta"] as? String {
+                                currentText += text; continuation.yield(.text(text))
+                            }
                         case "response.steer.accepted": accepted?()
                         case "response.steer.failed":
                             let code = (event["error"] as? [String: Any])?["code"] as? String ?? ""
@@ -125,13 +138,16 @@ public final class AIResponsesWebSocket {
                             if awaitingContinuation || steered { nextIsContinuation = true; continue }
                             for item in events { if case .finished = item { continuation.yield(item) } }
                             continuation.finish(); return
-                        case "error", "response.failed": throw AIError.invalidResponse
+                        case "error", "response.failed", "response.error": throw AIError.serviceFailure(from: event)
                         default: break
                         }
                     }
                 } catch {
                     steering?.resume(throwing: AISteeringError.uncertain); steering = nil; accepted = nil
-                    continuation.finish(throwing: Task.isCancelled ? CancellationError() : error)
+                    if Task.isCancelled { continuation.finish(throwing: CancellationError()) }
+                    else if let error = error as? URLError { continuation.finish(throwing: AIError.network(error.errorCode)) }
+                    else if let error = error as? POSIXError { continuation.finish(throwing: AIError.network(Int(error.code.rawValue))) }
+                    else { continuation.finish(throwing: error) }
                 }
             }
             reader = task

@@ -199,7 +199,39 @@ public enum AIStreamEvent: Equatable, Sendable { case accepted, continuation, te
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
     case invalidConfiguration, invalidEndpoint, insecureEndpoint, missingKey, invalidResponse, incompleteResponse, responseTooLarge
     case invalidHistory, contextTooLarge, invalidCommand, http(Int), network(Int), storageUnavailable
-    case service(Int, String), toolDenied(String), modelCatalogRequiresOAuth, invalidAttachment, imageNotSupported, oauthUnavailable
+    case service(Int?, String), toolCallLimit(requested: Int, remaining: Int), toolDenied(String), modelCatalogRequiresOAuth, invalidAttachment, imageNotSupported, oauthUnavailable
+
+    // A provider's message or unknown code can echo request data. Only known codes leave the decoder.
+    private static let serviceCodes: Set<String> = [
+        "previous_response_not_found", "websocket_connection_limit_reached", "server_error",
+        "rate_limit_exceeded", "insufficient_quota", "invalid_api_key", "invalid_request_error",
+        "context_length_exceeded", "unsupported_parameter", "unsupported_value", "model_not_found"
+    ]
+    static func serviceFailure(from envelope: [String: Any], httpStatus: Int? = nil) -> AIError {
+        let response = envelope["response"] as? [String: Any]
+        let details = response?["error"] as? [String: Any] ?? envelope["error"] as? [String: Any] ?? envelope
+        let status = httpStatus ?? (envelope["status"] as? Int).flatMap { (400...599).contains($0) ? $0 : nil }
+        if let code = [details["code"], details["type"]].compactMap({ $0 as? String }).first(where: serviceCodes.contains) {
+            return .service(status, code)
+        }
+        return status.map(AIError.http) ?? .service(nil, "provider_error")
+    }
+    public var responseDiagnosticFields: [String: String] {
+        switch self {
+        case .service(let status, let code):
+            var fields = ["reason": "provider_error", "service_code": Self.serviceCodes.contains(code) ? code : "unknown"]
+            if let status { fields["http_status"] = String(status) }
+            return fields
+        case .http(let status): return ["reason": "http_error", "http_status": String(status)]
+        case .network(let code): return ["reason": "network_error", "network_code": String(code)]
+        case .toolCallLimit(let requested, let remaining):
+            return ["reason": "tool_call_limit", "requested_calls": String(requested), "remaining_calls": String(remaining)]
+        case .invalidResponse: return ["reason": "invalid_response"]
+        case .incompleteResponse: return ["reason": "incomplete_response"]
+        case .responseTooLarge: return ["reason": "response_too_large"]
+        default: return ["reason": "request_failed"]
+        }
+    }
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: "AI 配置无效，请检查模型、参数及请求头 / Invalid AI configuration."
@@ -210,7 +242,7 @@ public enum AIError: Error, LocalizedError, Equatable, Sendable {
         case .oauthUnavailable: "Google Cloud 登录已失效或未完成，请重新登录。聊天 Key 未改变。"
         case .missingKey: "请配置 API Key 或选择无需认证 / API key is missing."
         case .modelCatalogRequiresOAuth: "Google Cloud 模型目录需要 OAuth，请在供应商设置中登录 Google Cloud 后重新获取模型列表。聊天 Key 无需更换。"
-        case .invalidResponse: "响应格式与所选协议不匹配 / Unexpected API response."
+        case .invalidResponse: "无法解析本次 AI 响应 / Unexpected API response."
         case .incompleteResponse: "响应提前中断，命令尚未完整生成，请重试 / Incomplete response; retry before using commands."
         case .responseTooLarge: "响应超过大小限制，请缩小问题范围 / Response exceeded the size limit."
         case .invalidHistory: "聊天记录无效，原文件已保留 / Invalid conversation; original file preserved."
@@ -224,8 +256,15 @@ public enum AIError: Error, LocalizedError, Equatable, Sendable {
             case "insufficient_quota": "账户额度不足，请检查 API 余额与项目预算。"
             case "unsupported_parameter", "unsupported_value": "模型不支持当前参数，请在高级设置中清空温度等可选参数，或切换协议。"
             case "model_not_found": "当前 Key 无权使用此模型，请刷新列表并选择其他模型。"
-            default: "AI 请求失败（HTTP \(status)，\(code)）。请检查模型权限、地址与协议。"
+            case "invalid_api_key": "AI 服务拒绝了当前 API Key（invalid_api_key）。"
+            case "context_length_exceeded": "本次请求超出模型上下文窗口（context_length_exceeded）。"
+            case "rate_limit_exceeded": "AI 服务已限流（rate_limit_exceeded），请稍后重试。"
+            case "server_error": "AI 服务生成回答时出错（server_error），请稍后重试。"
+            case "previous_response_not_found", "websocket_connection_limit_reached": "AI 服务无法继续上一次响应（\(code)）。"
+            case "invalid_request_error": "AI 服务拒绝了本次请求（\(status.map { "HTTP \($0)，" } ?? "")invalid_request_error）。"
+            default: "AI 服务中断了本次响应，未提供可识别的错误码。"
             }
+        case .toolCallLimit(let requested, let remaining): "模型请求了 \(requested) 次工具调用，本轮剩余 \(remaining) 次。这批工具尚未执行。"
         case .toolDenied(let reason): reason
         }
     }

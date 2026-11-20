@@ -77,10 +77,13 @@ final class AISteeringTests: XCTestCase {
         addTeardownBlock { @MainActor in model.stopAll(); await model.flush(); try? FileManager.default.removeItem(at: root) }
         return model
     }
-    private func wait(_ predicate: () -> Bool) async throws {
+    private func wait(file: StaticString = #filePath, line: UInt = #line, _ predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(4)
         while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(predicate())
+        guard predicate() else {
+            XCTFail("Timed out waiting for the assistant", file: file, line: line)
+            throw AIError.incompleteResponse
+        }
     }
     func testAllFiveProtocolsAcceptMultipleUpdatesAndIgnoreCancelledReply() async throws {
         for kind in AIProtocolKind.allCases {
@@ -187,6 +190,117 @@ final class AISteeringTests: XCTestCase {
         XCTAssertEqual(model.active?.messages.last?.text, "只分析数据盘的结果")
         XCTAssertEqual(model.active?.messages.compactMap(\.delivery), [.sent])
         XCTAssertEqual(socket.sent.count, 2); XCTAssertEqual(transport.count, 0)
+    }
+    func testRejectedToolContinuationUsesCompletedReceiptsExactlyOnce() async throws {
+        let transport = SteeringTransport(), socket = SteeringSocket()
+        let model = try await fixture(.openAIResponses, transport: transport, socket: socket)
+        var executed: [String] = []
+        model.followTerminalDirectory()
+        model.directoryResolver = { _ in
+            .init(directory: "/fixture/conf.d", hostname: "fixture", username: "demo", process: "sh", pid: 42, tty: 1)
+        }
+        model.toolExecutor = { call, _, directory, _ in
+            XCTAssertEqual(directory, "/fixture/conf.d")
+            executed.append(call.id)
+            return .init(name: call.name, command: "", directory: directory, state: "完成", output: "example.conf")
+        }
+        XCTAssertTrue(model.send("列出配置文件"))
+        try await wait { socket.sent.count == 1 }
+        try socket.created("r1")
+        let items: [[String: Any]] = [
+            ["type": "reasoning", "id": "rs1", "encrypted_content": "opaque-fixture"],
+            ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "我先列目录。"]]],
+            ["type": "function_call", "call_id": "list1", "name": "list_directory", "arguments": #"{"path":"."}"#]
+        ]
+        try socket.emit(["type": "response.completed", "response": ["id": "r1", "status": "completed", "output": items]])
+        try await wait { socket.sent.count == 2 }
+        XCTAssertEqual(socket.sent[1]["previous_response_id"] as? String, "r1")
+        try socket.emit(["type": "error", "status": 400, "error": ["code": "previous_response_not_found"]])
+        try await wait { transport.count == 1 || !model.isGenerating }
+        guard transport.count == 1 else { return XCTFail("The rejected continuation must be rebuilt from its timeline") }
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try transport.body(0).utf8)) as? [String: Any])
+        XCTAssertNil(body["previous_response_id"])
+        XCTAssertEqual(body["store"] as? Bool, false)
+        let input = try XCTUnwrap(body["input"] as? [[String: Any]])
+        XCTAssertTrue((input.first?["content"] as? String)?.hasPrefix("列出配置文件") == true)
+        XCTAssertEqual(input.compactMap { $0["type"] as? String }, ["reasoning", "message", "function_call", "function_call_output"])
+        XCTAssertEqual(input.first { $0["type"] as? String == "reasoning" }?["encrypted_content"] as? String, "opaque-fixture")
+        XCTAssertEqual(input.last?["call_id"] as? String, "list1")
+        XCTAssertTrue((input.last?["output"] as? String)?.contains("example.conf") == true)
+        try transport.complete(0, kind: .openAIResponses, text: "目录中有 example.conf。")
+        try await wait { !model.isGenerating }
+        XCTAssertEqual(executed, ["list1"])
+        XCTAssertEqual(model.active?.messages.compactMap { $0.toolRecord?.name }, ["get_terminal_context", "list_directory"])
+        XCTAssertEqual(model.active?.messages.last?.text, "目录中有 example.conf。")
+        XCTAssertFalse(model.active?.messages.contains { $0.status != .complete } ?? true)
+    }
+    func testProviderFailureAfterOutputKeepsThePartialAnswerAndDoesNotReplay() async throws {
+        let transport = SteeringTransport(), socket = SteeringSocket()
+        let model = try await fixture(.openAIResponses, transport: transport, socket: socket)
+        XCTAssertTrue(model.send("查询")); try await wait { socket.sent.count == 1 }
+        try socket.created("r1")
+        try socket.emit(["type": "response.output_text.delta", "item_id": "msg1", "delta": "已有说明"])
+        try socket.emit(["type": "response.failed", "response": ["id": "r1", "status": "failed",
+                        "error": ["code": "server_error", "message": "private-provider-detail"]]])
+        try await wait { !model.isGenerating }
+        XCTAssertEqual(transport.count, 0)
+        XCTAssertEqual(model.active?.messages.last?.status, .failed)
+        XCTAssertEqual(model.active?.messages.last?.text, "已有说明")
+        XCTAssertTrue(model.notice.contains("server_error"))
+        XCTAssertFalse(model.notice.contains("private-provider-detail"))
+    }
+    func testRateLimitBeforeResponseCreationDoesNotResubmitTheQuestion() async throws {
+        let transport = SteeringTransport(), socket = SteeringSocket()
+        let model = try await fixture(.openAIResponses, transport: transport, socket: socket)
+        XCTAssertTrue(model.send("查询")); try await wait { socket.sent.count == 1 }
+        try socket.emit(["type": "error", "status": 429, "error": ["code": "rate_limit_exceeded"]])
+        try await wait { !model.isGenerating || transport.count > 0 }
+        XCTAssertFalse(model.isGenerating)
+        XCTAssertEqual(transport.count, 0)
+        XCTAssertTrue(model.notice.contains("rate_limit_exceeded"))
+    }
+    func testOversizedFollowUpBatchCanReplanUsingTheExistingResults() async throws {
+        let transport = SteeringTransport(), model = try await fixture(.openAIResponses, transport: transport)
+        var executions = 0
+        model.toolExecutor = { call, _, directory, _ in
+            executions += 1
+            return .init(name: call.name, command: "", directory: directory, state: "完成", output: "FIRST_RECEIPT")
+        }
+        XCTAssertTrue(model.send("汇总多个文件")); try await wait { transport.count == 1 }
+        try transport.complete(0, kind: .openAIResponses, calls: 1)
+        try await wait { transport.count == 2 }
+        try transport.complete(1, kind: .openAIResponses, calls: AIToolPolicy.maximumCalls + 1)
+        try await wait { transport.count == 3 || !model.isGenerating }
+        guard transport.count == 3 else { return XCTFail("Expected a smaller plan with the first receipt") }
+        XCTAssertEqual(executions, 1)
+        XCTAssertTrue(try transport.body(2).contains("FIRST_RECEIPT"))
+        try transport.complete(2, kind: .openAIResponses, calls: 2)
+        try await wait { transport.count == 4 }
+        try transport.complete(3, kind: .openAIResponses, text: "汇总完成")
+        try await wait { !model.isGenerating }
+        XCTAssertEqual(executions, 3)
+        XCTAssertEqual(model.active?.messages.last?.text, "汇总完成")
+    }
+    func testRepeatedPlanOverRemainingBudgetStopsWithoutExecutingTheBatch() async throws {
+        let transport = SteeringTransport(), model = try await fixture(.openAIResponses, transport: transport)
+        var executions = 0
+        model.toolExecutor = { call, _, directory, _ in
+            executions += 1
+            return .init(name: call.name, command: "", directory: directory, state: "完成")
+        }
+        let limit = AIToolPolicy.maximumCalls
+        XCTAssertTrue(model.send("汇总多个文件")); try await wait { transport.count == 1 }
+        try transport.complete(0, kind: .openAIResponses, calls: 1)
+        for request in 1...2 {
+            try await wait { transport.count > request || !model.isGenerating }
+            guard transport.count > request else { return XCTFail("Expected the next planning request") }
+            XCTAssertTrue(try transport.body(request).contains("Tool calls remaining for this task: \(limit - 1)"))
+            try transport.complete(request, kind: .openAIResponses, calls: limit)
+        }
+        try await wait { !model.isGenerating || transport.count > 3 }
+        XCTAssertEqual(transport.count, 3)
+        XCTAssertEqual(executions, 1)
+        XCTAssertTrue(model.notice.contains(AIError.toolCallLimit(requested: limit, remaining: limit - 1).localizedDescription))
     }
     func testExplicitNativeRejectionFallsBackButUncertainDeliveryDoesNotReplay() async throws {
         for unsupported in [true, false] {

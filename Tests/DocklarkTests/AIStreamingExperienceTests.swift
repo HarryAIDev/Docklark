@@ -60,6 +60,23 @@ final class AIStreamingExperienceTests: XCTestCase {
         XCTAssertLessThanOrEqual(table.rect(ofRow: 2).maxY, scroll.documentVisibleRect.maxY + 0.5)
         XCTAssertFalse(scroll.hasHorizontalScroller)
     }
+    func testEmptyAssistantRowOnlyShowsThinkingWhileStreaming() {
+        _ = NSApplication.shared
+        var message = AIMessage(role: .assistant, text: "", status: .streaming)
+        let row = AIMessageRow(message: message, stage: { _, _ in }, save: { _ in }, execute: { _, _ in })
+        func showsThinking() -> Bool {
+            descendants(row).compactMap { $0 as? NSTextField }.contains {
+                $0.stringValue.contains(toolText("正在思考…", "Thinking…")) && !$0.isHiddenOrHasHiddenAncestor
+            }
+        }
+        XCTAssertTrue(showsThinking())
+        for status in [AIMessageStatus.failed, .interrupted, .truncated, .complete] {
+            message.status = status
+            row.update(message)
+            XCTAssertFalse(showsThinking())
+            XCTAssertFalse(descendants(row).compactMap { $0 as? NSButton }.contains { !$0.isHiddenOrHasHiddenAncestor })
+        }
+    }
     func testDisplayUpdatesCoalesceAndCompletionFlushesWithoutDelayedReplay() async throws {
         var calls = 0
         let display = AIFrameCoalescer { calls += 1 }
