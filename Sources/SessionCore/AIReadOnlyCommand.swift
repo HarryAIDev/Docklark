@@ -1,21 +1,39 @@
 import Foundation
 
-/// A deliberately small argv grammar. Every argument is re-quoted and no Shell
-/// expansion, pipelines, redirects, scripts, pagers, or executable file input is allowed.
+/// A deliberately small argv grammar. Single queries are re-quoted. The separate
+/// log filter passes validated argument arrays directly to grep and tail.
 public enum AIReadOnlyCommand {
     public static func arguments(_ text: String) throws -> [String] {
+        let stages = try pipeline(text)
+        guard stages.count == 1 else { throw AIError.invalidCommand }
+        return stages[0]
+    }
+
+    /// Only the log filter accepts more than one stage. A quoted pipe belongs to the pattern.
+    private static func pipeline(_ text: String) throws -> [[String]] {
         guard !text.isEmpty, text.utf8.count <= 4096 else { throw AIError.invalidCommand }
+        var stages: [[String]] = []
         var words: [String] = [], word = "", quote: Character?, escaped = false, started = false
         for c in text {
             guard !c.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw AIError.invalidCommand }
-            if escaped { word.append(c); escaped = false; started = true; continue }
+            if escaped {
+                // In double quotes, regex escapes such as "\." keep their backslash.
+                if quote == "\"", !["\"", "\\", "$", "`"].contains(c) { word.append("\\") }
+                word.append(c); escaped = false; started = true; continue
+            }
             if let q = quote {
                 if c == q { quote = nil } else if c == "\\" && q == "\"" { escaped = true } else { word.append(c) }
                 continue
             }
             if c == "'" || c == "\"" { quote = c; started = true }
             else if c == "\\" { escaped = true; started = true }
-            else if c == " " { if started { words.append(word); word = ""; started = false } }
+            else if c == " " || c == "|" {
+                if started { words.append(word); word = ""; started = false }
+                if c == "|" {
+                    guard !words.isEmpty, words.count <= 32, stages.count < 2 else { throw AIError.invalidCommand }
+                    stages.append(words); words = []
+                }
+            }
             else {
                 guard !";&|<>`$(){}*?[]!#".contains(c) else { throw AIError.invalidCommand }
                 word.append(c); started = true
@@ -24,7 +42,32 @@ public enum AIReadOnlyCommand {
         guard quote == nil, !escaped else { throw AIError.invalidCommand }
         if started { words.append(word) }
         guard !words.isEmpty, words.count <= 32 else { throw AIError.invalidCommand }
-        return words
+        return stages + [words]
+    }
+
+    /// Rebuild a bounded grep [| grep] | tail pipeline. The file is supplied only
+    /// through the verified file descriptor used by the other read-only file tools.
+    static func logFilter(_ text: String) -> (path: String, commands: [[String]])? {
+        guard var stages = try? pipeline(text), stages.count >= 2, stages[0].count >= 3 else { return nil }
+        let tail = stages.removeLast()
+        guard tail.first == "tail" else { return nil }
+        let count: String
+        if tail.count == 2, tail[1].hasPrefix("-") { count = String(tail[1].dropFirst()) }
+        else if tail.count == 3, tail[1] == "-n" { count = tail[2] }
+        else { return nil }
+        guard let lines = Int(count), String(lines) == count, (1...200).contains(lines) else { return nil }
+        let path = stages[0].removeLast()
+        guard path.hasSuffix(".log"), !path.hasPrefix("-"), !path.hasPrefix("."), !path.contains("/") else { return nil }
+        var commands: [[String]] = []
+        for stage in stages {
+            guard stage.first == "grep", stage.count >= 2, let pattern = stage.last,
+                  !pattern.isEmpty, !pattern.hasPrefix("-") else { return nil }
+            let flags = stage.dropFirst().dropLast()
+            guard flags.allSatisfy({ $0.hasPrefix("-") && $0.count > 1 && $0.dropFirst().allSatisfy("iaEFnvwx".contains) }) else { return nil }
+            commands.append(["grep"] + flags + ["--", pattern])
+        }
+        commands.append(["tail", "-n", count])
+        return (path, commands)
     }
     public static func validatedArguments(_ text: String) throws -> [String] {
         let words = try arguments(text), name = words[0], args = Array(words.dropFirst())
@@ -56,7 +99,7 @@ public enum AIReadOnlyCommand {
             }
         default: valid = false
         }
-        guard valid else { throw AIError.toolDenied("此命令不在自动只读查询范围内。请使用专用文件工具，拆成单条只读命令，或通过 propose_command 请求确认。") }
+        guard valid else { throw AIError.toolDenied("此命令不在只读查询范围内。请使用专用文件工具，拆成单条只读命令，或通过 propose_command 按当前权限执行。") }
         return words
     }
     public static func command(_ text: String, directory: String) throws -> String {

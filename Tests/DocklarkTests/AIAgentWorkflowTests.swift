@@ -76,7 +76,8 @@ final class AIAgentWorkflowTests: XCTestCase {
         try model.confirmDirectory("/tmp")
         var executed: [String] = [], starts = 0
         model.onTaskStarting = { bound in XCTAssertEqual(bound, target); starts += 1 }
-        model.toolExecutor = { call, bound, root, _ in
+        model.toolExecutor = { execution, bound in
+            let call = execution.call, root = execution.directory
             XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp"); executed.append(call.name)
             return .init(name: call.name, command: "fixture read-only query", directory: root, state: "完成 · exit 0 · 当前终端", output: "ACTUAL_" + call.name)
         }
@@ -102,7 +103,9 @@ final class AIAgentWorkflowTests: XCTestCase {
         let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
         model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: "")); try model.confirmDirectory("/tmp")
         var executed: [String] = []
-        model.toolExecutor = { call, _, root, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, root = execution.directory
+            XCTAssertEqual(execution.requiresConfirmation, call.name == "propose_command")
             executed.append(call.name)
             return .init(name: call.name, command: "fixture", directory: root, state: "完成 · exit 0 · 当前终端", output: call.name == "read_text" ? "test" : "")
         }
@@ -113,6 +116,53 @@ final class AIAgentWorkflowTests: XCTestCase {
         XCTAssertEqual(transport.bodies.count, 4); XCTAssertEqual(model.active?.messages.last?.text, "已读取并核验测试内容。")
         XCTAssertTrue(String(decoding: transport.bodies[1], as: UTF8.self).contains("confirmation is not pending"))
         XCTAssertFalse(model.active!.messages.contains { $0.text == "等待您确认执行。" }); await model.flush()
+    }
+    func testTrustedToolAndCodeBlockSkipApprovalWithoutClaimingUserApproval() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-trust-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIStore(directory: directory, vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-5-mini"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let transport = AgentFixtureTransport(tool: "propose_command", arguments: #"{"command":"printf test > fixture.txt","purpose":"test"}"#)
+        let model = AIAssistantModel(store: store, client: AIClient(transport: transport))
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: ""))
+        try model.confirmDirectory("/tmp")
+        var confirmations: [Bool] = [], states: [String] = []
+        model.toolExecutor = { [weak model] execution, _ in
+            confirmations.append(execution.requiresConfirmation)
+            states.append(model?.active?.messages.last?.toolRecord?.state ?? "")
+            return .init(name: execution.call.name, command: execution.displayCommand, directory: execution.directory, state: "完成 · exit 0")
+        }
+        func finish() async throws {
+            let deadline = Date().addingTimeInterval(4)
+            while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.isGenerating)
+        }
+        model.agentMode = .trusted
+        XCTAssertTrue(model.send("创建测试文件"))
+        try await finish()
+        let body = String(decoding: try XCTUnwrap(transport.bodies.last), as: UTF8.self)
+        XCTAssertTrue(body.contains("without an approval prompt"))
+        XCTAssertFalse(body.contains("Approval: granted")); XCTAssertFalse(body.contains("Never executes without approval"))
+        XCTAssertTrue(body.contains("confirmation is not pending"))
+        model.retryLastQuestion()
+        XCTAssertFalse(model.isGenerating); XCTAssertTrue(model.notice.contains("不能一键重放"))
+        let old = AITerminalTarget(workspaceID: target.workspaceID, sessionID: target.sessionID, generation: UUID(), endpoint: target.endpoint)
+        for (mode, origin) in [(AIAgentMode.trusted, target), (.trusted, old), (.confirm, target), (.readOnly, target), (.suggest, target)] {
+            model.agentMode = mode
+            model.executeCommand("printf test > example.txt", target: target, directory: "/tmp", sourceTarget: origin)
+            try await finish()
+        }
+        XCTAssertEqual(confirmations, [false, false, true, true, true, true])
+        XCTAssertEqual(states, ["执行中", "执行中", "等待确认", "等待确认", "等待确认", "等待确认"])
+        model.agentMode = .readOnly
+        model.executeCommand("grep -iaE 'sdk version|firmware' out.log | tail -6", target: target, directory: "/tmp", sourceTarget: target)
+        try await finish()
+        XCTAssertEqual(confirmations.last, false)
+        XCTAssertEqual(states.last, "执行中")
+        XCTAssertEqual(model.active?.messages.last?.toolRecord?.isReadOnly, true)
+        await model.flush()
     }
     func testToolResultsAreReplayedAndModelsSwitchWithoutCredentialRotation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-workflow-" + UUID().uuidString)
@@ -126,7 +176,8 @@ final class AIAgentWorkflowTests: XCTestCase {
         model.follow(.init(target: target, profileID: nil, endpoint: "entry-host", title: "test", context: "entry"))
         try model.confirmDirectory("/tmp")
         var count = 0
-        model.toolExecutor = { call, bound, root, _ in
+        model.toolExecutor = { execution, bound in
+            let call = execution.call, root = execution.directory
             XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp"); XCTAssertEqual(call.name, "get_disk_usage"); count += 1
             return .init(name: call.name, command: "df -Pk", directory: root, state: "完成", output: "ACTUAL_CAPACITY_RESULT")
         }
@@ -164,7 +215,8 @@ final class AIAgentWorkflowTests: XCTestCase {
         let reconnected = AITerminalTarget(workspaceID: target.workspaceID, sessionID: target.sessionID, generation: UUID(), endpoint: "host")
         model.follow(.init(target: reconnected, profileID: nil, endpoint: "host", title: "test", context: ""))
         XCTAssertNil(model.confirmedDirectory)
-        do { _ = try await AIRemoteExecutor(workspace: workspace).execute(.init(id: "c", name: "get_environment", arguments: "{}"), target: target, directory: "/tmp"); XCTFail("Stale session must be denied") }
+        let execution = try AIToolExecution(.init(id: "c", name: "get_environment", arguments: "{}"), directory: "/tmp", mode: .trusted)
+        do { _ = try await AIRemoteExecutor(workspace: workspace).execute(execution, target: target); XCTFail("Stale session must be denied") }
         catch { XCTAssertTrue(error.localizedDescription.contains("会话")) }
     }
 }
@@ -239,7 +291,8 @@ extension AIAgentWorkflowTests {
         let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture-host")
         model.follow(.init(target: target, profileID: nil, endpoint: "fixture-host", title: "fixture", context: ""))
         try model.confirmDirectory("/tmp")
-        model.toolExecutor = { call, _, root, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, root = execution.directory
             XCTAssertEqual(call.name, "propose_command")
             return AIToolRecord(name: call.name, command: try call.parameters()["command"] ?? "", directory: root,
                 state: "已拒绝 · 未执行", output: "用户拒绝执行此命令。", approvalDenied: true)
@@ -277,8 +330,9 @@ extension AIAgentWorkflowTests {
             try await Task.sleep(for: .milliseconds(30))
             return .init(directory: "/tmp/中文 project", hostname: "first-host", username: "demo", process: "bash", pid: 42, tty: 1)
         }
-        model.toolExecutor = { _, bound, root, confirm in
-            XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp/中文 project"); XCTAssertFalse(confirm); queries += 1
+        model.toolExecutor = { execution, bound in
+            let root = execution.directory
+            XCTAssertEqual(bound, target); XCTAssertEqual(root, "/tmp/中文 project"); XCTAssertFalse(execution.requiresConfirmation); queries += 1
             return .init(name: "get_disk_usage", command: "df -Pk", directory: root, state: "完成", output: "ACTUAL_RESULT")
         }
         XCTAssertTrue(model.send("查一下当前目录和磁盘"))
@@ -305,7 +359,7 @@ extension AIAgentWorkflowTests {
         let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "nested-host")
         model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "nested", context: ""))
         model.directoryResolver = { _ in throw AIError.toolDenied("Nested SSH") }
-        model.toolExecutor = { _, _, _, _ in XCTFail("Unverified target must not execute"); throw CancellationError() }
+        model.toolExecutor = { _, _ in XCTFail("Unverified target must not execute"); throw CancellationError() }
         XCTAssertTrue(model.send("列出当前目录"))
         let deadline = Date().addingTimeInterval(5)
         while model.isGenerating && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
@@ -325,8 +379,9 @@ extension AIAgentWorkflowTests {
         try model.confirmDirectory("/srv/project"); model.agentMode = .confirm
         model.directoryResolver = { _ in XCTFail("Fixed scope must not be replaced by cwd"); throw CancellationError() }
         var executed = false
-        model.toolExecutor = { _, _, root, confirm in
-            XCTAssertEqual(root, "/srv/project"); XCTAssertTrue(confirm); executed = true
+        model.toolExecutor = { execution, _ in
+            let root = execution.directory
+            XCTAssertEqual(root, "/srv/project"); XCTAssertTrue(execution.requiresConfirmation); executed = true
             return .init(name: "get_disk_usage", command: "df -Pk", directory: root, state: "完成", output: "OK")
         }
         XCTAssertTrue(model.send("查磁盘")); model.agentMode = .readOnly

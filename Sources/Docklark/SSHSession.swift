@@ -91,6 +91,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private(set) var shellIntegration = ShellIntegrationState()
     private var aiCommand: AITerminalOperation?
     var isAIExecuting: Bool { aiCommand != nil }
+    private var acceptsAIInput: Bool { aiCommand?.allowsInteractiveInput == true && aiCommand?.capture.hasStarted == true }
     private(set) var hasPendingTerminalInput = false
     private var lastBell = -TimeInterval.infinity
     private var clipboardPromptActive = false
@@ -112,6 +113,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private struct QueuedInput {
         var bytes: ArraySlice<UInt8>
         let lease: UUID?
+        let aiOperation: UUID?
     }
     private var outgoing: [QueuedInput] = []
     private var codexWriteRetry: Task<Void, Never>?
@@ -257,7 +259,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         terminal.terminalDelegate = self
         terminal.onHistoryChanged = { [weak self] in self?.onOutputChanged?() }
         terminal.notifyUpdateChanges = true
-        terminal.canPaste = { [weak self] in self?.canAcceptInput == true && (self?.isAIExecuting == false || self?.aiCommand?.allowsInteractiveInput == true) }
+        terminal.canPaste = { [weak self] in self?.canAcceptInput == true && (self?.isAIExecuting == false || self?.acceptsAIInput == true) }
         terminal.canUpload = { [weak self] in self?.canUpload == true }
         terminal.canReconnect = { [weak self] in self?.isClosing == false }
         terminal.canDisconnect = { [weak self] in self?.canDisconnect == true }
@@ -768,7 +770,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 observeTargetCommand(text); terminalInputLine = Data(); terminalInputEdited = false
             } else { observeTypedTargetInput(Array(text.utf8)) }
         }
-        let accepted = enqueue(Array(text.utf8) + (execute ? [13] : []))
+        let accepted = enqueue(Array(text.utf8) + (execute ? [13] : []), aiOperation: aiCommand?.id)
         if accepted, !isAIExecuting { codexLease?.sharedInput() }
         return accepted
     }
@@ -812,15 +814,20 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         onChanged?()
     }
     @discardableResult
-    private func enqueue(_ bytes: [UInt8], owner: UUID? = nil) -> Bool {
+    private func enqueue(_ bytes: [UInt8], owner: UUID? = nil, aiOperation: UUID? = nil) -> Bool {
         guard state.acceptsInput, !disconnecting, process != nil, !bytes.isEmpty else { return false }
         guard queuedBytes + bytes.count <= 512 * 1024 else {
             interruptTransfer(L10n.text("ssh_session.send_queue_exceeded_the_limit_the_connection_was_stopped")); if state.isRemote { disconnect() } else { close() }; return false
         }
-        outgoing.append(QueuedInput(bytes: bytes[...], lease: owner)); queuedBytes += bytes.count; pumpWriter(); return true
+        outgoing.append(QueuedInput(bytes: bytes[...], lease: owner, aiOperation: aiOperation)); queuedBytes += bytes.count; pumpWriter(); return true
     }
     private func pumpWriter() {
         guard !writing, codexWriteRetry == nil, let process, state.acceptsInput, !disconnecting else { return }
+        // Cancellation can race a partial write. Discard the remaining payload,
+        // including its final Return, before forwarding the interrupt.
+        while let operation = outgoing.first?.aiOperation, operation != aiCommand?.id {
+            queuedBytes -= outgoing.removeFirst().bytes.count
+        }
         while let head = outgoing.first, head.lease != nil {
             guard canAcceptCodexInput, head.lease == codexLease?.id else { endCodexControl(); return }
             do {
@@ -841,13 +848,22 @@ final class SSHSession: NSObject, TerminalViewDelegate {
                 }
             } catch { endCodexControl(); return }
         }
-        guard !outgoing.isEmpty else { return }
+        guard let head = outgoing.first else { return }
         writing = true
-        let bytes = outgoing[0].bytes, ticket = generation, activityGeneration = inputGeneration
+        // A burst of continuation lines can overrun an interactive SSH PTY's
+        // input buffer. Keep the AI payload at the front of the FIFO until sent.
+        let bytes = head.aiOperation == nil ? head.bytes : head.bytes.prefix(512)
+        let ticket = generation, activityGeneration = inputGeneration
         process.send(data: bytes) { [weak self] result in
             Task { @MainActor in
                 guard let self, self.generation == ticket else { return }
-                if !self.outgoing.isEmpty { self.queuedBytes -= self.outgoing.removeFirst().bytes.count }
+                if case .success = result, bytes.count < head.bytes.count {
+                    self.outgoing[0].bytes = head.bytes.dropFirst(bytes.count); self.queuedBytes -= bytes.count
+                    try? await Task.sleep(for: .milliseconds(15))
+                    guard self.generation == ticket else { return }
+                } else if !self.outgoing.isEmpty {
+                    self.queuedBytes -= self.outgoing.removeFirst().bytes.count
+                }
                 self.writing = false
                 switch result {
                 case .success:
@@ -1016,7 +1032,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
     private func receiveTerminalInput(_ data: ArraySlice<UInt8>) -> Bool {
         if isAIExecuting {
             if Array(data) == [3] { cancelAICommand(error: CancellationError(), interrupt: true) }
-            else if aiCommand?.allowsInteractiveInput == true { _ = enqueue(Array(data)) }
+            else if acceptsAIInput { _ = enqueue(Array(data)) }
             else { NSSound.beep() }
             return false
         }

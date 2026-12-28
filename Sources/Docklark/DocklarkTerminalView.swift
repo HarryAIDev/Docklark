@@ -154,7 +154,8 @@ final class DocklarkTerminalView: TerminalView {
         if let text = getSelection(), !text.isEmpty, let workspace = window?.windowController as? SessionWindowController,
            let session = workspace.sessions.first(where: { $0.terminal === self }) {
             let target = AITerminalTarget(workspaceID: workspace.workspaceID, sessionID: session.id, generation: session.inputGeneration,
-                                          endpoint: session.state == .local ? "local:macOS" : session.monitoringEndpointLabel)
+                                          endpoint: session.state == .local ? "local:macOS" : session.monitoringEndpointLabel,
+                                          routeGeneration: session.monitoringGeneration)
             menu.addItem(ActionMenuItem(toolText("添加到 AI 助手…", "Ask AI about selection…")) { [weak workspace] in
                 workspace?.toolPanels?.showAssistant(selection: text, target: target)
             })

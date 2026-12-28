@@ -34,6 +34,7 @@ public struct AIToolRecord: Codable, Equatable, Sendable {
     public var state: String
     public var output: String
     public var approvalDenied: Bool?
+    public var isReadOnly: Bool?
     public var arguments: String?
     public var callID: String?
     public var actualTarget: String?

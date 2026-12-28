@@ -129,7 +129,8 @@ final class AISteeringTests: XCTestCase {
         for kind in AIProtocolKind.allCases {
             let transport = SteeringTransport(), model = try await fixture(kind, transport: transport)
             var started = false, release = false, cancelled = false, executions = 0
-            model.toolExecutor = { call, target, root, _ in
+            model.toolExecutor = { execution, target in
+                let call = execution.call, root = execution.directory
                 XCTAssertEqual(target.endpoint, "fixture-server"); XCTAssertEqual(root, "/fixture")
                 executions += 1; started = true
                 do { while !release { try await Task.sleep(for: .milliseconds(5)) } }
@@ -153,18 +154,20 @@ final class AISteeringTests: XCTestCase {
     func testWriteCannotBeReplayedAfterUserUpdate() async throws {
         let transport = SteeringTransport(), model = try await fixture(transport: transport)
         var writes = 0
-        model.toolExecutor = { call, _, root, _ in writes += 1; return .init(name: call.name, command: "touch isolated-fixture", directory: root, state: "完成 · exit 0", output: "WRITE_ALREADY_DONE") }
+        model.toolExecutor = { execution, _ in writes += 1; return .init(name: execution.call.name, command: "touch isolated-fixture", directory: execution.directory, state: "完成 · exit 0", output: "WRITE_ALREADY_DONE") }
         XCTAssertTrue(model.send("执行测试修改")); try await wait { transport.count == 1 }
         try transport.complete(0, kind: .openAIChat, calls: 1, write: true); try await wait { transport.count == 2 }
         XCTAssertTrue(model.send("继续核验")); try await wait { transport.count == 3 }
         XCTAssertTrue(try transport.body(2).contains("WRITE_ALREADY_DONE"))
         try transport.complete(2, kind: .openAIChat, calls: 1, write: true); try await wait { !model.isGenerating }
         XCTAssertEqual(writes, 1); XCTAssertTrue(model.notice.contains("重复执行"))
+        XCTAssertEqual(model.active?.messages.last?.toolRecord?.state, "已取消 · 未执行")
+        XCTAssertFalse(model.active?.messages.contains { $0.status == .streaming } == true)
     }
     func testStopCancelsQueuedInputAndRestoredHistoryDoesNotAutomaticallySendIt() async throws {
         let transport = SteeringTransport(), model = try await fixture(transport: transport)
         var running = false
-        model.toolExecutor = { _, _, _, _ in running = true; try await Task.sleep(for: .seconds(10)); throw CancellationError() }
+        model.toolExecutor = { _, _ in running = true; try await Task.sleep(for: .seconds(10)); throw CancellationError() }
         XCTAssertTrue(model.send("查询")); try await wait { transport.count == 1 }
         try transport.complete(0, kind: .openAIChat, calls: 2); try await wait { running }
         XCTAssertTrue(model.send("尚未提交的补充"))
@@ -199,7 +202,8 @@ final class AISteeringTests: XCTestCase {
         model.directoryResolver = { _ in
             .init(directory: "/fixture/conf.d", hostname: "fixture", username: "demo", process: "sh", pid: 42, tty: 1)
         }
-        model.toolExecutor = { call, _, directory, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, directory = execution.directory
             XCTAssertEqual(directory, "/fixture/conf.d")
             executed.append(call.id)
             return .init(name: call.name, command: "", directory: directory, state: "完成", output: "example.conf")
@@ -262,7 +266,8 @@ final class AISteeringTests: XCTestCase {
     func testOversizedFollowUpBatchCanReplanUsingTheExistingResults() async throws {
         let transport = SteeringTransport(), model = try await fixture(.openAIResponses, transport: transport)
         var executions = 0
-        model.toolExecutor = { call, _, directory, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, directory = execution.directory
             executions += 1
             return .init(name: call.name, command: "", directory: directory, state: "完成", output: "FIRST_RECEIPT")
         }
@@ -284,7 +289,8 @@ final class AISteeringTests: XCTestCase {
     func testRepeatedPlanOverRemainingBudgetStopsWithoutExecutingTheBatch() async throws {
         let transport = SteeringTransport(), model = try await fixture(.openAIResponses, transport: transport)
         var executions = 0
-        model.toolExecutor = { call, _, directory, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, directory = execution.directory
             executions += 1
             return .init(name: call.name, command: "", directory: directory, state: "完成")
         }
@@ -326,7 +332,7 @@ final class AISteeringTests: XCTestCase {
         let transport = SteeringTransport(), socket = SteeringSocket()
         let model = try await fixture(.openAIResponses, transport: transport, socket: socket)
         var executions = 0
-        model.toolExecutor = { _, _, _, _ in executions += 1; throw AIError.invalidCommand }
+        model.toolExecutor = { _, _ in executions += 1; throw AIError.invalidCommand }
         XCTAssertTrue(model.send("检查磁盘")); try await wait { socket.sent.count == 1 }
         try socket.created("r1"); try socket.delta("r1", "准备查询")
         try await wait { model.active?.messages.last?.text == "准备查询" }

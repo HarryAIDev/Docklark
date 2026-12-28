@@ -235,7 +235,7 @@ final class CodexAgentRun {
             }
             client.onExit = { [weak self] error in self?.finish(.failure(error)) }
             let specs: [[String: Any]] = tools.map { tool in ["type": "function", "name": "docklark_" + tool.name, "description": tool.description, "inputSchema": ["type": "object", "properties": tool.parameters.mapValues { ["type": "string", "description": $0] }, "required": Array(tool.parameters.keys).sorted(), "additionalProperties": false]] }
-            let thread = try await client.request("thread/start", ["model": provider.model, "cwd": client.home.appendingPathComponent("workspace").path, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never", "allowProviderModelFallback": false, "dynamicTools": specs, "baseInstructions": instructions + "\nYou are integrated in Docklark. The local cwd is an empty app-owned scratch area, NOT the SSH working directory. Use only docklark_ tools for server operations. Tool names carry the docklark_ prefix. Do not use local shell, files, external agents or web tools. Native approvals are handled by docklark_propose_command; its response reports the executed result, not a pending approval."])
+            let thread = try await client.request("thread/start", ["model": provider.model, "cwd": client.home.appendingPathComponent("workspace").path, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never", "allowProviderModelFallback": false, "dynamicTools": specs, "baseInstructions": instructions + "\nYou are integrated in Docklark. The local cwd is an empty app-owned scratch area, NOT the SSH working directory. Use only docklark_ tools for server operations. Tool names carry the docklark_ prefix. Do not use local shell, files, external agents or web tools. Docklark applies the selected approval mode to SSH tools. A successful response means the command has already executed."])
             guard let id = (thread["thread"] as? [String: Any])?["id"] as? String else { throw CodexRuntimeError.message("Codex 未返回有效会话。请更新运行时。") }; threadID = id
             let turn = try await client.request("turn/start", ["threadId": id, "model": provider.model, "input": [["type": "text", "text": input, "text_elements": []]]])
             turnID = (turn["turn"] as? [String: Any])?["id"] as? String
@@ -277,7 +277,7 @@ final class CodexAgentRun {
                 let tool = String(name.dropFirst("docklark_".count)); guard allowedTools.contains(tool), AIToolPolicy.definitions.contains(where: { $0.name == tool }) else { throw AIError.invalidCommand }
                 let call = AIToolCall(id: callID, name: tool, arguments: String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self))
                 let result = try await execute(call); try Task.checkCancellation()
-                let content = "Target directory: \(result.directory)\nStatus: \(result.state)\n" + (tool == "propose_command" && result.state.hasPrefix("完成") ? "Approval was granted; command already executed. Verify the result; do not execute it again.\n" : "") + result.output
+                let content = "Target directory: \(result.directory)\nStatus: \(result.state)\n" + (tool == "propose_command" && result.state.hasPrefix("完成") ? "Command already executed. Verify the result without repeating the command.\n" : "") + result.output
                 rpc.respond(id, result: ["contentItems": [["type": "inputText", "text": content]], "success": result.state.hasPrefix("完成")])
                 if result.approvalDenied == true { cancel() }
             } catch {

@@ -172,7 +172,8 @@ final class AIStreamingExperienceTests: XCTestCase {
     func testOneToolBatchIsVisibleThenExecutesSeriallyBeforeSingleSummaryRequest() async throws {
         let (model, transport) = try await fixture()
         var executed: [String] = [], running = 0, peak = 0
-        model.toolExecutor = { call, _, root, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, root = execution.directory
             running += 1; peak = max(peak, running)
             let command = try call.parameters()["command"] ?? ""; executed.append(command)
             try await Task.sleep(for: .milliseconds(100)); running -= 1
@@ -198,7 +199,8 @@ final class AIStreamingExperienceTests: XCTestCase {
     }
     func testStoppingBatchCancelsEveryQueuedCommandWithoutExecutingIt() async throws {
         let (model, transport) = try await fixture(); var executed: [String] = []
-        model.toolExecutor = { call, _, _, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call
             executed.append(try call.parameters()["command"] ?? "")
             try await Task.sleep(for: .seconds(5)); throw CancellationError()
         }
@@ -215,8 +217,9 @@ final class AIStreamingExperienceTests: XCTestCase {
     func testDecliningFirstStepCancelsRemainingBatchWithoutAnotherModelRequest() async throws {
         let (model, transport) = try await fixture(); var executed = 0
         model.agentMode = .confirm
-        model.toolExecutor = { call, _, root, confirm in
-            XCTAssertTrue(confirm); executed += 1
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, root = execution.directory
+            XCTAssertTrue(execution.requiresConfirmation); executed += 1
             return .init(name: call.name, command: "pwd", directory: root, state: "已拒绝 · 未执行", approvalDenied: true)
         }
         XCTAssertTrue(model.send("查询")); try await wait { !model.isGenerating }
@@ -240,7 +243,8 @@ final class AIStreamingExperienceTests: XCTestCase {
     }
     func testFailedToolKeepsCommandAndArgumentsInsteadOfLosingItsExecutionDetails() async throws {
         let (model, _) = try await fixture()
-        model.toolExecutor = { call, _, root, _ in
+        model.toolExecutor = { execution, _ in
+            let call = execution.call, root = execution.directory
             if try call.parameters()["command"] == "pwd" { throw AIError.toolDenied("FIXTURE_DENIED") }
             return .init(name: call.name, command: "", directory: root, state: "完成", output: "fixture")
         }

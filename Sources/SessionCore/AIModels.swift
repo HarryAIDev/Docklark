@@ -114,13 +114,16 @@ public struct AIConfigurationFile: Codable, Sendable {
     }
 }
 
-public struct AITerminalTarget: Codable, Equatable, Sendable {
+public struct AITerminalTarget: Codable, Hashable, Sendable {
     public let workspaceID: UUID
     public let sessionID: UUID
     public let generation: UUID
     public let endpoint: String
-    public init(workspaceID: UUID, sessionID: UUID, generation: UUID, endpoint: String) {
+    /// A bastion can change assets without reconnecting the outer SSH session.
+    public let routeGeneration: UUID?
+    public init(workspaceID: UUID, sessionID: UUID, generation: UUID, endpoint: String, routeGeneration: UUID? = nil) {
         self.workspaceID = workspaceID; self.sessionID = sessionID; self.generation = generation; self.endpoint = endpoint
+        self.routeGeneration = routeGeneration
     }
 }
 

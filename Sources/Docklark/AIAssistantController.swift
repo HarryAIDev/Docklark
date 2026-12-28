@@ -52,9 +52,9 @@ final class AIAssistantController: NSViewController {
         model.directoryResolver = { [weak executor] target in
             guard let executor else { throw CancellationError() }; return try await executor.resolveDirectory(target)
         }
-        model.toolExecutor = { [weak executor, weak workspace] call, target, directory, confirm in
+        model.toolExecutor = { [weak executor, weak workspace] execution, target in
             guard let executor, workspace?.session(target.sessionID)?.canOpenSFTP == true else { throw AIError.toolDenied("请先连接 SSH；本地终端当前使用仅生成命令。") }
-            return try await executor.execute(call, target: target, directory: directory, requireConfirmation: confirm)
+            return try await executor.execute(execution, target: target)
         }
         build(); model.onChanged = { [weak self] in guard let self else { return }; displayUpdates.request(immediate: !model.isGenerating) }; refreshSession()
         NotificationCenter.default.addObserver(self, selector: #selector(configurationChanged), name: AIStore.changed, object: model.store)
@@ -168,10 +168,7 @@ final class AIAssistantController: NSViewController {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
             button.toolTip = button.title
         }
-        modePicker.addItems(withTitles: ["自动查询", "逐次确认", "仅建议"])
-        modePicker.identifier = .init("Docklark.AI.Mode"); modePicker.setAccessibilityLabel("AI 执行权限")
-        modePicker.target = self; modePicker.action = #selector(modeChanged); modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
-        modePicker.toolTip = "自动查询：只读命令自动执行，修改需要确认。逐次确认：每次工具执行前确认。仅建议：只聊天和生成命令。"
+        configureModePicker()
         let footer = NSStackView(views: [contextMenu, providerPicker, modePicker, NSView(), capacityView, sendButton!, stopButton!]); footer.spacing = 3; footer.detachesHiddenViews = true
         let composer = NSStackView(views: [fileTray, editor, footer]); composer.orientation = .vertical; composer.alignment = .leading; composer.spacing = 3; composer.distribution = .fill; composer.detachesHiddenViews = true
         for child in composer.arrangedSubviews { child.widthAnchor.constraint(equalTo: composer.widthAnchor).isActive = true }
@@ -211,7 +208,41 @@ final class AIAssistantController: NSViewController {
         pin(root, to: view, inset: 12)
     }
     @objc private func configurationChanged() { refresh() }
-    @objc private func modeChanged() { model.agentMode = [.readOnly, .confirm, .suggest][max(0, modePicker.indexOfSelectedItem)] }
+    private func configureModePicker() {
+        modePicker.identifier = .init("Docklark.AI.Mode"); modePicker.setAccessibilityLabel("AI 执行权限")
+        modePicker.target = self; modePicker.action = #selector(modeChanged)
+        modePicker.controlSize = .small; modePicker.font = .systemFont(ofSize: 11); modePicker.isBordered = false
+        (modePicker.cell as? NSPopUpButtonCell)?.usesItemFromMenu = false
+        func option(_ mode: AIAgentMode, _ title: String, _ detail: String) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.subtitle = detail
+            if mode == .trusted { item.attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.systemOrange]) }
+            modePicker.menu?.addItem(item)
+        }
+        option(.confirm, "逐条批准", "每条命令执行前都需要你批准")
+        option(.readOnly, "替我判断", "已识别的只读查询自动执行，其他命令请你批准")
+        option(.trusted, "完全信任", "当前连接的所有命令直接执行，包括修改和删除")
+        modePicker.menu?.addItem(.separator())
+        option(.suggest, "仅建议", "只聊天和生成命令，助手不会自动执行")
+    }
+    private func refreshModePicker() {
+        let mode = model.agentMode
+        guard let item = modePicker.itemArray.first(where: { $0.representedObject as? String == mode.rawValue }) else { return }
+        modePicker.isEnabled = !model.isGenerating && model.environment?.target != nil && model.environment?.endpoint != "local:macOS"
+        guard modePicker.selectedItem !== item || modePicker.toolTip != item.subtitle else { return }
+        if modePicker.selectedItem !== item { modePicker.select(item) }
+        // Keep the explanatory subtitle in the menu and the short title in the narrow composer.
+        let label = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+        label.attributedTitle = item.attributedTitle
+        (modePicker.cell as? NSPopUpButtonCell)?.menuItem = label
+        modePicker.toolTip = item.subtitle
+    }
+    @objc private func modeChanged() {
+        guard !model.isGenerating, let raw = modePicker.selectedItem?.representedObject as? String,
+              let mode = AIAgentMode(rawValue: raw) else { refreshModePicker(); return }
+        model.agentMode = mode
+    }
     @objc private func providerChanged() {
         guard !model.isGenerating else { return }
         if let choice = providerPicker.selectedItem?.representedObject as? String, let split = choice.firstIndex(of: "|"), let id = UUID(uuidString: String(choice[..<split])) {
@@ -308,7 +339,7 @@ final class AIAssistantController: NSViewController {
             providerPicker.toolTip = model.provider.map { $0.name + " · " + $0.model }
         }
         starters.isHidden = model.active?.messages.isEmpty != true
-        modePicker.isEnabled = !model.isGenerating
+        refreshModePicker()
         providerPicker.isEnabled = !model.isGenerating; sendButton.isEnabled = true
         let sendLabel = model.isGenerating ? toolText("追加", "Add input") : toolText("发送", "Send")
         sendButton.title = sendLabel; sendButton.setAccessibilityLabel(sendLabel)
@@ -460,7 +491,7 @@ final class AIAssistantController: NSViewController {
     private func executeCommand(_ command: String, source: AIMessage) {
         guard !model.isGenerating else { return }
         guard let target = model.environment?.target else { return }
-        model.executeCommand(command, target: target, directory: model.isDirectoryFixed ? model.confirmedDirectory ?? "" : "")
+        model.executeCommand(command, target: target, directory: model.isDirectoryFixed ? model.confirmedDirectory ?? "" : "", sourceTarget: source.target)
     }
     func offerResourceSnapshot(_ snapshot: String) {
         refreshSession(); appendContext(snapshot, label: "资源快照（带采集时间）")

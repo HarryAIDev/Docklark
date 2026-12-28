@@ -41,6 +41,9 @@ for line in sys.stdin:
    if fallback: emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'completed'}}})
    continue
   if scenario in ['stall','steer','old']: continue
+  if scenario=='approval':
+   emit({'id':'tool1','method':'item/tool/call','params':{'threadId':'thread-fixture','turnId':'turn-fixture','callId':'write','tool':'docklark_propose_command','arguments':{'command':'printf test > test.txt','purpose':'fixture'}}})
+   continue
   for n in range(2):
    emit({'id':'tool'+str(n),'method':'item/tool/call','params':{'threadId':'thread-fixture','turnId':'turn-fixture','callId':'call'+str(n),'tool':'docklark_get_environment','arguments':{}}})
  elif rid in ['tool0','tool1']:
@@ -73,6 +76,31 @@ for line in sys.stdin:
             return .init(name: call.name, command: "fixture", directory: "/fixture", state: "完成 · exit 0", output: "fixture")
         })
         XCTAssertEqual(calls, 2); XCTAssertEqual(maximum, 1); XCTAssertEqual(answer, "实际结果已确认")
+    }
+    func testCodexUsesTheSameCommandApprovalModeAsTheBuiltinAssistant() async throws {
+        let (root, settings) = try fixture("approval")
+        let store = AIStore(directory: root.appendingPathComponent("AI"), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture-key"), makeDefault: true)
+        let model = AIAssistantModel(store: store, codexPreferences: { settings })
+        let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture")
+        model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "fixture", context: ""))
+        model.selectRuntime(true); try model.confirmDirectory("/tmp")
+        var approvals: [Bool] = []
+        model.toolExecutor = { execution, bound in
+            XCTAssertEqual(bound, target); XCTAssertEqual(execution.call.name, "propose_command")
+            approvals.append(execution.requiresConfirmation)
+            return .init(name: execution.call.name, command: execution.displayCommand, directory: execution.directory, state: "完成")
+        }
+        for mode in [AIAgentMode.confirm, .readOnly, .trusted] {
+            model.agentMode = mode
+            XCTAssertTrue(model.send("测试写入"))
+            let end = Date().addingTimeInterval(5)
+            while model.isGenerating, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.isGenerating); XCTAssertEqual(model.active?.messages.last?.text, "实际结果已确认", model.notice)
+        }
+        XCTAssertEqual(approvals, [true, true, false])
+        await model.flush()
     }
     func testEarlyFailedTurnIsNotReportedAsSuccessfulInitialization() async throws {
         let (_, settings) = try fixture("failed"); var provider = AIProviderConfiguration(); provider.model = "gpt-6.1-terra"

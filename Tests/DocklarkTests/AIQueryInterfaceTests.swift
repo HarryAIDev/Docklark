@@ -26,6 +26,70 @@ final class AIQueryInterfaceTests: XCTestCase {
         while !predicate(), Date() < end { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(predicate())
     }
+    func testPermissionPickerExplainsTheThreeModesAndScopesTrustToTheCurrentTarget() async throws {
+        _ = NSApplication.shared
+        let folder = try directory()
+        let workspace = SessionWindowController(store: CatalogStore(url: folder.appendingPathComponent("catalog.json")),
+                                                allowsConnections: false, recents: RecentConnectionsStore(persists: false), showsStartPage: false)
+        let store = AIStore(directory: folder.appendingPathComponent("AI"), vault: TestAIVault())
+        var provider = AIProviderConfiguration(); provider.model = "gpt-6.3-astra"
+        try await store.save(provider, credentials: .init(apiKey: "fixture"), makeDefault: true)
+        let assistant = AIAssistantController(workspace: workspace, store: store, client: AIClient(transport: ControlledAITransport()))
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 160, width: 420, height: 560), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.title = "Docklark · 终端 AI"; window.contentViewController = assistant
+        defer { assistant.stop(); window.close(); workspace.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setContentSize(NSSize(width: 460, height: 560))
+        window.makeKeyAndOrderFront(nil)
+        let picker = try XCTUnwrap(descendants(assistant.view).first { $0.identifier?.rawValue == "Docklark.AI.Mode" } as? NSPopUpButton)
+        let target = AITerminalTarget(workspaceID: workspace.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: "demo@server.example", routeGeneration: UUID())
+        func follow(_ target: AITerminalTarget) {
+            assistant.model.follow(.init(target: target, profileID: nil, endpoint: target.endpoint, title: "测试主机", context: ""))
+        }
+        follow(target)
+        XCTAssertEqual(picker.itemArray.prefix(3).map(\.title), ["逐条批准", "替我判断", "完全信任"])
+        XCTAssertTrue(picker.itemArray[3].isSeparatorItem)
+        XCTAssertEqual(picker.selectedItem?.title, "替我判断")
+        XCTAssertTrue(picker.itemArray[2].subtitle?.contains("删除") == true)
+        for mode in [AIAgentMode.confirm, .suggest, .readOnly, .trusted] {
+            let option = try XCTUnwrap(picker.itemArray.first { $0.representedObject as? String == mode.rawValue })
+            picker.select(option); XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+            XCTAssertEqual(assistant.model.agentMode, mode)
+            XCTAssertEqual(picker.toolTip, option.subtitle)
+        }
+        assistant.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertLessThan(picker.frame.width, 105)
+        XCTAssertGreaterThan(picker.frame.width, 40)
+        try capture(window, name: "ai-permission-trusted.png")
+        if UITestEvidence.directory != nil, let menu = picker.menu {
+            let screenshot: @MainActor () -> Void = {
+                defer { menu.cancelTrackingWithoutAnimation() }
+                if let popup = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }) {
+                    do { try self.capture(popup, name: "ai-permission-menu.png") }
+                    catch { XCTFail(error.localizedDescription) }
+                }
+            }
+            let timer = Timer(timeInterval: 0.45, repeats: false) { _ in
+                MainActor.assumeIsolated { screenshot() }
+            }
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            menu.popUp(positioning: picker.selectedItem, at: NSPoint(x: 0, y: picker.bounds.minY), in: picker)
+            timer.invalidate()
+        }
+        for other in [
+            AITerminalTarget(workspaceID: target.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: target.endpoint),
+            AITerminalTarget(workspaceID: target.workspaceID, sessionID: target.sessionID, generation: UUID(), endpoint: target.endpoint),
+            AITerminalTarget(workspaceID: target.workspaceID, sessionID: target.sessionID, generation: target.generation, endpoint: target.endpoint, routeGeneration: UUID())
+        ] {
+            follow(other)
+            XCTAssertEqual(assistant.model.agentMode, .readOnly); XCTAssertEqual(picker.selectedItem?.title, "替我判断")
+        }
+        follow(target)
+        XCTAssertEqual(picker.selectedItem?.title, "完全信任")
+        follow(.init(workspaceID: target.workspaceID, sessionID: UUID(), generation: UUID(), endpoint: "local:macOS"))
+        XCTAssertEqual(picker.selectedItem?.title, "仅建议"); XCTAssertFalse(picker.isEnabled)
+    }
     func testProviderKeyOnlyFlowFetchesConversationModelAndValidatesBeforeSaving() async throws {
         let store = AIStore(directory: try directory(), vault: TestAIVault())
         let settings = AISettingsController(store: store, client: AIClient(transport: ConnectCatalogTransport()))
@@ -236,7 +300,7 @@ extension AIQueryInterfaceTests {
         let target = AITerminalTarget(workspaceID: UUID(), sessionID: UUID(), generation: UUID(), endpoint: "fixture")
         model.follow(.init(target: target, profileID: nil, endpoint: "fixture", title: "fixture", context: "")); try model.confirmDirectory("/tmp")
         var count = 0
-        model.toolExecutor = { call, _, root, _ in count += 1; return .init(name: call.name, command: "service status", directory: root, state: "完成", output: String(repeating:"真实结果 ",count:1000)) }
+        model.toolExecutor = { execution, _ in count += 1; return .init(name: execution.call.name, command: "service status", directory: execution.directory, state: "完成", output: String(repeating:"真实结果 ",count:1000)) }
         XCTAssertTrue(model.send("执行多步只读查询并给我结论"))
         try await wait { !model.isGenerating }
         XCTAssertEqual(count, 6); XCTAssertEqual(model.active?.messages.last?.text, "执行链完成")
