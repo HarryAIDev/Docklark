@@ -59,7 +59,8 @@ final class TerminalFixture {
         type("PROMPT=\(SessionBridge.shellQuote(prefix))\(SessionBridge.shellQuote(suffix)); RPROMPT=''\r")
         try await wait { output.contains(prefix + suffix) }
     }
-    func startServer(forceCommand: Bool = true, sftp: Bool = false, shellStartupDelay: TimeInterval = 0) throws -> Int {
+    func startServer(forceCommand: Bool = true, sftp: Bool = false, shellStartupDelay: TimeInterval = 0,
+                     shellScript: URL? = nil) throws -> Int {
         for name in ["host", "identity"] {
             let keygen = Process(); keygen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
             keygen.arguments = ["-q", "-t", "ed25519", "-N", "", "-f", directory.appendingPathComponent(name).path]
@@ -81,7 +82,8 @@ final class TerminalFixture {
         // Release the reservation before sshd binds. These files and keys are
         // disposable and never touch the user's ssh config or known_hosts.
         Darwin.close(fd)
-        let remoteShell = shellStartupDelay > 0 ? "/bin/sleep \(shellStartupDelay); exec /bin/zsh -f" : "/bin/zsh -f"
+        let remoteShell = shellScript.map { "/bin/sh " + SessionBridge.shellQuote($0.path) }
+            ?? (shellStartupDelay > 0 ? "/bin/sleep \(shellStartupDelay); exec /bin/zsh -f" : "/bin/zsh -f")
         let config = """
         Port \(port)
         ListenAddress 127.0.0.1

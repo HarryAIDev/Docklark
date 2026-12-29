@@ -556,7 +556,7 @@ final class SSHSession: NSObject, TerminalViewDelegate {
             }
             configureTransfer(); transferState = TransferPresentation(); destination = nil
             timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tickTransfer() }
+                MainActor.assumeIsolated { self?.tickRemote() }
             }
             if let timer { RunLoop.main.add(timer, forMode: .common) }
             var connectionArguments = lastManualInvocation?.arguments ?? configuration.arguments
@@ -940,7 +940,10 @@ final class SSHSession: NSObject, TerminalViewDelegate {
         }
         publishTransfer(); onChanged?()
     }
-    private func tickTransfer() {
+    private func tickRemote() {
+        if state == .connected, let targetEpoch, remoteProcess?.sshTerminalWasRestored() == true {
+            InteractiveAssetChannel.releaseIfPrimaryClosed(targetEpoch)
+        }
         transfer.tick()
         guard transferState.isActive else { return }
         let now = ProcessInfo.processInfo.systemUptime

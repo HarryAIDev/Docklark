@@ -14,6 +14,44 @@ public final class InteractiveAssetChannel {
     public static func invalidate(_ generation: UUID) {
         channels.removeValue(forKey: generation)?.stop(.cancelled)
     }
+
+    /// A restored PTY is only a hint (e.g. an SSH escape can also leave raw mode).
+    /// Ask the local master before releasing this generation's private client.
+    /// Only the actual SSH process exit can switch the terminal back to its shell.
+    public static func releaseIfPrimaryClosed(_ generation: UUID) {
+        guard let channel = channels[generation], !channel.stopped, channel.primaryCheck == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= channel.nextPrimaryCheck else { return }
+        channel.nextPrimaryCheck = now + 5
+        let socket = channel.target.socketPath
+        guard SSHControlSocket.inspect(socket).isReady else { return }
+        let args = ["-F", "/dev/null", "-S", socket, "-O", "channels", "-o", "BatchMode=yes",
+                    "-o", "ProxyCommand=/usr/bin/false", "--", "localhost"]
+        channel.primaryCheck = MonitorProcess(executable: "/usr/bin/ssh", arguments: args, timeout: 2) { [weak channel] result in
+            guard let channel, channels[generation] === channel, !channel.stopped else { return }
+            channel.primaryCheck = nil
+            guard case .success(let report) = result, onlyMultiplexedSessions(report) else { return }
+            RuntimeLog.shared.record(.info, "ssh", "primary_session_closed", fields: ["generation": generation.uuidString])
+            invalidate(generation)
+        }
+    }
+
+    /// OpenSSH reports cc -1 for the primary session and a nonnegative
+    /// control channel for each mux session. Ignore empty or unfamiliar reports.
+    nonisolated static func onlyMultiplexedSessions(_ report: Data) -> Bool {
+        let lines = String(decoding: report, as: UTF8.self).split(whereSeparator: \.isNewline)
+        guard lines.first == "The following connections are open:" else { return false }
+        var found = false
+        for line in lines.dropFirst() where line.contains("client-session") || line.contains("[session]") {
+            let fields = line.split(separator: " ")
+            guard fields.count > 3, fields[1] == "client-session", fields[3] == "[session]",
+                  let cc = fields.firstIndex(of: "cc"), cc + 1 < fields.count,
+                  let control = Int(fields[cc + 1]), control >= 0 else { return false }
+            found = true
+        }
+        return found
+    }
+
     @discardableResult
     public static func run(target: RemoteMonitorTarget, command: String, timeout: TimeInterval,
                            maximumBytes: Int, onOutput: ((Data) -> Void)? = nil,
@@ -46,6 +84,8 @@ public final class InteractiveAssetChannel {
     private var inputMaster: FileHandle?
     private var inputSlave: FileHandle?
     private var timer: DispatchSourceTimer?
+    private var primaryCheck: MonitorProcess?
+    private var nextPrimaryCheck: TimeInterval = 0
     private var deadline = ProcessInfo.processInfo.systemUptime + 12
     private var outgoing = Data()
     private var bootstrap: SSHAssetBootstrap?
@@ -187,6 +227,7 @@ public final class InteractiveAssetChannel {
     }
     private func stop(_ error: ResourceMonitorError) {
         guard !stopped else { return }; stopped = true
+        primaryCheck?.cancel(); primaryCheck = nil
         timer?.cancel(); timer = nil; outgoing = Data(); capture = nil
         try? inputMaster?.close(); inputMaster = nil
         try? inputSlave?.close(); inputSlave = nil

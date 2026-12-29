@@ -236,11 +236,77 @@ final class SessionMonitoringServiceTests: XCTestCase {
         XCTAssertNil(service.presentation(for: f.session).sample)
         XCTAssertNil(service.presentation(for: f.session).filesystemUpdatedAt)
         let firstAsset = f.session.monitoringGeneration
-        f.type("printf '\\n[Host]>'; read -r ignored\r")
+        f.type("printf '\\n空闲时间超过30分钟，断开连接\\n[Host]>'; read -r ignored; printf 'MENU_%s\\n' ALIVE\r")
         try await f.wait { f.session.resourceMonitorTarget == nil }
         XCTAssertNotEqual(f.session.monitoringGeneration, firstAsset)
         XCTAssertNil(service.presentation(for: f.session).sample)
         XCTAssertTrue(f.session.canSendCommands)
+        f.type("\r")
+        try await f.wait { f.output.contains("MENU_ALIVE") }
+        XCTAssertEqual(f.session.state, .connected)
+    }
+    func testPrimaryShellExitReleasesPersistentMonitorAndReturnsToLocal() async throws {
+        try await checkPrimaryShellExit(autoLocal: true)
+    }
+    func testPrimaryShellExitReleasesPersistentMonitorWithAutoLocalDisabled() async throws {
+        try await checkPrimaryShellExit(autoLocal: false)
+    }
+    private func checkPrimaryShellExit(autoLocal: Bool) async throws {
+        let suite = "Docklark.PrimaryExit." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalBehaviorSettings(defaults: defaults)
+        preferences[.autoLocal] = autoLocal
+        let f = try TerminalFixture(preferences: preferences)
+        addTeardownBlock { await f.cleanup() }
+        // Both the user and the private monitor select an asset on the same
+        // loopback master. Neither channel can skip the simulated bastion menu.
+        let script = f.directory.appendingPathComponent("menu.sh")
+        try """
+        printf 'Opt> '
+        read -r host && test "$host" = '127.0.0.1' || exit 1
+        printf '\\033]2;ssh://%s@127.0.0.1\\007' "$(id -un)"
+        exec /bin/zsh -f
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try await f.local()
+        let port = try f.startServer(shellScript: script)
+        try await Task.sleep(for: .milliseconds(200))
+        f.type(f.connectCommand(port: port))
+        try await f.wait { f.session.state == .connected && f.output.contains("Opt>") }
+        f.type("127.0.0.1\r")
+        try await f.wait { f.session.resourceMonitorTarget?.interactiveAsset?.host == "127.0.0.1" }
+        try await f.waitForInteractiveShell()
+        let target = try XCTUnwrap(f.session.resourceMonitorTarget)
+        let transport = f.session.inputGeneration
+        XCTAssertNotEqual(transport, target.generation)
+        defer { InteractiveAssetChannel.invalidate(target.generation) }
+        // Keep a real multiplexed PTY idle after a successful query, just as
+        // the bastion monitor does between samples. Only the primary shell exits.
+        let reply: Data = try await withCheckedThrowingContinuation { continuation in
+            RemoteToolExecutor.run(target: target, command: "printf MONITOR_READY", timeout: 5) { continuation.resume(with: $0) }
+        }
+        XCTAssertEqual(String(decoding: reply, as: UTF8.self), "MONITOR_READY")
+        XCTAssertFalse(f.output.contains("MONITOR_READY"))
+        f.type("printf '\\n空闲时间超过30分钟，断开连接\\n[Host]>\\n空闲时间超过30分钟，断开连接\\n'; exit 17\r")
+        try await f.wait { f.session.state == (autoLocal ? .local : .disconnected) }
+        XCTAssertTrue(f.output.contains(L10n.text("ssh_session.ssh_exited_exit_code", "17")))
+        XCTAssertNotEqual(f.session.inputGeneration, transport)
+        XCTAssertNil(f.session.resourceMonitorTarget)
+        XCTAssertNil(f.session.sftpEndpoint)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.socketPath))
+        XCTAssertEqual(f.session.canSendCommands, autoLocal)
+        if !autoLocal {
+            f.session.startLocalShell()
+            try await f.wait { f.session.state == .local }
+        }
+        f.type("printf 'BACK_%s\\n' LOCAL\r")
+        try await f.wait { f.output.contains("BACK_LOCAL") }
+        f.session.reconnect()
+        try await f.wait { f.session.state == .connected && f.session.resourceMonitorTarget == nil }
+        f.type("127.0.0.1\r")
+        try await f.wait { f.session.resourceMonitorTarget?.interactiveAsset?.host == "127.0.0.1" }
+        XCTAssertNotEqual(f.session.monitoringGeneration, target.generation)
+        try await f.waitForInteractiveShell()
     }
     func testDirectNestedChannelPinsIdentityAndCancellationNeverStopsSourceTerminal() async throws {
         let f = try fixture(); try await connect(f, forceCommand: false)

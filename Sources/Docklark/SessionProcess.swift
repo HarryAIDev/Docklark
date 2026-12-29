@@ -13,6 +13,19 @@ final class SessionProcess: LocalProcessDelegate {
     var onData: ((UUID, ArraySlice<UInt8>) -> Void)?
     var onExit: ((UUID, Int32?, String?) -> Void)?
     var windowSize: () -> winsize
+    private var sawSSHRawMode = false
+
+    /// OpenSSH restores its local PTY when the primary session closes, even
+    /// while the master is still servicing multiplexed clients.
+    func sshTerminalWasRestored() -> Bool {
+        var settings = termios()
+        let fd = child.childfd
+        guard fd >= 0, tcgetattr(fd, &settings) == 0 else { return false }
+        let flags = tcflag_t(ICANON | ECHO | ISIG)
+        if settings.c_lflag & flags == 0 { sawSSHRawMode = true }
+        return sawSSHRawMode && settings.c_lflag & flags == flags
+    }
+
     init(windowSize: @escaping () -> winsize) {
         self.windowSize = windowSize
         child = LocalProcess(delegate: self, dispatchQueue: .main, directDelivery: false)

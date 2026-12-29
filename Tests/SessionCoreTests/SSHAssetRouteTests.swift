@@ -3,6 +3,19 @@ import XCTest
 @testable import SessionCore
 
 final class SSHAssetRouteTests: XCTestCase {
+    func testOnlyConfirmedMuxSessionsAllowPrivateChannelCleanup() {
+        let header = "The following connections are open:\n"
+        let primary = "  #1 client-session (t4 [session] r0 nm0 i0/0 o0/0 e[write]/0 fd 5/6/7 sock -1 cc -1 nc0 io 0x01/0x00 RTI)\n"
+        let control = "  #2 mux-control (t16 [mux-control] nr0 m0 i0/0 o0/0 e[closed]/0 fd 8/8/-1 sock 8 cc -1 c3 io 0x01/0x00 I)\n"
+        let monitor = "  #3 client-session (t4 [session] r1 nm0 i0/0 o0/0 e[write]/0 fd 9/10/11 sock -1 cc 2 nc0 io 0x01/0x00 RTI)\n"
+        XCTAssertTrue(InteractiveAssetChannel.onlyMultiplexedSessions(Data((header + control + monitor).utf8)))
+        for report in ["", header + control, monitor, header + primary + control + monitor,
+                       header + monitor + primary, header + monitor + "  #4 client-session (unknown)\n",
+                       header + monitor.replacingOccurrences(of: "cc 2", with: "cc ?")] {
+            XCTAssertFalse(InteractiveAssetChannel.onlyMultiplexedSessions(Data(report.utf8)))
+        }
+    }
+
     func testFragmentedAssetEventAndReturnToMenuReplaceContext() {
         var route = TerminalTargetRoute()
         let bytes = Array("\u{1b}]2;ssh://root@192.0.2.242\u{7}".utf8)
