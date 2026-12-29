@@ -86,9 +86,30 @@ final class TerminalHistoryTests: XCTestCase {
         workspace.showSearch()
         let finder = try XCTUnwrap(workspace.searchController)
         finder.query.stringValue = "OLD_MATCH"; expectTrue(await finder.refreshMatches()); XCTAssertEqual(finder.matchCount, 1)
+        finder.fields.add.performClick(nil)
+        finder.query.stringValue = "NEW_MATCH"
+        expectTrue(await finder.refreshMatches())
+        XCTAssertEqual(finder.fields.entries.map(\.matchCount), [1, 1])
         settings.set(lines: 20)
-        try await wait { finder.matchCount == 0 }
+        try await wait { finder.fields.entries.map(\.matchCount) == [0, 1] }
+        XCTAssertEqual(session.terminal.searchHighlightSummary.total, 1)
+        XCTAssertEqual(finder.matchCount, 1)
         XCTAssertTrue(workspace.selected === session); XCTAssertEqual(session.inputGeneration, generation)
         XCTAssertTrue(output(session.terminal).contains("NEW_MATCH"))
+    }
+
+    func testClearingHistoryRejectsSavedCoordinatesAndRefreshesTheSameQuery() async throws {
+        let (settings, _) = try settings()
+        let view = terminal(settings)
+        view.feed(text: "OLD_MATCH\r\n" + String(repeating: "other line\r\n", count: 100) + "NEW_MATCH\r\n")
+        try await wait { self.output(view).contains("NEW_MATCH") }
+        let first = await view.searchSnapshotAsync("OLD_MATCH")
+        let saved = try XCTUnwrap(first)
+        XCTAssertEqual(saved.matches.count, 1)
+        view.clearScrollback()
+        XCTAssertFalse(view.revealSearchMatch(saved, index: 0))
+        let fresh = await view.searchSnapshotAsync("OLD_MATCH")
+        XCTAssertEqual(fresh?.matches.count, 0)
+        XCTAssertTrue(output(view).contains("NEW_MATCH"))
     }
 }

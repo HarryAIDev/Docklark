@@ -4547,6 +4547,8 @@ extension TerminalView {
     {
         withTerminal { terminal in
             terminal.changeScrollback(newScrollback)
+            // History edits can renumber rows without another feed or resize.
+            search.invalidate()
         }
         updateScroller()
         terminalDelegate?.scrolled(source: self, position: scrollPosition)
@@ -4561,6 +4563,7 @@ extension TerminalView {
     {
         withTerminal { terminal in
             terminal.clearScrollback()
+            search.invalidate()
         }
         updateScroller()
         terminalDelegate?.scrolled(source: self, position: scrollPosition)
