@@ -9,6 +9,7 @@ struct CodexControlRequest: Codable, Sendable {
     var tab: UUID?
     var generation: UUID?
     var task: String?
+    var agent: String?
     var lease: UUID?
     var requestID: Int?
     var text: String?
@@ -25,6 +26,7 @@ struct CodexTabInfo: Codable {
     let name, title, endpoint, state: String
     let available: Bool
     let controlledBy: String?
+    let agent: String?
 }
 
 struct CodexControlReply: Codable {
@@ -55,6 +57,7 @@ final class CodexControlLease {
     let id = UUID()
     let generation: UUID
     let task: String
+    let agent: String
     var lastActivity: ContinuousClock.Instant
     var waiters = 0
     private(set) var revision = 0
@@ -68,8 +71,8 @@ final class CodexControlLease {
     private var discardedThrough = -1
     private let maximumBytes = 65536
 
-    init(generation: UUID, task: String, now: ContinuousClock.Instant) {
-        self.generation = generation; self.task = task; lastActivity = now
+    init(generation: UUID, task: String, agent: String, now: ContinuousClock.Instant) {
+        self.generation = generation; self.task = task; self.agent = agent; lastActivity = now
     }
 
     func changed() { revision += 1 }
@@ -180,7 +183,7 @@ final class CodexControlRouter {
                             title: session.tabTitle(showTerminalTitle: workspace.viewPreferences.shows(.terminalTitle)),
                             endpoint: session.state == .local ? "local" : session.monitoringEndpointLabel,
                             state: String(describing: session.state), available: session.canAcceptCodexInput && session.codexLease == nil,
-                            controlledBy: session.codexLease?.task))
+                            controlledBy: session.codexLease?.task, agent: session.codexLease?.agent))
                     }
                 }
             }
@@ -193,9 +196,15 @@ final class CodexControlRouter {
             guard let task = request.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty,
                   task.utf8.count <= 160, !task.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { return .failure("invalid_task_name") }
+            // A client-supplied badge never grants authority. Only the lease controls the tab.
+            let agent = request.agent?.trimmingCharacters(in: .whitespaces) ?? "AI"
+            guard (1...24).contains(agent.count), agent.utf8.count <= 64,
+                  agent.first?.isLetter == true,
+                  agent.allSatisfy({ $0.isLetter || $0.isNumber || " ._-".contains($0) })
+            else { return .failure("invalid_agent_name") }
             guard session.codexLease == nil else { return .failure("tab_already_controlled") }
             guard session.canAcceptCodexInput else { return .failure("terminal_busy") }
-            let lease = CodexControlLease(generation: session.inputGeneration, task: task, now: now())
+            let lease = CodexControlLease(generation: session.inputGeneration, task: task, agent: agent, now: now())
             session.startCodexControl(lease)
             return CodexControlReply(lease: lease.id, nextRequestID: 1, revision: 0, sharedInputCount: 0)
         }

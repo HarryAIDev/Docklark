@@ -64,7 +64,7 @@ enum WorkspaceTabMenus {
         }
         let session = workspace.session(id)
         if let lease = session?.codexLease {
-            item(toolText("结束 Codex 控制", "End Codex control")) { workspace in
+            item(toolText("结束 \(lease.agent) 控制", "End \(lease.agent) control")) { workspace in
                 guard let target = workspace.session(id), target.codexLease === lease else { return }
                 target.endCodexControl()
             }

@@ -94,11 +94,13 @@ dist/Docklark_x.x.x_yyyy.mm.dd_arm64.dmg.sha256
 - 绝对路径 `/usr/bin/ssh`、后台转发、远程一次性命令，以及自定义 LocalCommand / 连接复用等冲突配置原样交由系统 SSH，不纳入自动状态与重连目标。`ssh -G` 解析会遵循用户 SSH 配置，包括其中的 Match exec；不会修改这些配置。
 - 本地 `exit` 关闭当前标签；关闭标签、窗口或应用不会再启动本地 Shell。本地启动失败时可在终端右键“重试本地终端”。
 
-### 在 Codex 中控制指定标签
+### 在 Codex、Antigravity 或 Orca 中控制指定标签
 
-在「工作台设置与自动化 → 界面与输入」勾选「Codex 标签控制」。Docklark 会安装用户级 `~/.local/bin/docklark-cli` 和 `docklark` 技能。随后可以在 Codex 中说“用 Docklark 的『测试机』标签打开 top”。目标必须是已打开的本地终端或 SSH 标签；名称相同时可通过窗口、分屏和连接入口区分。
+在「工作台设置与自动化 → 界面与输入」勾选「智能体标签控制」。原来已开启「Codex 标签控制」的用户，升级后首次启动会自动补装技能。打开本机智能体的新对话，例如在 Orca 里选择 Antigravity，输入“用 docklark 技能在『测试机』标签执行 pwd 并返回输出”。目标必须是已打开的本地终端或 SSH 标签。重名时请指定窗口、分屏或连接入口。
 
-受控标签会显示 **Codex** 徽标，悬停显示任务名称。你可以继续在其他标签工作，也可以在同一终端协同输入。右键选择「结束 Codex 控制」即可收回控制，终端中已经运行的程序会继续运行。关闭设置开关可停止全部控制。CLI 用法可通过 `~/.local/bin/docklark-cli --help` 查看。
+Docklark 将同一份 `docklark` 技能链接到 Codex 的 `~/.codex/skills`（支持绝对路径 `CODEX_HOME`）、通用的 `~/.agents/skills` 和 [Antigravity 的全局技能目录](https://antigravity.google/docs/skills/) `~/.gemini/config/skills`（已有 `~/.gemini` 时）。同名自定义文件会保留，设置页会提示冲突。新安装智能体后可重启 Docklark 补装链接。Orca 使用所选智能体的技能和本机命令权限。其他支持 `SKILL.md` 的智能体也可以使用同一技能，前提是它能在同一台 Mac 上执行 `~/.local/bin/docklark-cli`。
+
+开启期间，当前用户下能运行该 CLI 的程序可读取和操作终端。每个标签同时只接受一个任务控制，你仍可以手动输入。徽标和悬停提示显示调用方在 `claim --agent` 声明的名称和任务，名称仅用于展示，旧版调用省略时显示 **AI**。右键选择「结束 … 控制」可立即收回该标签，已运行的程序会继续运行。关闭开关会结束全部控制并停止监听。用 `~/.local/bin/docklark-cli --help` 查看命令。
 
 ### 密码连接的具体行为
 

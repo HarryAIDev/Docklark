@@ -138,7 +138,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             rows = catalog.value.connections.map { ($0.id, $0.name, "\($0.username)@\($0.host):\($0.port)\n" + ConnectionFolder.displayPath($0.group)) }
         case .settings:
             rows = [(UUID(), toolText("推荐工具栏", "Recommended toolbar"), toolText("应用紧凑工具栏并显示常用入口。", "Use a compact toolbar with common actions.")),
-                    (UUID(), toolText("Codex 标签控制", "Codex tab control"), codexControl.startupError ?? toolText("开启后会安装本机 docklark-cli 与 Codex 技能。Codex 可在后台操作你点名的标签，你也可以同时输入。右键受控标签可结束控制。", "Installs the local docklark-cli and Codex skill. Codex can operate a named tab in the background while you type. End control from the tab menu.")),
+                    (UUID(), toolText("智能体标签控制", "Agent tab control"), codexControl.startupError ?? toolText("安装 docklark-cli 和 docklark 技能，供 Codex、Antigravity、Orca 等使用。当前用户下能运行 CLI 的程序可读取和操作已打开的终端。右键标签可结束控制。", "Installs docklark-cli and the docklark skill for Codex, Antigravity, Orca and others. Programs running the CLI as this user can read and control open terminals. End control from the tab menu.")),
                     (UUID(), toolText("终端键位", "Terminal keys"), toolText("可视化录入按键、发送文本或应用动作。", "Record keys and choose text or application actions.")),
                     (UUID(), toolText("显示与布局", "Display & layout"), toolText("收藏、工具栏、标签、监控、快捷命令和输入框均可独立显示。", "Control the visibility of favorites, toolbar, tabs, monitoring, quick commands and composer."))]
         }
@@ -242,7 +242,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
             add(toolText("导出…", "Export…"), enabled: selectedID != nil && loadedLogID == selectedID) { [weak self] in self?.exportLog() }
         case .connection: add(toolText("编辑连接行为…", "Edit connection behavior…"), enabled: selectedID != nil) { [weak self] in self?.editConnectionBehavior() }
         case .settings:
-            let control = NSButton(checkboxWithTitle: toolText("Codex 标签控制", "Codex tab control"), target: self, action: #selector(toggleCodexControl(_:)))
+            let control = NSButton(checkboxWithTitle: toolText("智能体标签控制", "Agent tab control"), target: self, action: #selector(toggleCodexControl(_:)))
             control.identifier = .init("Docklark.Workbench.CodexTabControl")
             control.state = codexControl.enabled ? .on : .off
             actions.addArrangedSubview(control)
@@ -258,7 +258,7 @@ final class WorkbenchSettingsController: NSWindowController, NSTableViewDataSour
     @objc private func edit() { editSelected(new: false) }
     @objc private func toggleCodexControl(_ sender: NSButton) {
         do { try codexControl.setEnabled(sender.state == .on) }
-        catch { message(toolText("无法开启 Codex 标签控制", "Could not enable Codex tab control"), error.localizedDescription) }
+        catch { message(toolText("无法开启智能体标签控制", "Could not enable agent tab control"), error.localizedDescription) }
         reload()
     }
     private func editSelected(new: Bool) {

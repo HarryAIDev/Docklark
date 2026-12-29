@@ -4,12 +4,13 @@ import Foundation
 enum CodexControlCLI {
     static let usage = """
     docklark-cli tabs
-    docklark-cli claim --tab UUID --generation UUID --task NAME
+    docklark-cli claim --tab UUID --generation UUID --task NAME [--agent NAME]
     docklark-cli screen|release --lease UUID
     docklark-cli send --lease UUID --request-id N [--enter]  (UTF-8 text on stdin)
     docklark-cli key --lease UUID --request-id N --key KEY
     docklark-cli wait --lease UUID --since REVISION [--timeout-ms 0..60000]
 
+    --agent is a display label (e.g. Codex, Orca, Antigravity), not authentication.
     Keys: Enter, Escape, Tab, Backspace, Delete, Up, Down, Left, Right, Home, End,
           PageUp, PageDown, Ctrl-A through Ctrl-Z. Input IDs increase from 1 per lease.
     """
@@ -46,7 +47,7 @@ enum CodexControlCLI {
         let required: Set<String>, optional: Set<String>
         switch action {
         case .tabs: required = []; optional = []
-        case .claim: required = ["--tab", "--generation", "--task"]; optional = []
+        case .claim: required = ["--tab", "--generation", "--task"]; optional = ["--agent"]
         case .screen, .release: required = ["--lease"]; optional = []
         case .send: required = ["--lease", "--request-id"]; optional = ["--enter"]
         case .key: required = ["--lease", "--request-id", "--key"]; optional = []
@@ -69,7 +70,7 @@ enum CodexControlCLI {
             guard let value = options[name] else { return nil }
             guard let n = Int(value), range.contains(n) else { throw WireError("invalid_number_for_" + name) }; return n
         }
-        return try CodexControlRequest(action: action, tab: uuid("--tab"), generation: uuid("--generation"), task: options["--task"],
+        return try CodexControlRequest(action: action, tab: uuid("--tab"), generation: uuid("--generation"), task: options["--task"], agent: options["--agent"],
             lease: uuid("--lease"), requestID: number("--request-id", 1...Int.max), enter: options["--enter"] != nil,
             key: options["--key"], since: number("--since", 0...Int.max), timeoutMs: number("--timeout-ms", 0...60000))
     }

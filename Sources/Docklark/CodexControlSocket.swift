@@ -52,7 +52,7 @@ enum CodexControlWire {
     static func exchange(_ request: CodexControlRequest, directory: String = directory,
                          serverExecutable: String = executable) throws -> CodexControlReply {
         let fd = xs_bridge_connect(directory + "/cli.sock")
-        guard fd >= 0 else { throw WireError("control_unavailable: open Docklark and enable Codex tab control in Workbench settings") }
+        guard fd >= 0 else { throw WireError("control_unavailable: open Docklark and enable Agent tab control (智能体标签控制) in Workbench settings") }
         defer { Darwin.close(fd) }
         guard xs_process_matches_executable(xs_bridge_peer_pid(fd), serverExecutable) == 1 else { throw WireError("unexpected_control_server") }
         configure(fd, timeout: 65)

@@ -3,55 +3,77 @@ import Darwin
 import Foundation
 import SessionCore
 
-/// Install two user-owned links. Preserve unrelated files, including dangling symlinks.
+/// All local clients use one launcher and the same bundled skill.
 struct CodexControlInstallation {
-    let launcher, skill: URL
+    let launcher: URL
+    let skills: [URL]
     let executable, packagedSkill: URL
+
+    static func skillLocations(home: URL, codexHome: String?) -> [URL] {
+        let configured = codexHome.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+        var locations = [(configured ?? home.appendingPathComponent(".codex")).appendingPathComponent("skills/docklark"),
+                         home.appendingPathComponent(".agents/skills/docklark")]
+        // Avoid creating a Google configuration tree on machines without a Gemini profile.
+        if FileManager.default.fileExists(atPath: home.appendingPathComponent(".gemini").path) {
+            locations.append(home.appendingPathComponent(".gemini/config/skills/docklark"))
+        }
+        var seen = Set<String>()
+        return locations.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
 
     static func current() throws -> Self {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let configured = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
         guard let resource = Bundle.module.url(forResource: "docklark", withExtension: nil) else { throw WireError("Docklark skill resource is missing") }
         return Self(launcher: home.appendingPathComponent(".local/bin/docklark-cli"),
-                    skill: (configured ?? home.appendingPathComponent(".codex")).appendingPathComponent("skills/docklark"),
+                    skills: skillLocations(home: home, codexHome: ProcessInfo.processInfo.environment["CODEX_HOME"]),
                     executable: URL(fileURLWithPath: CodexControlWire.executable), packagedSkill: resource)
     }
 
-    func install(previous: [String: String]) throws -> [String: String] {
+    struct Report {
+        var links: [String: String] = [:]
+        var warnings: [String] = []
+    }
+
+    func install(previous: [String: String]) throws -> Report {
         let fs = FileManager.default
         guard fs.isExecutableFile(atPath: executable.path), fs.isReadableFile(atPath: packagedSkill.appendingPathComponent("SKILL.md").path) else {
             throw WireError("Docklark CLI or skill resource is missing")
         }
-        var links: [(url: URL, target: String, old: String?)] = []
-        var installed: [String: String] = [:]
-        for (url, source) in [(launcher, executable), (skill, packagedSkill)] {
-            let target = source.standardizedFileURL.path
-            installed[url.path] = target
+        func link(_ url: URL, to target: String) throws -> String? {
             var info = stat()
             if lstat(url.path, &info) == 0 {
                 let old = try? fs.destinationOfSymbolicLink(atPath: url.path)
-                if old == target { continue }
+                if old == target { return old }
                 guard let old, old == previous[url.path] else { throw WireError("Existing file preserved: " + url.path) }
-                links.append((url, target, old))
-            } else if errno == ENOENT { links.append((url, target, nil)) }
-            else { throw WireError("Cannot inspect " + url.path) }
-        }
-        var updated: [(url: URL, target: String, old: String?)] = []
-        do {
-            for link in links {
-                try fs.createDirectory(at: link.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if let old = link.old { try replaceLink(link.url, expected: old, with: link.target) }
-                else { try fs.createSymbolicLink(atPath: link.url.path, withDestinationPath: link.target) }
-                updated.append(link)
+                try replaceLink(url, expected: old, with: target)
+                return old
             }
-        } catch {
-            for link in updated.reversed() where (try? fs.destinationOfSymbolicLink(atPath: link.url.path)) == link.target {
-                if let old = link.old { try? replaceLink(link.url, expected: link.target, with: old) }
-                else { try? fs.removeItem(at: link.url) }
-            }
-            throw error
+            guard errno == ENOENT else { throw WireError("Cannot inspect " + url.path) }
+            try fs.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fs.createSymbolicLink(atPath: url.path, withDestinationPath: target)
+            return nil
         }
-        return installed
+        let binary = executable.standardizedFileURL.path, resource = packagedSkill.standardizedFileURL.path
+        let oldLauncher = try link(launcher, to: binary)
+        var report = Report()
+        // An unrelated file in one client's directory must not disable the other clients.
+        for skill in skills {
+            do {
+                _ = try link(skill, to: resource)
+                report.links[skill.path] = resource
+            } catch {
+                report.warnings.append(error.localizedDescription)
+            }
+        }
+        guard !report.links.isEmpty else {
+            if oldLauncher != binary, (try? fs.destinationOfSymbolicLink(atPath: launcher.path)) == binary {
+                if let oldLauncher { try? replaceLink(launcher, expected: binary, with: oldLauncher) }
+                else { try? fs.removeItem(at: launcher) }
+            }
+            throw WireError(report.warnings.joined(separator: "\n"))
+        }
+        report.links[launcher.path] = binary
+        return report
     }
     private func replaceLink(_ url: URL, expected: String, with target: String) throws {
         let fs = FileManager.default
@@ -77,6 +99,7 @@ struct CodexControlInstallation {
 @MainActor
 final class CodexControlIntegration {
     static let shared = CodexControlIntegration()
+    // Keep the original keys so upgrading an enabled installation installs new skill links.
     private let enabledKey = "Docklark.CodexTabControl"
     private let linksKey = "Docklark.CodexTabControlLinks"
     private let defaults: UserDefaults
@@ -101,10 +124,11 @@ final class CodexControlIntegration {
         let next = makeSocket()
         try next.start()
         do {
-            let links = try installer.install(previous: defaults.dictionary(forKey: linksKey) as? [String: String] ?? [:])
-            defaults.set(links, forKey: linksKey)
+            let report = try installer.install(previous: defaults.dictionary(forKey: linksKey) as? [String: String] ?? [:])
+            defaults.set(report.links, forKey: linksKey)
+            startupError = report.warnings.isEmpty ? nil : toolText("部分技能未安装", "Some skills were skipped") + "\n" + report.warnings.joined(separator: "\n")
         } catch { next.stop(); throw error }
-        socket = next; startupError = nil
+        socket = next
         defaults.set(true, forKey: enabledKey)
     }
     func shutdown() { socket?.stop(); socket = nil }

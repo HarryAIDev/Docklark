@@ -28,6 +28,9 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
     private(set) var hasUnreadOutput = false
     private var hasBell = false
     private(set) var codexTask: String?
+    private var controlAgent: String?
+    private var controlBadge: NSAttributedString?
+    private var badgeInset: CGFloat { controlBadge.map { ceil($0.size().width) + 13 } ?? 0 }
     private(set) var commandTarget = CommandTargetHighlight()
     private let bellImage = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: L10n.text("terminal_improvements.bell"))?
         .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
@@ -145,12 +148,10 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
             image?.draw(in: NSRect(x: 8, y: (bounds.height - 12) / 2, width: 12, height: 12))
         }
         let targetInset: CGFloat = commandTarget.isTarget ? 17 : 0
-        let badgeInset: CGFloat = codexTask == nil ? 0 : 43
-        if codexTask != nil {
-            let rect = NSRect(x: 8 + targetInset, y: (bounds.height - 16) / 2, width: 38, height: 16)
+        if let label = controlBadge {
+            let rect = NSRect(x: 8 + targetInset, y: (bounds.height - 16) / 2, width: badgeInset - 5, height: 16)
             NSColor(srgbRed: 0.35, green: 0.20, blue: 0.56, alpha: 1).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
-            let label = NSAttributedString(string: "Codex", attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white])
             label.draw(at: NSPoint(x: rect.midX - label.size().width / 2, y: rect.midY - label.size().height / 2))
         }
         attributedTitle.draw(in: NSRect(x: 9 + targetInset + badgeInset, y: (bounds.height - 16) / 2, width: max(0, bounds.width - 39 - targetInset - badgeInset - (hasUnreadOutput ? 18 : 0)), height: 16))
@@ -172,18 +173,27 @@ final class SessionTabButton: NSView, WorkspaceHoverTarget, HoverTooltipTarget {
         updateBadgeLayout()
     }
     func updateCodexControl() {
-        let task = pane?.workspace?.session(sessionID)?.codexLease?.task
-        guard task != codexTask else { return }
-        codexTask = task; updateBadgeLayout()
+        let lease = pane?.workspace?.session(sessionID)?.codexLease
+        guard lease?.task != codexTask || lease?.agent != controlAgent else { return }
+        codexTask = lease?.task
+        controlAgent = lease?.agent
+        controlBadge = controlAgent.map {
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white]
+            let label = NSAttributedString(string: $0, attributes: attributes)
+            return label.size().width <= 88 ? label : NSAttributedString(string: "AI", attributes: attributes)
+        }
+        updateBadgeLayout()
     }
     private func updateBadgeLayout() {
-        let controlWidth: CGFloat = codexTask == nil ? 0 : (hasUnreadOutput ? 61 : 43)
+        let controlWidth = badgeInset + (controlBadge != nil && hasUnreadOutput ? 18 : 0)
         tabWidthConstraint.constant = min(260, max(108, titleWidth + (commandTarget.isTarget ? 17 : 0) + controlWidth))
         updateTargetAccessibility(); invalidateAppearance()
     }
     private func updateTargetAccessibility() {
         let unread = hasUnreadOutput ? L10n.text(hasBell ? "terminal_improvements.bell" : "activity.unread") : ""
-        let control = codexTask.map { toolText("Codex 控制中 · ", "Codex controlling · ") + $0 } ?? ""
+        let control = controlAgent.map {
+            toolText("\($0) 控制中 · ", "\($0) controlling · ") + (codexTask ?? "")
+        } ?? ""
         let details = [control, unread, commandTarget.description].filter { !$0.isEmpty }.joined(separator: "\n")
         toolTip = baseToolTip + (details.isEmpty ? "" : "\n" + details)
         selectButton.setAccessibilityHelp(toolTip)

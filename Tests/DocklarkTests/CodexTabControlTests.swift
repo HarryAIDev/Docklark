@@ -24,7 +24,7 @@ final class CodexTabControlTests: XCTestCase {
         return w
     }
     private func claim(_ router: CodexControlRouter, _ s: SSHSession) async throws -> UUID {
-        let response = await router.handle(.init(action: .claim, tab: s.id, generation: s.inputGeneration, task: "检查进程"))
+        let response = await router.handle(.init(action: .claim, tab: s.id, generation: s.inputGeneration, task: "检查进程", agent: "Codex"))
         return try XCTUnwrap(response.lease, response.error ?? "")
     }
     private func write(_ router: CodexControlRouter, _ lease: UUID, _ id: Int, text: String? = nil,
@@ -36,6 +36,21 @@ final class CodexTabControlTests: XCTestCase {
     }
     private func tabButton(_ session: SSHSession, in w: SessionWindowController) throws -> SessionTabButton {
         try XCTUnwrap(w.panes.values.flatMap(\.tabButtons).first { $0.sessionID == session.id })
+    }
+
+    private func captureTabBar(_ w: SessionWindowController, filename: String) throws {
+        if let evidence = UITestEvidence.directory {
+            let url = URL(fileURLWithPath: evidence, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let pane = try XCTUnwrap(w.panes[w.layout.activePane])
+            let view = pane.tabBar
+            view.layoutSubtreeIfNeeded()
+            let width = (pane.tabButtons.map { view.convert($0.bounds, from: $0).maxX }.max() ?? 0) + 42
+            let region = NSRect(x: 0, y: 0, width: min(view.bounds.width, width), height: view.bounds.height)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: region))
+            view.cacheDisplay(in: region, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent(filename))
+        }
     }
 
     func testBackgroundWritesKeepDraftAndFocusAcrossTabsSplitsAndWindows() async throws {
@@ -61,18 +76,7 @@ final class CodexTabControlTests: XCTestCase {
         let path = try String(contentsOf: a.directory.appendingPathComponent("first"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(URL(fileURLWithPath: path).resolvingSymlinksInPath().path, a.directory.resolvingSymlinksInPath().path)
         XCTAssertEqual(w.selected?.id, b.session.id); XCTAssertTrue(w.window?.firstResponder === b.session.terminal)
-        if let evidence = UITestEvidence.directory {
-            let url = URL(fileURLWithPath: evidence, isDirectory: true)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            let pane = try XCTUnwrap(w.panes[w.layout.activePane])
-            let view = pane.tabBar
-            view.layoutSubtreeIfNeeded()
-            let width = (pane.tabButtons.map { view.convert($0.bounds, from: $0).maxX }.max() ?? 0) + 42
-            let region = NSRect(x: 0, y: 0, width: min(view.bounds.width, width), height: view.bounds.height)
-            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: region))
-            view.cacheDisplay(in: region, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent("codex-tab-control.png"))
-        }
+        try captureTabBar(w, filename: "codex-tab-control.png")
         var split = w.layout
         XCTAssertTrue(split.move(a.session.id, to: split.activePane, edge: .right))
         w.applyMovedLayout(split); w.select(b.session.id)
@@ -175,6 +179,90 @@ final class CodexTabControlTests: XCTestCase {
         XCTAssertNil(f.session.codexLease); XCTAssertEqual(f.session.state, .local)
     }
 
+    func testAgentBadgesAndExclusiveControlAcrossClients() async throws {
+        let a = try fixture(), b = try fixture(), w = try workspace([a, b])
+        let router = CodexControlRouter(windows: { [w] })
+        try await a.local(); try await b.local()
+        func request(_ session: SSHSession, _ agent: String) throws -> CodexControlRequest {
+            try CodexControlCLI.parse(["claim", "--tab", session.id.uuidString, "--generation", session.inputGeneration.uuidString,
+                                       "--task", "检查目录", "--agent", agent])
+        }
+        for invalid in ["", "  ", "bad\nname", "bad\u{202E}name", String(repeating: "x", count: 25)] {
+            let reply = await router.handle(try request(a.session, invalid))
+            XCTAssertEqual(reply.error, "invalid_agent_name")
+        }
+        XCTAssertThrowsError(try CodexControlCLI.parse(["tabs", "--agent", "Orca"]))
+        a.session.displayName = "测试机 A"; b.session.displayName = "测试机 B"
+        let first = await router.handle(try request(a.session, "Antigravity"))
+        let second = await router.handle(try request(b.session, "Orca"))
+        let token = try XCTUnwrap(first.lease)
+        XCTAssertNotNil(second.lease)
+        let busy = await router.handle(try request(a.session, "Orca"))
+        XCTAssertEqual(busy.error, "tab_already_controlled")
+        let inventory = await router.handle(.init(action: .tabs))
+        for (session, name) in [(a.session, "Antigravity"), (b.session, "Orca")] {
+            let tab = try XCTUnwrap(inventory.tabs?.first { $0.id == session.id })
+            XCTAssertEqual(tab.agent, name)
+            XCTAssertEqual(tab.controlledBy, "检查目录")
+            XCTAssertFalse(tab.available)
+            let button = try tabButton(session, in: w)
+            XCTAssertTrue(button.toolTip?.contains(name) == true)
+            XCTAssertTrue(button.makeContextMenu().items.contains { $0.title.contains(name) })
+        }
+        try captureTabBar(w, filename: "agent-tab-control.png")
+        let menu = try tabButton(a.session, in: w).makeContextMenu()
+        let stop = try XCTUnwrap(menu.items.firstIndex { $0.title.contains("Antigravity") })
+        let release = await router.handle(.init(action: .release, lease: token))
+        XCTAssertTrue(release.ok)
+        let next = await router.handle(try request(a.session, "Orca"))
+        menu.performActionForItem(at: stop)
+        XCTAssertNotNil(next.lease)
+        XCTAssertEqual(a.session.codexLease?.id, next.lease)
+        XCTAssertEqual(b.session.codexLease?.id, second.lease)
+        let stale = await router.handle(.init(action: .screen, lease: token))
+        XCTAssertEqual(stale.error, "lease_ended")
+        router.releaseAll()
+    }
+
+    func testSkillDiscoveryUpgradePartialConflictsAndLauncherRollback() throws {
+        let fs = FileManager.default
+        let root = fs.temporaryDirectory.appendingPathComponent("docklark-skills-" + UUID().uuidString)
+        defer { try? fs.removeItem(at: root) }
+        let bundled = try CodexControlInstallation.current()
+        let launcher = root.appendingPathComponent(".local/bin/docklark-cli")
+        let codex = root.appendingPathComponent(".codex/skills/docklark")
+        let shared = root.appendingPathComponent(".agents/skills/docklark")
+        let google = root.appendingPathComponent(".gemini/config/skills/docklark")
+        XCTAssertEqual(CodexControlInstallation.skillLocations(home: root, codexHome: "relative"), [codex, shared])
+        try fs.createDirectory(at: root.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
+        let skills = CodexControlInstallation.skillLocations(home: root, codexHome: nil)
+        XCTAssertEqual(skills, [codex, shared, google])
+        XCTAssertEqual(CodexControlInstallation.skillLocations(home: root, codexHome: root.appendingPathComponent(".agents").path), [shared, google])
+        func installer(_ paths: [URL], _ executable: URL) -> CodexControlInstallation {
+            CodexControlInstallation(launcher: launcher, skills: paths, executable: executable, packagedSkill: bundled.packagedSkill)
+        }
+        let legacy = try installer([codex], bundled.executable).install(previous: [:])
+        try fs.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fs.createSymbolicLink(atPath: shared.path, withDestinationPath: "user-owned")
+        let current = installer(skills, bundled.executable)
+        let partial = try current.install(previous: legacy.links)
+        XCTAssertEqual(partial.warnings.count, 1)
+        XCTAssertTrue(partial.warnings[0].contains(shared.path))
+        XCTAssertEqual(try fs.destinationOfSymbolicLink(atPath: shared.path), "user-owned")
+        XCTAssertNil(partial.links[shared.path])
+        XCTAssertEqual(partial.links[codex.path], legacy.links[codex.path])
+        XCTAssertTrue(fs.isReadableFile(atPath: google.appendingPathComponent("SKILL.md").path))
+        let moved = root.appendingPathComponent("moved")
+        try fs.createSymbolicLink(at: moved, withDestinationURL: bundled.executable)
+        XCTAssertThrowsError(try installer([shared], moved).install(previous: partial.links))
+        XCTAssertEqual(try fs.destinationOfSymbolicLink(atPath: launcher.path), legacy.links[launcher.path])
+        try fs.removeItem(at: shared)
+        let restored = try current.install(previous: partial.links)
+        XCTAssertTrue(restored.warnings.isEmpty)
+        XCTAssertEqual(restored.links.count, 4)
+        XCTAssertEqual(try fs.destinationOfSymbolicLink(atPath: shared.path), restored.links[google.path])
+    }
+
     func testCLIInstallationFramingAndDisabledSocket() async throws {
         let f = try fixture(), w = try workspace([f]), router = CodexControlRouter(windows: { [w] })
         try await f.local()
@@ -182,18 +270,20 @@ final class CodexTabControlTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let packaged = try CodexControlInstallation.current()
+        let skill = root.appendingPathComponent("skills/docklark")
         let install = CodexControlInstallation(launcher: root.appendingPathComponent("bin/docklark-cli"),
-            skill: root.appendingPathComponent("skills/docklark"), executable: packaged.executable, packagedSkill: packaged.packagedSkill)
-        try FileManager.default.createDirectory(at: install.skill.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "custom".write(to: install.skill, atomically: false, encoding: .utf8)
+            skills: [skill], executable: packaged.executable, packagedSkill: packaged.packagedSkill)
+        try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "custom".write(to: skill, atomically: false, encoding: .utf8)
         XCTAssertThrowsError(try install.install(previous: [:]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: install.launcher.path))
-        try FileManager.default.removeItem(at: install.skill)
-        let links = try install.install(previous: [:]); XCTAssertEqual(try install.install(previous: links), links)
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: install.skill.appendingPathComponent("SKILL.md").path))
+        try FileManager.default.removeItem(at: skill)
+        let links = try install.install(previous: [:]).links
+        XCTAssertEqual(try install.install(previous: links).links, links)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: skill.appendingPathComponent("SKILL.md").path))
         let moved = root.appendingPathComponent("relocated-client")
         try FileManager.default.createSymbolicLink(at: moved, withDestinationURL: packaged.executable)
-        let relocated = CodexControlInstallation(launcher: install.launcher, skill: install.skill, executable: moved, packagedSkill: packaged.packagedSkill)
+        let relocated = CodexControlInstallation(launcher: install.launcher, skills: install.skills, executable: moved, packagedSkill: packaged.packagedSkill)
         _ = try relocated.install(previous: links)
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: install.launcher.path), moved.path)
         let dir = root.appendingPathComponent("socket").path
@@ -206,6 +296,8 @@ final class CodexTabControlTests: XCTestCase {
         let tab = try XCTUnwrap(tabs.tabs?.first)
         let claim = try await exchange(CodexControlCLI.parse(["claim", "--tab", tab.id.uuidString, "--generation", tab.generation.uuidString, "--task", "socket"]))
         let token = try XCTUnwrap(claim.lease).uuidString
+        let legacy = try await exchange(CodexControlCLI.parse(["tabs"]))
+        XCTAssertEqual(legacy.tabs?.first?.agent, "AI")
         var send = try CodexControlCLI.parse(["send", "--lease", token, "--request-id", "1", "--enter"])
         send.text = "printf 'SOCKET_'\"READY\\n\""
         let accepted = try await exchange(send); XCTAssertEqual(accepted.accepted, 1)
@@ -298,7 +390,7 @@ final class CodexTabControlTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
         let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Docklark")
         let installation = CodexControlInstallation(launcher: root.appendingPathComponent("bin/docklark-cli"),
-            skill: root.appendingPathComponent("skills/docklark"), executable: binary,
+            skills: [root.appendingPathComponent("skills/docklark")], executable: binary,
             packagedSkill: try CodexControlInstallation.current().packagedSkill)
         let dir = root.appendingPathComponent("socket").path, router = CodexControlRouter(windows: { [w] })
         let service = CodexControlIntegration(defaults: defaults, installation: { installation },
