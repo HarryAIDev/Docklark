@@ -165,6 +165,116 @@ final class SearchAndLayoutTests: XCTestCase {
         workspace.window?.appearance = NSAppearance(named: .aqua); try await settle()
         try capture(workspace.window, name: "search-highlights-light.png")
     }
+    func testMultipleKeywordsRenderIndependentlyAndKeepPositionsAcrossPresentations() async throws {
+        let workspace = try makeWorkspace()
+        let session = add("应用日志", to: workspace, text: """
+        [10:20:30]  异常    192.0.2.17    请求超时\r
+        [10:20:31]  正常    192.0.2.23    响应成功\r
+        [10:20:32]  异常    192.0.2.23    连接中断\r
+        [10:20:33]  重试    192.0.2.17    正在重连\r
+        [10:20:34]  异常    192.0.2.17    请求超时\r
+
+        """)
+        try await settle(workspace)
+        let suite = "DocklarkSearchTest-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SearchColorSettings(defaults: defaults)
+        let finder = TerminalSearchController(workspace: workspace, colors: settings)
+        defer { finder.shutdown() }
+        finder.present(prefill: "异常", presentation: .inline)
+        expectTrue(await finder.find(backward: false))
+        let first = finder.query
+        let dimensions = session.terminal.terminalDimensions
+        finder.fields.add.performClick(nil)
+        XCTAssertEqual(finder.fields.entries.count, 2)
+        XCTAssertFalse(finder.query === first)
+        let second = finder.query
+        XCTAssertNotNil(second.currentEditor())
+        second.stringValue = "192.0.2.17"
+        expectTrue(await finder.refreshMatches())
+        XCTAssertEqual(finder.matchCount, 3)
+        XCTAssertEqual(finder.fields.entries.map { $0.count.stringValue }, ["1 / 3", "3"])
+        XCTAssertEqual(session.terminal.searchHighlightSummary.total, 6)
+        XCTAssertEqual(dimensions.rows, session.terminal.terminalDimensions.rows)
+        XCTAssertEqual(dimensions.cols, session.terminal.terminalDimensions.cols)
+        try await settle(workspace)
+        let pixels = try bitmap(session.terminal)
+        for slot in [0, 1] {
+            XCTAssertGreaterThan(colorPixels(SearchColorSettings.color(settings.palette(for: slot).matchBackground), in: pixels), 20)
+        }
+        try capture(workspace.window, name: "multi-keyword-inline.png")
+        expectTrue(await finder.find(backward: false))
+        expectTrue(await finder.find(backward: false))
+        XCTAssertEqual(finder.currentMatch?.index, 1)
+        finder.inlineBar.expand.performClick(nil)
+        try await settle()
+        XCTAssertTrue(finder.query === second)
+        XCTAssertNotNil(finder.query.currentEditor())
+        try capture(finder.window, name: "multi-keyword-window.png")
+        let oldMatch = settings.matchRGB
+        finder.matchColor.color = .systemPurple
+        XCTAssertTrue(finder.matchColor.sendAction(try XCTUnwrap(finder.matchColor.action), to: finder.matchColor.target))
+        XCTAssertNotEqual(settings.palette(for: 1).matchBackground, oldMatch)
+        XCTAssertEqual(settings.matchRGB, oldMatch)
+        XCTAssertEqual(SearchColorSettings(defaults: defaults).palette(for: 1), settings.palette(for: 1))
+        XCTAssertTrue(finder.window!.makeFirstResponder(first))
+        XCTAssertTrue(finder.query === first)
+        XCTAssertEqual(finder.currentMatch?.index, 0)
+        expectTrue(await finder.find(backward: false))
+        XCTAssertEqual(finder.currentMatch?.index, 1)
+        session.terminal.feed(text: "异常 192.0.2.17\r\n")
+        expectTrue(await finder.refreshMatches())
+        XCTAssertEqual(finder.fields.entries.map { $0.count.stringValue }, ["2 / 4", "2 / 4"])
+        finder.present(prefill: nil, presentation: .inline)
+        finder.fields.entries[0].remove.performClick(nil)
+        XCTAssertTrue(finder.query === second)
+        XCTAssertEqual(finder.currentMatch?.index, 1)
+        XCTAssertEqual(session.terminal.searchHighlightSummary.total, 4)
+        finder.dismiss()
+        XCTAssertEqual(session.terminal.searchHighlightSummary.total, 0)
+    }
+
+    func testKeywordErrorsScopeAndRemovalDoNotEraseOtherFieldsOrPersistentRules() async throws {
+        let workspace = try makeWorkspace()
+        let a = add("A", to: workspace, text: "异常 ip ready\r\n"), b = add("B", to: workspace, text: "异常 ip ip\r\n")
+        // Let the workbench finish installing its initial configuration before the test rule.
+        try await settle(workspace)
+        let rule = TerminalHighlightRule(id: UUID(), pattern: "ready", options: SearchOptions(), foreground: 0xAA2233, background: nil)
+        await a.terminal.refreshPersistentHighlights([rule])
+        XCTAssertEqual(a.terminal.persistentHighlightSummary[rule.id], 1)
+        workspace.select(a.id)
+        let finder = TerminalSearchController(workspace: workspace)
+        defer { finder.shutdown() }
+        finder.present(prefill: "异常", presentation: .detached)
+        finder.scope.selectItem(at: 1); finder.regex.state = .on
+        expectTrue(await finder.refreshMatches())
+        finder.fields.add.performClick(nil)
+        let second = finder.query
+        for term in ["[", String(repeating: "a", count: 513), ""] {
+            second.stringValue = term
+            expectFalse(await finder.refreshMatches())
+            XCTAssertEqual(finder.fields.entries[1].hasError, !term.isEmpty)
+            XCTAssertEqual(a.terminal.searchHighlightSummary.total, 1)
+            XCTAssertEqual(b.terminal.searchHighlightSummary.total, 1)
+        }
+        second.stringValue = "ip"
+        expectTrue(await finder.find(backward: false))
+        expectTrue(await finder.find(backward: false))
+        XCTAssertEqual(workspace.selected?.id, b.id)
+        XCTAssertEqual(finder.currentMatch?.id, b.id)
+        XCTAssertEqual(a.terminal.searchHighlightSummary.total, 2)
+        XCTAssertEqual(b.terminal.searchHighlightSummary.total, 3)
+        finder.scope.selectItem(at: 0)
+        expectTrue(await finder.refreshMatches())
+        XCTAssertEqual(a.terminal.searchHighlightSummary.total, 0)
+        XCTAssertEqual(b.terminal.searchHighlightSummary.total, 3)
+        finder.fields.entries[1].remove.performClick(nil)
+        XCTAssertEqual(b.terminal.searchHighlightSummary.total, 1)
+        finder.dismiss()
+        XCTAssertEqual(a.terminal.persistentHighlightSummary[rule.id], 1)
+        XCTAssertEqual(b.terminal.searchHighlightSummary.total, 0)
+    }
+
     func testSplitNestedMergeKeepsIdleIndicatorsForEachPane() async throws {
         let workspace = try makeWorkspace()
         try setLayoutCanvas(workspace)

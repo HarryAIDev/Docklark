@@ -9,6 +9,7 @@ private final class SearchSnapshotWorker: @unchecked Sendable {
     let search: SearchService
     init(terminal: Terminal, search: SearchService) { self.terminal = terminal; self.search = search }
     func run(term: String, options: SearchOptions) -> TerminalSearchSnapshot? {
+        if let cached = terminal.terminalLock.withLock({ search.reusableSnapshot(term: term, options: options) }) { return cached }
         for attempt in 0..<3 {
             guard !Task.isCancelled else { return nil }
             let (revision, work) = terminal.terminalLock.withLock {
@@ -17,7 +18,7 @@ private final class SearchSnapshotWorker: @unchecked Sendable {
             let result = SearchHighlightIndex.evaluate(work)
             guard !Task.isCancelled else { return nil }
             let (stable, snapshot) = terminal.terminalLock.withLock {
-                (revision == search.currentRevision, search.installAsync(result))
+                (revision == search.currentRevision, search.installAsync(result, capturedAt: revision))
             }
             if stable || result.limited || attempt == 2 { return snapshot }
         }
@@ -82,8 +83,8 @@ extension TerminalView {
         withTerminal { $0.resetConnectionState(); search.reset() }
         requestRedraw()
     }
-    public func searchSnapshotAsync(_ term: String, options: SearchOptions = SearchOptions()) async -> TerminalSearchSnapshot? {
-        let worker = withTerminal { SearchSnapshotWorker(terminal: $0, search: search) }
+    public func searchSnapshotAsync(_ term: String, options: SearchOptions = SearchOptions(), slot: Int = 0) async -> TerminalSearchSnapshot? {
+        let worker = withTerminal { SearchSnapshotWorker(terminal: $0, search: search.findService(slot)) }
         let task = Task.detached(priority: .userInitiated) { worker.run(term: term, options: options) }
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
@@ -94,29 +95,50 @@ extension TerminalView {
     /// Stale snapshots are rejected after output or grid changes. Does not change selection.
     @discardableResult
     public func setSearchHighlights(_ snapshot: TerminalSearchSnapshot, current: Int?, palette: TerminalSearchPalette) -> Bool {
+        setSearchHighlights([(0, snapshot, current, palette)], requireExactRevision: true)
+    }
+    /// Replace the visible Find fields in one render transaction, focused field first.
+    /// Ignore stale coordinates without discarding the live highlights of that field.
+    @discardableResult
+    public func setSearchHighlights(_ layers: [(slot: Int, snapshot: TerminalSearchSnapshot, current: Int?, palette: TerminalSearchPalette)],
+                                    requireExactRevision: Bool = false) -> Bool {
         let status = withTerminal { terminal -> (accepted: Bool, changed: Bool) in
-            guard search.accepts(snapshot) else { return (false, false) }
-            let next = SearchHighlights(snapshot: snapshot, current: current, cols: terminal.cols, palette: palette)
-            let changed = next != search.highlights
-            search.highlights = next
-            return (true, changed)
+            let slots = layers.map(\.slot)
+            guard Set(slots).count == slots.count else { return (false, false) }
+            if requireExactRevision && !layers.allSatisfy({ search.findService($0.slot).accepts($0.snapshot) }) { return (false, false) }
+            var accepted = true, changed = slots != search.findOrder
+            for layer in layers {
+                let service = search.findService(layer.slot)
+                guard let live = service.liveSnapshot(for: layer.snapshot) else { accepted = false; continue }
+                var current = layer.current
+                if live.revision != layer.snapshot.revision, let index = current {
+                    current = layer.snapshot.matches.indices.contains(index) ? live.index(of: layer.snapshot.matches[index]) : nil
+                }
+                let next = SearchHighlights(snapshot: live, current: current, cols: terminal.cols, palette: layer.palette)
+                if next != service.highlights { changed = true }
+                service.highlights = next
+            }
+            if !slots.contains(0) { search.highlights = .empty }
+            search.findSlots = search.findSlots.filter { slots.contains($0.key) }
+            search.findOrder = slots
+            return (accepted, changed)
         }
         if status.changed { requestRedraw() }
         return status.accepted
     }
     public func clearSearchHighlights() {
-        let changed = withTerminal { _ in
-            let changed = search.highlights != .empty; search.highlights = .empty; return changed
-        }
-        if changed { requestRedraw() }
+        setSearchHighlights([])
     }
     public var searchHighlightSummary: (total: Int, current: Int?) {
-        withTerminal { _ in (search.highlights.count, search.highlights.current) }
+        withTerminal { _ in
+            let layers = search.findHighlights
+            return (layers.reduce(0) { $0 + $1.count }, layers.first?.current)
+        }
     }
     @discardableResult
-    public func revealSearchMatch(_ snapshot: TerminalSearchSnapshot, index: Int) -> Bool {
+    public func revealSearchMatch(_ snapshot: TerminalSearchSnapshot, index: Int, slot: Int = 0) -> Bool {
         let row: Int? = withTerminal { _ in
-            guard search.accepts(snapshot), snapshot.matches.indices.contains(index) else { return nil }
+            guard search.findService(slot).accepts(snapshot), snapshot.matches.indices.contains(index) else { return nil }
             return snapshot.matches[index].start.row
         }
         guard let row else { return false }

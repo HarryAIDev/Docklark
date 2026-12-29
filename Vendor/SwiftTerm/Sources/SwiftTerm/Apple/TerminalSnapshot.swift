@@ -79,8 +79,14 @@ struct SnapshotSelectionState: Sendable {
         end: Position(col: 0, row: 0))
 
     init (selection: SelectionService?, search: SearchService? = nil) {
-        searchHighlights = search?.highlights ?? .empty
-        persistentHighlights = search?.persistentHighlights ?? []
+        if let search {
+            // The focused query wins overlaps. Other Find colors come before
+            // persistent rules. Selection still takes precedence over all of them.
+            let layers = search.findHighlights
+            searchHighlights = layers.first ?? .empty
+            persistentHighlights = layers.dropFirst().map { PersistentHighlightLayer(highlights: $0, foregroundOnly: false) }
+            persistentHighlights += search.persistentHighlights
+        }
         selection?.terminal.terminalLock.preconditionLocked()
         active = selection?.active == true
         start = selection?.start ?? Position(col: 0, row: 0)

@@ -67,6 +67,29 @@ final class LiveSearchRegressionTests: XCTestCase {
         XCTAssertEqual(view.searchHighlightSummary.total, 0)
         XCTAssertEqual(install(view).matches.count, 2)
     }
+    func testMultipleFindLayersRevalidateOutputAndPrioritizeFocusedKeyword() async throws {
+        let view = terminal()
+        view.feed(text: "异常 192.0.2.17\r\n异常 192.0.2.18\r\n")
+        let first = await view.searchSnapshotAsync("异常")
+        let previous = try XCTUnwrap(first)
+        view.feed(text: "\u{1B}[1A\r正常")
+        let second = await view.searchSnapshotAsync("异常 192.0.2.17", slot: 1)
+        let focused = try XCTUnwrap(second)
+        let settings = SearchColorSettings.shared
+        XCTAssertFalse(view.setSearchHighlights(previous, current: 1, palette: settings.palette))
+        XCTAssertTrue(view.setSearchHighlights([(1, focused, 0, settings.palette(for: 1)), (0, previous, nil, settings.palette)]))
+        let state = view.withTerminal { _ in SnapshotSelectionState(selection: nil, search: view.search) }
+        XCTAssertEqual(state.searchHighlights.palette, settings.palette(for: 1))
+        XCTAssertEqual(state.searchHighlights.current, 0)
+        XCTAssertEqual(state.persistentHighlights.first?.highlights.count, 1)
+        XCTAssertEqual(view.searchHighlightSummary.total, 2)
+        XCTAssertFalse(view.revealSearchMatch(focused, index: 0))
+        XCTAssertTrue(view.revealSearchMatch(focused, index: 0, slot: 1))
+        view.clearSearchHighlights()
+        view.feed(text: "\r\n异常 192.0.2.17\r\n")
+        XCTAssertEqual(view.searchHighlightSummary.total, 0)
+        XCTAssertTrue(view.withTerminal { _ in view.search.findSlots.isEmpty })
+    }
     func testInitiallyEmptyResultStartsHighlightingWhenMatchArrives() async throws {
         let view = terminal(); view.feed(text: "nothing\r\n")
         _ = install(view)

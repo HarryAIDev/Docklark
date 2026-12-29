@@ -708,6 +708,8 @@
 "terminal_palette_manager_controller.white" = "White";
 "terminal_paste_policy.paste_blocked_the_text_contains_esc_nul_or_other" = "Paste blocked: the text contains ESC, NUL, or other hidden control characters.";
 "terminal_paste_policy.the_clipboard_contents_exceed_64_kib_upload_a_file" = "The clipboard contents exceed 64 KiB. Upload a file instead.";
+"terminal_search_controller.add_keyword" = "Add keyword";
+"terminal_search_controller.remove_keyword" = "Remove keyword";
 "terminal_search_controller.all_matches" = "All Matches";
 "terminal_search_controller.all_tabs_in_this_window" = "All Tabs in This Window";
 "terminal_search_controller.beginning" = "beginning";

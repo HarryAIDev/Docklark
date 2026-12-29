@@ -35,7 +35,7 @@ final class TerminalSearchOverlayView: NSView {
     override func layout() {
         super.layout()
         guard let bar, bar.superview === self else { return }
-        let width = min(520, max(0, bounds.width - 16)), height = min(36, bounds.height)
+        let width = min(520, max(0, bounds.width - 16)), height = min(36 + bar.extraHeight, bounds.height)
         let top = min(8, max(0, bounds.height - height))
         bar.frame = NSRect(x: max(0, bounds.width - width - 8), y: bounds.height - height - top,
                            width: width, height: height)
@@ -44,6 +44,9 @@ final class TerminalSearchOverlayView: NSView {
 
 @MainActor
 final class TerminalSearchBarView: NSVisualEffectView {
+    var extraHeight: CGFloat = 0 {
+        didSet { needsLayout = true; superview?.needsLayout = true }
+    }
     let queryHost = NSView()
     let scopeLabel = NSTextField(labelWithString: "")
     let scopeIcon = NSImageView()
@@ -99,24 +102,26 @@ final class TerminalSearchBarView: NSVisualEffectView {
         super.layout()
         // The terminal can be as narrow as 15 columns. Keep its minimum size;
         // Return/Shift-Return remain available when arrow buttons no longer fit.
-        let width = bounds.width, height = min(24, bounds.height), y = (bounds.height - height) / 2
+        let width = bounds.width, height = min(24, bounds.height)
+        let topCenter = bounds.height - min(18, bounds.height / 2)
         scopeLabel.isHidden = width < 420
         scopeIcon.isHidden = width >= 420 || width < 180
-        status.isHidden = width < 320
+        status.isHidden = width < 320 || extraHeight > 0
         previous.isHidden = width < 250; next.isHidden = previous.isHidden
         var x = width - 6
         func place(_ view: NSView, width: CGFloat) {
             guard !view.isHidden else { return }
             let controlHeight = view is NSTextField ? min(height, view.intrinsicContentSize.height) : height
             x -= width
-            view.frame = NSRect(x: x, y: (bounds.height - controlHeight) / 2, width: width, height: controlHeight)
+            view.frame = NSRect(x: x, y: topCenter - controlHeight / 2, width: width, height: controlHeight)
             x -= 4
         }
         place(close, width: 22); place(expand, width: 22)
         place(next, width: 22); place(previous, width: 22)
         place(status, width: 64)
         place(scopeIcon, width: 16); place(scopeLabel, width: min(78, scopeLabel.intrinsicContentSize.width + 6))
-        queryHost.frame = NSRect(x: 6, y: y, width: max(0, x - 6), height: height)
+        let hostHeight = min(height + extraHeight, bounds.height)
+        queryHost.frame = NSRect(x: 6, y: (bounds.height - hostHeight) / 2, width: max(0, x - 6), height: hostHeight)
     }
 }
 

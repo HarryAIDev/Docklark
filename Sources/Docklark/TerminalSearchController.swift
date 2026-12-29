@@ -6,7 +6,10 @@ import SwiftTerm
 @MainActor
 final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate, NSWindowDelegate {
     private weak var workspace: SessionWindowController?
-    let query = NSSearchField()
+    let fields = TerminalSearchFields(frame: .zero)
+    private var selectedEntry = TerminalSearchEntry(slot: 0)
+    var query: NSSearchField { selectedEntry.field }
+    private lazy var detachedHeight = detachedQueryHost.heightAnchor.constraint(equalToConstant: 28)
     let inlineBar = TerminalSearchBarView(frame: .zero)
     private let detachedQueryHost = NSView()
     private weak var inlineHost: TerminalSearchOverlayView?
@@ -20,9 +23,11 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
     let matchColor = NSColorWell()
     let currentColor = NSColorWell()
     private let colors: SearchColorSettings
-    private var cursor: (id: UUID, index: Int)?
-    private var snapshots: [(session: SSHSession, snapshot: TerminalSearchSnapshot)] = []
-    private var signature = ""
+    private var paintedSessions: [UUID: SSHSession] = [:]
+    private var cursor: (id: UUID, index: Int)? {
+        get { selectedEntry.cursor }
+        set { selectedEntry.cursor = newValue }
+    }
     private var debounce: Task<Void, Never>?
     private var snapshotTask: Task<TerminalSearchSnapshot?, Never>?
     private var navigationTask: Task<Void, Never>?
@@ -31,7 +36,7 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
     private var stopped = false
     private var lastSubmission: (code: UInt16, timestamp: TimeInterval, modifiers: NSEvent.ModifierFlags)?
     private var requestID = UUID()
-    var matchCount: Int { snapshots.reduce(0) { $0 + $1.snapshot.matches.count } }
+    var matchCount: Int { selectedEntry.matchCount }
     var currentMatch: (id: UUID, index: Int)? { cursor }
     init(workspace: SessionWindowController, colors: SearchColorSettings = .shared) {
         self.workspace = workspace; self.colors = colors
@@ -40,13 +45,8 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         panel.title = L10n.text("terminal_search_controller.find_docklark"); panel.isReleasedWhenClosed = false; panel.level = .normal
         panel.tabbingMode = .disallowed
         super.init(window: panel); panel.delegate = self; panel.searchController = self
-        query.placeholderString = L10n.text("terminal_search_controller.find_text"); query.delegate = self
-        query.identifier = NSUserInterfaceItemIdentifier("Docklark.Search.Query")
-        query.setAccessibilityLabel(L10n.text("terminal_search_controller.find_text"))
-        // NSSearchField otherwise sends its action after a typing delay as well as Return.
-        // Text-change notifications update decorations; only an explicit submission navigates.
-        query.sendsWholeSearchString = true; query.sendsSearchStringImmediately = false
-        query.target = self; query.action = #selector(nextAction)
+        install(selectedEntry)
+        fields.add.handler = { [weak self] in self?.addKeyword() }
         scope.addItems(withTitles: [L10n.text("terminal_search_controller.current_tab"), L10n.text("terminal_search_controller.all_tabs_in_this_window")])
         scope.target = self; scope.action = #selector(optionsChanged)
         wrap.state = .on; clearOnClose.state = .on
@@ -63,13 +63,16 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             well.heightAnchor.constraint(equalToConstant: 24).isActive = true
             well.target = self; well.action = #selector(colorEdited(_:))
         }
-        let reset = ActionButton(L10n.text("common.restore_defaults")) { [weak self] in self?.colors.restoreDefaults() }
+        let reset = ActionButton(L10n.text("common.restore_defaults")) { [weak self] in
+            guard let self else { return }
+            self.colors.restoreDefaults(slot: self.selectedEntry.slot)
+        }
         let palette = NSStackView(views: [label(L10n.text("terminal_search_controller.all_matches")), matchColor, label(L10n.text("terminal_search_controller.current_match")), currentColor, reset]); palette.spacing = 8
         let stack = NSStackView(views: [detachedQueryHost, buttons, controls, palette, clearOnClose, result])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         detachedQueryHost.widthAnchor.constraint(equalToConstant: 620).isActive = true
-        detachedQueryHost.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        pin(query, to: detachedQueryHost)
+        detachedHeight.isActive = true
+        pin(fields, to: detachedQueryHost)
         pin(stack, to: panel.contentView!, inset: 12)
         inlineBar.previous.handler = { [weak self] in self?.navigate(backward: true) }
         inlineBar.next.handler = { [weak self] in self?.navigate(backward: false) }
@@ -80,24 +83,83 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         colorsChanged(); panel.center()
     }
     required init?(coder: NSCoder) { fatalError("Use init(workspace:)") }
+    private func install(_ entry: TerminalSearchEntry) {
+        entry.field.delegate = self; entry.field.target = self; entry.field.action = #selector(nextAction)
+        entry.field.onFocus = { [weak self, weak entry] in
+            if let entry { self?.select(entry) }
+        }
+        entry.swatch.target = self; entry.swatch.action = #selector(colorEdited(_:))
+        entry.remove.handler = { [weak self, weak entry] in
+            if let entry { self?.removeKeyword(entry) }
+        }
+        fields.append(entry)
+    }
+    private func select(_ entry: TerminalSearchEntry) {
+        guard selectedEntry !== entry, fields.entries.contains(where: { $0 === entry }) else { return }
+        navigationTask?.cancel()
+        deactivateWells()
+        selectedEntry = entry
+        colorsChanged(); showSelectedStatus()
+    }
+    private func addKeyword() {
+        guard !stopped, let slot = (0..<SearchColorSettings.slotCount).first(where: { index in
+            !fields.entries.contains { $0.slot == index }
+        }) else { return }
+        cancelRequests()
+        let entry = TerminalSearchEntry(slot: slot)
+        entry.reset()
+        install(entry); select(entry)
+        updateFieldLayout()
+    }
+    private func removeKeyword(_ entry: TerminalSearchEntry) {
+        guard !stopped, fields.entries.count > 1, let index = fields.entries.firstIndex(where: { $0 === entry }) else { return }
+        cancelRequests()
+        if entry === selectedEntry { entry.field.window?.makeFirstResponder(nil) }
+        fields.remove(entry)
+        if entry === selectedEntry { select(fields.entries[min(index, fields.entries.count - 1)]) }
+        updateFieldLayout()
+    }
+    private func updateFieldLayout() {
+        let extra = fields.extraHeight
+        inlineBar.extraHeight = extra
+        detachedHeight.constant = 28 + extra
+        if let window {
+            var frame = window.frame
+            let height = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 650, height: 210 + extra)).height
+            frame.origin.y = frame.maxY - height; frame.size.height = height
+            window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true)
+        }
+        inlineHost?.layoutSubtreeIfNeeded()
+        fields.window?.makeFirstResponder(query)
+        paint(); schedule()
+    }
+    private func deactivateWells() {
+        matchColor.deactivate(); currentColor.deactivate()
+        fields.entries.forEach { $0.swatch.deactivate() }
+    }
     func present(prefill: String?, presentation mode: TerminalSearchPresentation = .detached) {
         guard !stopped else { return }
         guard mode != .hidden else { dismiss(); return }
         if presentation == .hidden { useSelection(prefill) }
+        // AppKit may focus the first field automatically when ordering a window in.
+        let field = query
         let selection = query.currentEditor()?.selectedRange
         if presentation != mode {
             query.window?.makeFirstResponder(nil)
-            query.removeFromSuperview(); inlineHost?.removeBar(); inlineHost = nil
-            matchColor.deactivate(); currentColor.deactivate()
+            fields.removeFromSuperview(); inlineHost?.removeBar(); inlineHost = nil
+            deactivateWells()
             // orderOut is a presentation change, not a close/highlight reset.
             window?.orderOut(nil); presentation = mode
-            pin(query, to: mode == .inline ? inlineBar.queryHost : detachedQueryHost)
+            pin(fields, to: mode == .inline ? inlineBar.queryHost : detachedQueryHost)
         }
         active = true
         if mode == .inline {
             attachInlineBar()
-            if inlineHost != nil { workspace?.window?.makeKeyAndOrderFront(nil); workspace?.window?.makeFirstResponder(query) }
-        } else { showWindow(nil); window?.makeKeyAndOrderFront(nil); window?.makeFirstResponder(query) }
+            if inlineHost != nil { workspace?.window?.makeKeyAndOrderFront(nil); workspace?.window?.makeFirstResponder(field) }
+        } else {
+            window?.initialFirstResponder = field
+            showWindow(nil); window?.makeKeyAndOrderFront(nil); window?.makeFirstResponder(field)
+        }
         if let selection, NSMaxRange(selection) <= (query.stringValue as NSString).length { query.currentEditor()?.selectedRange = selection }
         schedule()
     }
@@ -149,10 +211,20 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             await self?.find(backward: backward)
         }
     }
-    @objc private func colorEdited(_ sender: NSColorWell) { colors.set(sender.color, current: sender === currentColor) }
+    @objc private func colorEdited(_ sender: NSColorWell) {
+        let entry = fields.entries.first { $0.swatch === sender } ?? selectedEntry
+        colors.set(sender.color, current: sender === currentColor, slot: entry.slot)
+    }
     @objc private func colorsChanged() {
-        matchColor.color = SearchColorSettings.color(colors.matchRGB); currentColor.color = SearchColorSettings.color(colors.currentRGB)
-        if active { schedule() } else { paint() }
+        for entry in fields.entries {
+            let palette = colors.palette(for: entry.slot)
+            entry.swatch.color = SearchColorSettings.color(palette.matchBackground)
+            if entry === selectedEntry {
+                matchColor.color = entry.swatch.color
+                currentColor.color = SearchColorSettings.color(palette.currentBackground)
+            }
+        }
+        paint()
     }
     @objc private func nextAction() {
         // Search-cell completion/accessibility actions are not navigation requests.
@@ -179,26 +251,37 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         if selector == #selector(NSResponder.insertNewline(_:)) { submit(NSApp.currentEvent); return true }
         return false
     }
-    @objc private func optionsChanged() { inputChanged() }
-    func controlTextDidChange(_ notification: Notification) { inputChanged() }
-    private func inputChanged() {
+    @objc private func optionsChanged() { inputChanged(all: true) }
+    func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSSearchField,
+           let entry = fields.entries.first(where: { $0.field === field }) { select(entry) }
+        inputChanged()
+    }
+    private func inputChanged(all: Bool = false) {
         guard !stopped else { return }
         cancelRequests()
         inlineBar.updateScope(allTabs: scope.indexOfSelectedItem == 1)
-        active = true; clearHighlights(); cursor = nil; signature = ""; schedule()
+        active = true
+        for entry in fields.entries where all || entry === selectedEntry { entry.reset() }
+        paint(); showSelectedStatus(); schedule()
     }
     private func cancelRequests() {
         snapshotTask?.cancel(); snapshotTask = nil; requestID = UUID()
         debounce?.cancel(); debounce = nil; navigationTask?.cancel(); navigationTask = nil
     }
     private func clearHighlights() {
-        snapshots.forEach { $0.session.terminal.clearSearchHighlights() }; snapshots = []
+        for session in paintedSessions.values { session.terminal.clearSearchHighlights() }
+        paintedSessions.removeAll()
+        fields.entries.forEach { $0.reset() }
     }
     func sessionWillLeave(_ id: UUID) {
         cancelRequests()
-        snapshots.removeAll { $0.session.id == id }
-        if cursor?.id == id { cursor = nil }
-        signature = ""
+        paintedSessions.removeValue(forKey: id)?.terminal.clearSearchHighlights()
+        for entry in fields.entries {
+            entry.snapshots.removeAll { $0.session.id == id }
+            if entry.cursor?.id == id { entry.cursor = nil }
+            entry.signature = ""
+        }
     }
     func workspaceChanged() {
         attachInlineBar()
@@ -213,81 +296,107 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         debounce?.cancel()
         debounce = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            guard let self else { return }; self.debounce = nil; await self.refreshMatches()
+            guard let self else { return }
+            self.debounce = nil
+            // Coalesce ongoing output without repeatedly cancelling a slow multi-tab scan.
+            if self.snapshotTask != nil { self.schedule(restart: false); return }
+            await self.refreshMatches()
         }
     }
-    /// Shared by incremental highlighting and navigation; deliberately does not reveal a result.
+    /// Refresh every field without moving the viewport. Errors are local to one keyword.
     @discardableResult
     func refreshMatches() async -> Bool {
-        guard !stopped, !Task.isCancelled, let workspace else { return false }
-        // Let the IME finish its marked text before searching an intermediate query.
-        guard (query.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
+        guard !stopped, !Task.isCancelled, let workspace,
+              (query.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
         snapshotTask?.cancel(); snapshotTask = nil
         active = true
         let ticket = UUID(); requestID = ticket
-        let text = query.stringValue
-        inlineBar.updateScope(allTabs: scope.indexOfSelectedItem == 1)
-        func reject(_ reason: String, compact: String = "", error: Bool = false) -> Bool {
-            clearHighlights(); cursor = nil; signature = ""; setResult(reason, compact: compact, error: error); return false
-        }
-        guard !text.isEmpty else { return reject(L10n.text("terminal_search_controller.enter_text_to_find")) }
-        guard text.utf8.count <= 512 else { return reject(L10n.text("terminal_search_controller.search_text_cannot_exceed_512_bytes"), compact: L10n.text("terminal_search_controller.too_long"), error: true) }
+        let allTabs = scope.indexOfSelectedItem == 1
+        inlineBar.updateScope(allTabs: allTabs)
         let options = SearchOptions(caseSensitive: caseSensitive.state == .on, regex: regex.state == .on)
-        let candidates = scope.indexOfSelectedItem == 0 ? workspace.selected.map { [$0] } ?? [] : workspace.sessions
-        let newSignature = "\(text)|\(options.caseSensitive)|\(options.regex)|\(scope.indexOfSelectedItem)|\(candidates.map(\.id))"
-        var next: [(session: SSHSession, snapshot: TerminalSearchSnapshot)] = []
-        for session in candidates {
-            let task = Task { await session.terminal.searchSnapshotAsync(text, options: options) }
-            snapshotTask = task
-            let captured = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-            if requestID == ticket { snapshotTask = nil }
-            guard let snapshot = captured,
-                  !Task.isCancelled, requestID == ticket, active else { return false }
-            if let error = snapshot.error { return reject(L10n.text("terminal_search_controller.invalid_regular_expression", error), compact: L10n.text("terminal_search_controller.regex_error"), error: true) }
-            next.append((session, snapshot))
+        let candidates = allTabs ? workspace.sessions : workspace.selected.map { [$0] } ?? []
+        keywords: for entry in fields.entries {
+            let text = entry.field.stringValue
+            guard !text.isEmpty else { entry.reset(); continue }
+            guard text.utf8.count <= 512 else {
+                entry.reset()
+                entry.setStatus(L10n.text("terminal_search_controller.search_text_cannot_exceed_512_bytes"),
+                                compact: L10n.text("terminal_search_controller.too_long"), error: true)
+                continue
+            }
+            let signature = "\(text)|\(options.caseSensitive)|\(options.regex)|\(allTabs)|\(candidates.map(\.id))"
+            var next: [TerminalSearchEntry.Result] = []
+            for session in candidates {
+                let task = Task { await session.terminal.searchSnapshotAsync(text, options: options, slot: entry.slot) }
+                snapshotTask = task
+                let captured = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+                if requestID == ticket { snapshotTask = nil }
+                guard let snapshot = captured, !Task.isCancelled, requestID == ticket, active,
+                      entry.field.stringValue == text else { return false }
+                if let error = snapshot.error {
+                    entry.reset()
+                    entry.setStatus(L10n.text("terminal_search_controller.invalid_regular_expression", error),
+                                    compact: L10n.text("terminal_search_controller.regex_error"), error: true)
+                    continue keywords
+                }
+                next.append((session, snapshot))
+            }
+            if signature != entry.signature { entry.cursor = nil }
+            else if let cursor = entry.cursor {
+                if let old = entry.snapshots.first(where: { $0.session.id == cursor.id })?.snapshot,
+                   old.matches.indices.contains(cursor.index),
+                   let updated = next.first(where: { $0.session.id == cursor.id })?.snapshot,
+                   let index = updated.index(of: old.matches[cursor.index]) {
+                    entry.cursor = (cursor.id, index)
+                } else { entry.cursor = nil }
+            }
+            entry.snapshots = next; entry.signature = signature
+            updateResult(entry)
         }
-        guard query.stringValue == text, requestID == ticket else { return false }
-        if newSignature != signature { cursor = nil }
-        else if let cursor {
-            if let old = snapshots.first(where: { $0.session.id == cursor.id })?.snapshot,
-               old.matches.indices.contains(cursor.index),
-               let updated = next.first(where: { $0.session.id == cursor.id })?.snapshot,
-               let index = updated.index(of: old.matches[cursor.index]) {
-                self.cursor = (cursor.id, index)
-            } else { self.cursor = nil }
-        }
-        let ids = Set(candidates.map(\.id))
-        snapshots.filter { !ids.contains($0.session.id) }.forEach { $0.session.terminal.clearSearchHighlights() }
-        snapshots = next; signature = newSignature; paint()
-        updateResult(); return matchCount > 0
+        paint(); showSelectedStatus()
+        return matchCount > 0
     }
     private func paint() {
-        for (session, snapshot) in snapshots {
-            session.terminal.setSearchHighlights(snapshot, current: cursor?.id == session.id ? cursor?.index : nil, palette: colors.palette)
+        let ordered = [selectedEntry] + fields.entries.filter { $0 !== selectedEntry }
+        var sessions: [UUID: SSHSession] = [:]
+        var layers: [UUID: [(slot: Int, snapshot: TerminalSearchSnapshot, current: Int?, palette: TerminalSearchPalette)]] = [:]
+        for entry in ordered {
+            let palette = colors.palette(for: entry.slot)
+            for (session, snapshot) in entry.snapshots {
+                let current = entry === selectedEntry && entry.cursor?.id == session.id ? entry.cursor?.index : nil
+                sessions[session.id] = session
+                layers[session.id, default: []].append((entry.slot, snapshot, current, palette))
+            }
         }
+        for (id, session) in paintedSessions where sessions[id] == nil { session.terminal.clearSearchHighlights() }
+        for (id, session) in sessions { session.terminal.setSearchHighlights(layers[id] ?? []) }
+        paintedSessions = sessions
     }
-    private func updateResult() {
+    private func updateResult(_ entry: TerminalSearchEntry) {
+        let snapshots = entry.snapshots, count = entry.matchCount
         if snapshots.contains(where: { $0.snapshot.limited }) {
-            setResult(L10n.text("terminal_improvements.search_limited", String(matchCount)), compact: "\(matchCount)+"); return
+            entry.setStatus(L10n.text("terminal_improvements.search_limited", String(count)), compact: "\(count)+")
+        } else if count == 0 {
+            entry.setStatus(L10n.text("terminal_search_controller.no_matches_found"), compact: L10n.text("terminal_search_controller.no_results"))
+        } else if let cursor = entry.cursor, let position = snapshots.firstIndex(where: { $0.session.id == cursor.id }) {
+            let prior = snapshots.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count }
+            let compact = "\(prior + cursor.index + 1) / \(count)"
+            entry.setStatus(compact + " · " + snapshots[position].session.displayName, compact: compact)
+        } else {
+            entry.setStatus(L10n.plural("terminal_search_controller.matches_press_enter_or_use_the_arrow_buttons_to", count: count), compact: String(count))
         }
-        guard matchCount > 0 else { setResult(L10n.text("terminal_search_controller.no_matches_found"), compact: L10n.text("terminal_search_controller.no_results")); return }
-        if let cursor, let position = snapshots.firstIndex(where: { $0.session.id == cursor.id }) {
-            let count = snapshots.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count }
-            let compact = "\(count + cursor.index + 1) / \(matchCount)"
-            setResult(compact + " · " + snapshots[position].session.displayName, compact: compact)
-        } else { setResult(L10n.plural("terminal_search_controller.matches_press_enter_or_use_the_arrow_buttons_to", count: matchCount), compact: String(matchCount)) }
     }
-    private func setResult(_ detail: String, compact: String, error: Bool = false) {
-        result.stringValue = detail; result.toolTip = detail
-        inlineBar.updateStatus(compact, detail: detail, error: error)
-        query.toolTip = detail
+    private func showSelectedStatus() {
+        let entry = selectedEntry
+        result.stringValue = entry.detail; result.toolTip = entry.detail
+        inlineBar.updateStatus(entry.count.stringValue, detail: entry.detail, error: entry.hasError)
     }
     @discardableResult
     func find(backward: Bool) async -> Bool {
         debounce?.cancel(); debounce = nil
         guard await refreshMatches(), let workspace else { return false }
         let ticket = requestID
-        let matches = snapshots.filter { !$0.snapshot.matches.isEmpty }
+        let matches = selectedEntry.snapshots.filter { !$0.snapshot.matches.isEmpty }
         var flat: Int
         if let cursor, let position = matches.firstIndex(where: { $0.session.id == cursor.id }) {
             flat = matches.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count } + cursor.index + (backward ? -1 : 1)
@@ -296,7 +405,12 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             flat = matches.prefix(position).reduce(0) { $0 + $1.snapshot.matches.count } + (backward ? matches[position].snapshot.matches.count - 1 : 0)
         }
         if flat < 0 || flat >= matchCount {
-            guard wrap.state == .on else { setResult(L10n.text("terminal_search_controller.reached_the_wrap_around_is_disabled", "\(backward ? L10n.text("terminal_search_controller.beginning") : L10n.text("terminal_search_controller.end"))"), compact: L10n.text("terminal_search_controller.boundary")); return false }
+            guard wrap.state == .on else {
+                let edge = L10n.text(backward ? "terminal_search_controller.beginning" : "terminal_search_controller.end")
+                selectedEntry.setStatus(L10n.text("terminal_search_controller.reached_the_wrap_around_is_disabled", edge),
+                                        compact: L10n.text("terminal_search_controller.boundary"))
+                showSelectedStatus(); return false
+            }
             flat = (flat + matchCount) % matchCount
         }
         var remaining = flat
@@ -304,21 +418,21 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
             if remaining >= snapshot.matches.count { remaining -= snapshot.matches.count; continue }
             navigating = true; workspace.activateSearchResult(session.id); navigating = false
             // Activation can resize a hidden terminal. Recompute before navigating if necessary.
-            if !session.terminal.revealSearchMatch(snapshot, index: remaining) {
+            if !session.terminal.revealSearchMatch(snapshot, index: remaining, slot: selectedEntry.slot) {
                 // Showing an inactive split/tab commits its actual grid size.
                 // Re-search the now-visible text rather than requiring another Return.
                 guard let updated = await session.terminal.searchSnapshotAsync(query.stringValue,
-                        options: SearchOptions(caseSensitive: caseSensitive.state == .on, regex: regex.state == .on)),
+                        options: SearchOptions(caseSensitive: caseSensitive.state == .on, regex: regex.state == .on), slot: selectedEntry.slot),
                       !Task.isCancelled, requestID == ticket, active, !stopped, !updated.matches.isEmpty,
                       workspace.session(session.id) === session,
-                      let index = snapshots.firstIndex(where: { $0.session.id == session.id }) else {
+                      let index = selectedEntry.snapshots.firstIndex(where: { $0.session.id == session.id }) else {
                     if requestID == ticket, active, !stopped { cursor = nil; schedule() }; return false
                 }
                 remaining = min(remaining, updated.matches.count - 1)
-                snapshots[index].snapshot = updated
-                guard session.terminal.revealSearchMatch(updated, index: remaining) else { schedule(); return false }
+                selectedEntry.snapshots[index].snapshot = updated
+                guard session.terminal.revealSearchMatch(updated, index: remaining, slot: selectedEntry.slot) else { schedule(); return false }
             }
-            cursor = (session.id, remaining); paint(); updateResult(); return true
+            cursor = (session.id, remaining); paint(); updateResult(selectedEntry); showSelectedStatus(); return true
         }
         return false
     }
@@ -326,7 +440,7 @@ final class TerminalSearchController: NSWindowController, NSSearchFieldDelegate,
         cancelRequests(); presentation = .hidden
         query.window?.makeFirstResponder(nil)
         inlineHost?.removeBar(); inlineHost = nil; window?.orderOut(nil)
-        matchColor.deactivate(); currentColor.deactivate()
+        deactivateWells()
         if clearOnClose.state == .on { active = false; cursor = nil; clearHighlights() }
         if let workspace, !stopped, let selected = workspace.selected {
             workspace.window?.makeKeyAndOrderFront(nil); workspace.window?.makeFirstResponder(selected.terminal)

@@ -51,6 +51,9 @@ final class SearchHighlightIndex {
     private(set) var error: String?
     init(terminal: Terminal, engine: SearchEngine) { self.terminal = terminal }
     func reset() { entries.removeAll(); query = nil; cols = 0; recomputedLineCount = 0 }
+    func matchesQuery(_ snapshot: TerminalSearchSnapshot) -> Bool {
+        query == snapshot.term && options == snapshot.options && cols == terminal.cols
+    }
 
     func prepare(term: String, options: SearchOptions) -> Work {
         let cols = max(terminal.cols, 1)

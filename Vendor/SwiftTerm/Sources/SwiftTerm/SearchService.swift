@@ -20,6 +20,20 @@ final class SearchService {
     private var cachedHighlights: (term: String, options: SearchOptions, snapshot: TerminalSearchSnapshot)?
     private var storedHighlights = SearchHighlights.empty
     var asynchronousHighlights = false
+    // Slot zero is the original Find service. Other fields retain their own line
+    // index and anchors, independently of the workbench's persistent rules.
+    var findSlots: [Int: SearchService] = [:]
+    var findOrder = [0]
+    func findService(_ slot: Int) -> SearchService {
+        if slot == 0 { return self }
+        if let service = findSlots[slot] { return service }
+        let service = SearchService(terminal: terminal)
+        findSlots[slot] = service
+        return service
+    }
+    var findHighlights: [SearchHighlights] {
+        findOrder.map { findService($0).highlights }
+    }
     var ruleServices: [(TerminalHighlightRule, SearchService)] = []
     var persistentHighlights: [PersistentHighlightLayer] {
         ruleServices.map { PersistentHighlightLayer(highlights: $0.1.highlights, foregroundOnly: $0.0.background == nil) }
@@ -48,6 +62,19 @@ final class SearchService {
     }
     var lastHighlightRecomputedLineCount: Int { highlightIndex.recomputedLineCount }
     func accepts(_ snapshot: TerminalSearchSnapshot) -> Bool { snapshot.owner == snapshotOwner && snapshot.revision == revision }
+    func liveSnapshot(for snapshot: TerminalSearchSnapshot) -> TerminalSearchSnapshot? {
+        guard snapshot.owner == snapshotOwner else { return nil }
+        if snapshot.revision == revision { return snapshot }
+        // Output may arrive between two fields of the same scan. Rebuild from
+        // unchanged row identities only, never apply coordinates from an old grid.
+        guard asynchronousHighlights, highlightIndex.matchesQuery(snapshot) else { return nil }
+        return cachedSnapshot(term: snapshot.term, options: snapshot.options)
+    }
+    func reusableSnapshot(term: String, options: SearchOptions) -> TerminalSearchSnapshot? {
+        guard let cache = cachedHighlights, cache.term == term, cache.options == options,
+              !cache.snapshot.limited, accepts(cache.snapshot) else { return nil }
+        return cache.snapshot
+    }
     func highlightSnapshot(term: String, options: SearchOptions) -> TerminalSearchSnapshot {
         if let cache = cachedHighlights, cache.term == term, cache.options == options { return cache.snapshot }
         let matches = state.isValidSearchTerm(term) ? highlightIndex.matches(term: term, options: options) : []
@@ -63,10 +90,10 @@ final class SearchService {
         asynchronousHighlights = true
         return highlightIndex.prepare(term: term, options: options)
     }
-    func installAsync(_ result: SearchHighlightIndex.Result) -> TerminalSearchSnapshot? {
+    func installAsync(_ result: SearchHighlightIndex.Result, capturedAt version: UInt64) -> TerminalSearchSnapshot? {
         guard highlightIndex.install(result) else { return nil }
         let snapshot = cachedSnapshot(term: result.work.term, options: result.work.options)
-        cachedHighlights = (result.work.term, result.work.options, snapshot)
+        cachedHighlights = version == revision ? (result.work.term, result.work.options, snapshot) : nil
         return snapshot
     }
 
@@ -96,6 +123,7 @@ final class SearchService {
     func invalidate () {
         // Invalidate coordinate snapshots immediately, not the live search intent.
         revision &+= 1; cachedHighlights = nil
+        findSlots.values.forEach { $0.invalidate() }
         ruleServices.forEach { $0.1.invalidate() }
         lineCache.invalidate()
         lastResult = nil
@@ -104,6 +132,7 @@ final class SearchService {
 
     func reset () {
         revision &+= 1; cachedHighlights = nil; storedHighlights = .empty
+        findSlots.removeAll(); findOrder = [0]
         ruleServices.forEach { $0.1.reset() }
         highlightIndex.reset()
         lineCache.invalidate()

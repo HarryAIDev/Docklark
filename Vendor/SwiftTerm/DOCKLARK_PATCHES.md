@@ -6,6 +6,7 @@
 
 搜索与搜索着色相关本地修改：
 
+- 多关键词查找在 `SearchService` 中为每个输入框保留独立索引。`TerminalViewSearchHighlights.swift` 在同一次终端锁内更新各层，期间有输出时仅复用仍有效的行。`Apple/TerminalSnapshot.swift` 按当前关键词、其他关键词、工作台常驻规则的优先级交给原有渲染器，鼠标选区优先级最高。清空查找时不影响常驻规则。
 - `SearchHighlights.swift`、`TerminalViewSearchHighlights.swift`：可复制、带所属终端及版本校验的全部匹配快照；独立搜索装饰、颜色、当前命中及定位接口。不修改 SelectionService，也不触发剪贴板或输入。
 - `SearchService.swift`：输出和尺寸改变立即使旧坐标快照失效，但保留实时搜索意图；在渲染快照读取装饰时、持有同一终端锁重新计算并原子替换，不再先清空高亮后等待上层 250 毫秒任务。
 - `SearchHighlightIndex.swift`、`SearchEngine.swift`：按完整逻辑行缓存匹配，检查行身份、变更代数和回收代数；只对变化的逻辑行重新转换文本并匹配。移动或淘汰历史行时重建坐标，释放已移除行的身份引用；首个保留行是软换行片段时仍可搜索。

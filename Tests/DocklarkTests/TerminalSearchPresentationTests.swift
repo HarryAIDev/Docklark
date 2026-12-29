@@ -289,6 +289,60 @@ final class TerminalSearchPresentationTests: XCTestCase {
         XCTAssertTrue(finder.inlineBar.superview === source.panes[source.layout.activePane]?.searchOverlay)
     }
 
+    func testManySearchFieldsPreserveFocusAndBoundsWhenDocking() async throws {
+        let workspace = try workspace()
+        let session = add("应用日志", to: workspace, text:
+            "  14:52:03    异常    192.0.2.17    请求超时\r\n" +
+            "  14:52:04    正常    192.0.2.23    响应成功\r\n" +
+            "  14:52:05    异常    192.0.2.23    连接中断\r\n" +
+            "  14:52:06    重试    192.0.2.17    正在重连\r\n")
+        let window = try XCTUnwrap(workspace.window)
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        let finder = try finder(workspace)
+        finder.query.stringValue = "异常"
+        finder.fields.add.performClick(nil)
+        finder.query.stringValue = "192.0.2.17"
+        expectTrue(await finder.refreshMatches())
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await capture(window, name: "multi-inline")
+        finder.inlineBar.expand.performClick(nil)
+        let panel = try XCTUnwrap(finder.window)
+        try await capture(panel, name: "multi-window")
+        let dimensions = session.terminal.terminalDimensions
+        for index in 2..<SearchColorSettings.slotCount {
+            finder.fields.add.performClick(nil)
+            finder.query.stringValue = "extra-\(index)"
+        }
+        XCTAssertFalse(finder.fields.add.isEnabled)
+        XCTAssertEqual(finder.fields.entries.count, SearchColorSettings.slotCount)
+        XCTAssertTrue(finder.fields.entries.last?.field === finder.query)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        func checkLayout() {
+            let fields = finder.fields
+            for entry in fields.entries {
+                XCTAssertTrue(fields.bounds.contains(entry.field.frame))
+                XCTAssertGreaterThan(entry.field.bounds.width, 30)
+                XCTAssertFalse(entry.field.frame.intersects(entry.remove.frame))
+            }
+            for (upper, lower) in zip(fields.entries, fields.entries.dropFirst()) {
+                XCTAssertGreaterThanOrEqual(upper.field.frame.minY, lower.field.frame.maxY)
+            }
+        }
+        checkLayout()
+        finder.present(prefill: nil, presentation: .inline)
+        window.contentView?.layoutSubtreeIfNeeded()
+        checkLayout()
+        XCTAssertTrue(finder.fields.entries.last?.field === finder.query)
+        XCTAssertEqual(dimensions.rows, session.terminal.terminalDimensions.rows)
+        XCTAssertEqual(dimensions.cols, session.terminal.terminalDimensions.cols)
+        finder.fields.entries[2].remove.performClick(nil)
+        XCTAssertTrue(finder.fields.add.isEnabled)
+        finder.fields.add.performClick(nil)
+        XCTAssertEqual(finder.fields.entries.last?.slot, 2)
+        XCTAssertTrue(finder.query.stringValue.isEmpty)
+        finder.dismiss()
+    }
+
     func testLocalizedLayoutsAndNativeEvidence() async throws {
         let workspace = try workspace()
         let a = add("Offline A", to: workspace, text: "DOCKLARK · OFFLINE SEARCH PREVIEW\r\n\r\nserver-01 target ready\r\nserver-02 target ready\r\n中文 target 匹配\r\n")
