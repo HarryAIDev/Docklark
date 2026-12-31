@@ -20,7 +20,7 @@ head="$(git -C "$root" rev-parse --verify HEAD)"
 lineage="$(git -C "$root" rev-list --first-parent HEAD)"
 grep -Fxq "$anchor" <<< "$lineage" || fail 'VERSION_BASE is missing from the first-parent history; fetch full history or review the version epoch.'
 # Only tracked/untracked build inputs matter. Logs, packages and local backup files are not bundled.
-dirty="$(git -C "$root" status --porcelain --untracked-files=normal -- Sources Tests Resources scripts Vendor .github Package.swift Package.resolved VERSION VERSION_BASE THIRD_PARTY.md)"
+dirty="$(git -C "$root" status --porcelain --untracked-files=normal -- Sources Tests Resources scripts Vendor .github Package.swift Package.resolved VERSION VERSION_BASE LICENSE THIRD_PARTY.md)"
 [[ -z "$dirty" ]] || { printf '%s\n' "$dirty" >&2; fail 'Uncommitted build inputs: commit or safely set aside your changes before packaging.'; }
 increment="$(git -C "$root" rev-list --first-parent --count "$anchor..HEAD")"
 build="$(git -C "$root" rev-list --first-parent --count HEAD)"

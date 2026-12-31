@@ -4,6 +4,12 @@
 <p align="center">把连接、终端、文件和主机工具放进同一个原生工作台。<br>面向 Apple Silicon，完全免费，无需购买或订阅。</p>
 <p align="center"><a href="https://github.com/HarryAIDev/Docklark/releases/latest"><strong>下载 Mac 版</strong></a> · <a href="https://docklark.com/zh/features/">全部功能</a> · <a href="https://docklark.com/zh/docs/">使用文档</a> · <a href="https://docklark.com/zh/roadmap/">开发进展</a> · <a href="#从源码构建">从源码构建</a></p>
 
+> **[MIT 开源许可](LICENSE) · 免费使用，用途不限，包括商用。** 个人和企业均可自由复制、修改、合并、发布、分发、再授权和销售 Docklark 的自研代码。你也可以将其用于闭源产品，无需另行申请授权或公开修改后的源码。
+>
+> 请在软件的所有副本或实质性部分中保留版权和许可声明。[第三方组件](THIRD_PARTY.md)沿用各自的许可证。
+
+**欢迎大家使用 Docklark，也欢迎多提 [Pull Request（PR）](https://github.com/HarryAIDev/Docklark/compare)！** 修一个错别字、改进翻译、补充测试、修复问题或开发新功能，都很有帮助。遇到问题或有新想法，欢迎[提交 Issue](https://github.com/HarryAIDev/Docklark/issues/new)。
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://docklark.com/assets/product/native-zh-workspace-dark.webp"><img src="https://docklark.com/assets/product/native-zh-workspace-light.webp" width="100%" alt="Docklark 运维工作台：终端、连接、远端文件与资源曲线"></picture></p>
 
 从 Windows 转到 macOS 后，Harry 希望找回使用 Xshell 时有条理、顺手的远程工作体验，这就是 Docklark 的起点。保存连接、安排会话、传输文件和处理常用主机操作，都集中在一个 Mac 应用中。

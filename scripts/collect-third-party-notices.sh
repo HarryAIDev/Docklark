@@ -6,6 +6,7 @@ export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 repository_root="$(cd "$1" && pwd -P)"
 output_directory="$2"
 mkdir -p "$output_directory"
+/usr/bin/install -m 0644 "$repository_root/LICENSE" "$output_directory/LICENSE"
 /usr/bin/install -m 0644 "$repository_root/THIRD_PARTY.md" "$output_directory/THIRD_PARTY.md"
 if [[ -f "$repository_root/Sources/SessionCore/Resources/ThemeLicenses.txt" ]]; then
   /usr/bin/install -m 0644 "$repository_root/Sources/SessionCore/Resources/ThemeLicenses.txt" "$output_directory/ThemeLicenses.txt"

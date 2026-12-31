@@ -52,7 +52,7 @@ Apple 的 `CFBundleShortVersionString` 要求纯数字三段，因此不把下�
 
 `test-version.sh` 在临时 Git 仓库测试递增、文档/空提交、同提交重建、北京时间跨日、分离 HEAD、脏源码拒绝、9→10、浅克隆及恢复、无效版本格式。不会修改全局 Git 配置；测试提交关闭签名和 hooks。
 
-`collect-third-party-notices.sh REPOSITORY_ROOT OUTPUT_DIRECTORY` 将 `THIRD_PARTY.md` 和依赖根目录的 `LICENSE*`、`COPYING*`、`NOTICE*` 文件收集到应用的 `Contents/Resources/ThirdPartyNotices`。同名依赖优先使用 `Vendor`，忽略 SwiftPM 留存的旧缓存副本，避免混合不同版本的许可证。通过系统 `install -m 0644` 写入打包文件，可替换已有只读目标，不修改源文件的内容和权限；复制错误会中止打包。
+`collect-third-party-notices.sh REPOSITORY_ROOT OUTPUT_DIRECTORY` 将项目根目录的 `LICENSE`（Docklark 的 MIT 许可）、`THIRD_PARTY.md` 和依赖根目录的 `LICENSE*`、`COPYING*`、`NOTICE*` 文件收集到应用的 `Contents/Resources/ThirdPartyNotices`。同名依赖优先使用 `Vendor`，忽略 SwiftPM 留存的旧缓存副本，避免混合不同版本的许可证。通过系统 `install -m 0644` 写入打包文件，可替换已有只读目标，不修改源文件的内容和权限；复制错误会中止打包。
 
 `test-third-party-notices.sh` 使用临时目录覆盖只读缓存、Vendor 与缓存内容不同时的来源优先级、仅缓存/仅 Vendor、已有只读目标、重复执行、全部通知文件模式、空依赖和含中文/空格路径，并检查源文件保持不变及失败传播。统一构建入口在 Swift 编译前运行此测试，现有 macOS CI 同步覆盖。
 

@@ -4,6 +4,12 @@
 <p align="center">Connections, terminals, files and host tools in one native workspace.<br>Built for Apple Silicon. Completely free, with no purchase or subscription.</p>
 <p align="center"><a href="https://github.com/HarryAIDev/Docklark/releases/latest"><strong>Download for Mac</strong></a> · <a href="https://docklark.com/features/">All features</a> · <a href="https://docklark.com/docs/">Documentation</a> · <a href="https://docklark.com/roadmap/">Development progress</a> · <a href="#build-from-source">Build from source</a></p>
 
+> **[MIT License](LICENSE) · Free for any purpose, including commercial use.** You can use, copy, modify, merge, publish, distribute, sublicense and sell Docklark’s own code. You can also include it in closed-source products without asking permission or sharing your changes.
+>
+> Keep the copyright and permission notices in all copies or substantial portions of the software. [Third-party components](THIRD_PARTY.md) retain their own licenses.
+
+**Try Docklark and [send us a pull request](https://github.com/HarryAIDev/Docklark/compare)!** We welcome everything from typo fixes and translations to tests, bug fixes and new features. Have a question or an idea? [Open an issue](https://github.com/HarryAIDev/Docklark/issues/new).
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://docklark.com/assets/product/native-en-workspace-dark.webp"><img src="https://docklark.com/assets/product/native-en-workspace-light.webp" width="100%" alt="Docklark operations workspace: terminal, connections, remote files and resource history"></picture></p>
 
 Docklark grew out of moving from Windows to macOS and wanting the organized remote-work experience Harry enjoyed in Xshell. It brings saved connections, flexible sessions, file transfers and routine host operations into one Mac application.

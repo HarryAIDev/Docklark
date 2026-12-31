@@ -62,6 +62,9 @@ git -C "$repo" reset -q --hard HEAD~1
 printf 'locally changed bundled notices\n' > "$repo/THIRD_PARTY.md"
 if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Untracked bundled notices unexpectedly accepted' >&2; exit 1; fi
 rm "$repo/THIRD_PARTY.md"
+printf 'locally changed project license\n' > "$repo/LICENSE"
+if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Untracked project license unexpectedly accepted' >&2; exit 1; fi
+rm "$repo/LICENSE"
 printf 'changed\n' >> "$repo/scripts/version.sh"
 if bash "$repo/scripts/version.sh" > /dev/null 2>&1; then echo 'Modified build script unexpectedly accepted' >&2; exit 1; fi
 git -C "$repo" checkout -- scripts/version.sh
