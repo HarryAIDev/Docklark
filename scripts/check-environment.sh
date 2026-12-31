@@ -1,5 +1,5 @@
 #!/bin/bash
-# Read-only preflight for xshell_for_mac. No installs, sudo, networking or SSH config reads.
+# Read-only preflight for Docklark. No installs, sudo, networking or SSH config reads.
 # Run with: bash scripts/check-environment.sh
 # Exit codes: 0 = baseline checks passed, 1 = attention required, 2 = non-macOS.
 set -u

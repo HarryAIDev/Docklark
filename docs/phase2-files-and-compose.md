@@ -38,6 +38,8 @@
 
 显式实机测试 `SFTPPhase2LiveTests`、`DockerComposeLiveTests` 默认跳过。运行时设置 `DOCKLARK_PHASE2_LIVE=1` 与 `DOCKLARK_PHASE2_FIXTURE`（本地清单路径），使用应用已认证的 SSH 控制通道与专用测试目录；清单只包含连接定位和测试资源名称。
 
+在本机清单中为每个参与测试的连接填写控制套接字路径、主机和用户名。源主机使用 `sourceSocket`、`sourceHost`、`sourceUsername`，目标主机（包括 Compose）使用 `targetSocket`、`targetHost`、`targetUsername`，预览测试的第二个账号使用 `userSocket`、`userHost`、`userUsername`。使用端口 22，保留各测试所需的资源字段。清单请放在仓库外或已忽略的 `local-config/` 目录中，勿写入密码或私钥。
+
 2026-11-07 已执行的核心实机验收：Ubuntu 14.04/24.04 的 BOM、CRLF 编辑及保存冲突检查；两个主机间 27,815,936 字节复制后 SHA-256 一致；Docker 20.10.21 / Compose 1.17.1 的独立项目 Pull、Up、日志、服务级 Stop/Start、Restart、状态和 Down。Compose 插件命令由自动化用例覆盖，本轮未在真实插件环境执行。安装版界面证据与完整打包测试结果另存本机 `build/acceptance/`，不与核心测试混记。
 
 参考：[SwiftServer SFTP](https://swiftserver.app/zh/docs/sftp)、[SwiftServer Docker](https://swiftserver.app/zh/features/docker)、[Docker Compose 官方 CLI](https://docs.docker.com/reference/cli/docker/compose/)。

@@ -8,10 +8,10 @@ final class DockerComposeLiveTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["DOCKLARK_PHASE2_LIVE"] == "1", "Explicit live Compose acceptance")
         return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(ProcessInfo.processInfo.environment["DOCKLARK_PHASE2_FIXTURE"]))))
     }
-    private func target(_ socket: String) throws -> RemoteMonitorTarget {
+    private func target(_ socket: String, host: String, username: String) throws -> RemoteMonitorTarget {
         let stem = URL(fileURLWithPath: socket).deletingLastPathComponent().lastPathComponent.replacingOccurrences(of: "docklark-", with: "")
         let formatted = [stem.prefix(8), stem.dropFirst(8).prefix(4), stem.dropFirst(12).prefix(4), stem.dropFirst(16).prefix(4), stem.dropFirst(20)].map(String.init).joined(separator: "-")
-        return try RemoteMonitorTarget(generation: XCTUnwrap(UUID(uuidString: formatted)), socketPath: socket, host: "203.0.113.62", port: 22, username: "root")
+        return try RemoteMonitorTarget(generation: XCTUnwrap(UUID(uuidString: formatted)), socketPath: socket, host: host, port: 22, username: username)
     }
     private func run(_ command: String, target: RemoteMonitorTarget, output: ((Data) -> Void)? = nil) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
@@ -20,7 +20,9 @@ final class DockerComposeLiveTests: XCTestCase {
     }
     func testIsolatedProjectPullUpLogsServiceActionsAndDown() async throws {
         let values = try settings()
-        let target = try target(XCTUnwrap(values["targetSocket"]))
+        let target = try target(XCTUnwrap(values["targetSocket"]),
+                                host: XCTUnwrap(values["targetHost"]),
+                                username: XCTUnwrap(values["targetUsername"]))
         let project = ComposeProject(name: try XCTUnwrap(values["project"]), directory: try XCTUnwrap(values["root"]) + "/project", files: [try XCTUnwrap(values["root"]) + "/project/compose.yml"])
         let initial = try ComposeInventory.parse(await run(DockerComposeCommand.inventory, target: target))
         XCTAssertTrue(initial.daemonAvailable)

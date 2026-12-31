@@ -22,8 +22,8 @@ final class SFTPPhase2LiveTests: XCTestCase {
     }
     func testRelayFixtureArchivesBetweenRealHosts() throws {
         let settings = try settings(), root = try XCTUnwrap(settings["root"])
-        let source = try client(XCTUnwrap(settings["sourceSocket"]), host: "192.0.2.249", username: "root")
-        let target = try client(XCTUnwrap(settings["targetSocket"]), host: "203.0.113.62", username: "root")
+        let source = try client(XCTUnwrap(settings["sourceSocket"]), host: XCTUnwrap(settings["sourceHost"]), username: XCTUnwrap(settings["sourceUsername"]))
+        let target = try client(XCTUnwrap(settings["targetSocket"]), host: XCTUnwrap(settings["targetHost"]), username: XCTUnwrap(settings["targetUsername"]))
         defer { source.close(); target.close() }
         try target.makeDirectory(root)
         try write(target, path: SFTPRemotePath(root + "/.docklark-owned"), data: Data(try XCTUnwrap(settings["nonce"]).utf8))
@@ -37,7 +37,11 @@ final class SFTPPhase2LiveTests: XCTestCase {
     }
     func testPrepareAndEditPreviewFixturesOnTwoUbuntuVersions() throws {
         let settings = try settings(), root = try XCTUnwrap(settings["root"])
-        let pairs = [(try XCTUnwrap(settings["sourceSocket"]), "192.0.2.249", "root"), (try XCTUnwrap(settings["userSocket"]), "192.0.2.168", "demo")]
+        let pairs = try ["source", "user"].map { prefix in
+            (try XCTUnwrap(settings[prefix + "Socket"]),
+             try XCTUnwrap(settings[prefix + "Host"]),
+             try XCTUnwrap(settings[prefix + "Username"]))
+        }
         let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII="))
         let pdf = NSMutableData()
         var media = CGRect(x: 0, y: 0, width: 200, height: 200)
